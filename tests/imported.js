@@ -1,3 +1,4 @@
+import { directLighting } from '../src/3d/lamp-shadows.js'
 import { Renderer, camera } from '../src/3d/render.js'
 import { LightPass } from '../src/3d/lights.js'
 import { models, loadModel } from '../src/3d/models.js'
@@ -58,9 +59,9 @@ export async function checkImported(name, n = 32, quality = 'game') {
       const scene = model.scene(n, !linked)
       scene.sun = sunlight(hour, strength / 100, name)
       const volume = linked
-        ? new SurfaceLinks(device, renderer.linkPipelines, n, order, false, true, 4)
+        ? new SurfaceLinks(device, renderer.linkPipelines, n, order, true, 4)
         : new ImageSweep(device, image, n, order)
-      emit.setScene(scene, volume)
+      emit.setScene(scene, volume, directLighting(linked ? 'mesh' : 'native'))
       renderer.setScene(scene, volume, emit)
       await device.queue.onSubmittedWorkDone()
       const setupMs = Math.round(performance.now() - start)

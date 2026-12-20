@@ -54,7 +54,7 @@ fn bounceOnly(@builtin(global_invocation_id) id:vec3u) {
 // The second source buffer already contains the lamps without shadow
 // maps. Only replace opaque walls with their reflected light.
 @compute @workgroup_size(64)
-fn bounceSplit(@builtin(global_invocation_id) id:vec3u) {
+fn bounceWithFill(@builtin(global_invocation_id) id:vec3u) {
   let c=cells[id.x];
   if(c.a==1 && all(c.rgb==vec3f(0))) { reflectCells(id.x,true); }
 }
@@ -109,8 +109,8 @@ export async function createKernels(device) {
     ])),
     ...(await pipelines(device, coneShader, ['seed', 'reduce', 'integrate', 'integrateAligned'])),
     ...(await pipelines(device, sweep, ['trace', 'gather'])),
-    sun: await pipelines(device, resolve(true), ['bounce', 'bounceOnly', 'bounceSplit']),
-    ...(await pipelines(device, resolve(false), ['bounce', 'bounceOnly', 'bounceSplit', 'publish'])),
+    sun: await pipelines(device, resolve(true), ['bounce', 'bounceOnly', 'bounceWithFill']),
+    ...(await pipelines(device, resolve(false), ['bounce', 'bounceOnly', 'bounceWithFill', 'publish'])),
   }
 }
 
@@ -121,19 +121,17 @@ export function sampling(mode, n, algorithm = 'rhrc') {
     const baked = algorithm === 'apv'
     const order = (baked ? { game: 96, quality: 160, full: 256 } : { game: 32, quality: 64, full: 96 })[mode]
     if (!order) throw RangeError('Unknown probe mode')
-    return { order, hybrid: true, probes: true, baked }
+    return { order, probes: true, baked }
   }
   if (algorithm === 'links') {
     const order = { game: 32, quality: 64, full: 128 }[mode]
     if (!order) throw RangeError('Unknown link mode')
-    return { order, hybrid: true, links: true }
+    return { order, links: true }
   }
-  if (algorithm === 'sweep' || algorithm === 'hybrid' || algorithm === 'cones' || algorithm === 'split') {
+  if (algorithm === 'sweep' || algorithm === 'image' || algorithm === 'cones' || algorithm === 'surface') {
     const order = { game: 2, quality: 4, full: 6 }[mode]
     if (!order) throw RangeError('Unknown sweep mode')
-    if (algorithm === 'split') return { order, cones: true, hybrid: true }
-    if (algorithm === 'cones') return { order, cones: true }
-    return algorithm === 'hybrid' ? { order, hybrid: true } : { order }
+    return algorithm === 'cones' || algorithm === 'surface' ? { order, cones: true } : { order }
   }
   if (algorithm !== 'rhrc') throw RangeError('Unknown lighting solver')
   switch (mode) {
@@ -157,7 +155,7 @@ export class Volume {
       cap = n,
       firstCap = cap,
       order,
-      hybrid = false,
+      output = 'combined',
       cones = false,
       surfaceOnly = false,
       quadrature = directions,
@@ -167,10 +165,9 @@ export class Volume {
     if (![2, 4, 8, 16, 32].includes(cap) || cap > n) throw RangeError('Invalid span cap')
     if (![2, 4, 8, 16, 32].includes(firstCap) || firstCap > cap) throw RangeError('Invalid bounce cap')
     if (order !== undefined && ![2, 4, 6].includes(order)) throw RangeError('Invalid sweep order')
-    this.hybrid = hybrid
+    this.indirectOnly = output !== 'combined'
+    this.includesFill = output === 'fill'
     this.cones = cones
-    this.split = cones && hybrid
-    this.shadowBudget = 64
     this.order = order
     this.quadrature = quadrature
     this.n = n
@@ -202,7 +199,7 @@ export class Volume {
     const reflected = alloc('Secondary sources', n ** 3 * 16)
     this.secondary = reflected
     this.albedo = alloc('Diffuse albedo', n ** 3 * 16, STORAGE | COPY_DST)
-    this.field = alloc('Directional lighting', n ** 3 * 96, STORAGE | COPY_SRC | (hybrid ? COPY_DST : 0))
+    this.field = alloc('Directional lighting', n ** 3 * 96, STORAGE | COPY_SRC | (this.indirectOnly ? COPY_DST : 0))
     this.atlas = device.createTexture({
       size: [n, n, n * 6],
       dimension: '3d',
@@ -227,14 +224,14 @@ export class Volume {
     this.setRange = extent => {
       // Hybrid already has individual lamp range tests. Its sweep
       // carries only reflections. Leave the reference presets unchanged.
-      const limited = this.order ? this.order === 2 && (!hybrid || cones) : cap === 4 && firstCap === 2
+      const limited = this.order ? this.order === 2 && (!this.indirectOnly || cones) : cap === 4 && firstCap === 2
       device.queue.writeBuffer(this.range, 0, rangeSettings(extent, n, limited))
     }
     this.setRange(0)
     if (cones) scheduleCones(this, kernels, order, reflected, alloc)
     else if (order) scheduleSweep(this, order, reflected, alloc, step)
     else this.scheduleHierarchy(reflected, alloc, step)
-    const entry = this.split ? 'bounceSplit' : hybrid ? 'bounceOnly' : 'bounce'
+    const entry = this.includesFill ? 'bounceWithFill' : this.indirectOnly ? 'bounceOnly' : 'bounce'
     const inputs = { 0: this.field, 1: this.cells, 2: this.albedo, 4: reflected, 7: this.range }
     const groups = [n ** 3 / 64]
     const lamps = step(entry, inputs, groups)
@@ -307,7 +304,7 @@ export class Volume {
   }
 
   encode(encoder, scene, bounce = false, timestampWrites) {
-    if (this.split) throw Error('Split lighting requires GPU light injection')
+    if (this.includesFill) throw Error('A separate fill group requires GPU light injection')
     this.device.queue.writeBuffer(this.cells, 0, scene.cells)
     if (bounce) this.device.queue.writeBuffer(this.albedo, 0, scene.albedo)
     return this.encodeGPU(encoder, bounce, timestampWrites)
@@ -324,7 +321,7 @@ export class Volume {
       if (!this.hasFill && this.noFill) return this.view
       this.noFill = !this.hasFill
     }
-    const solve = bounce || !this.hybrid || (this.split && this.hasFill)
+    const solve = bounce || !this.indirectOnly || (this.includesFill && this.hasFill)
     if (!solve) encoder.clearBuffer(this.field)
     const pass = encoder.beginComputePass({
       label: this.cones ? 'Voxel cones' : this.order ? '3D Sweep' : '3D RHRC',
@@ -334,7 +331,7 @@ export class Volume {
       for (const step of this.prepass) step(pass)
       this.bounce(pass)
     }
-    if (solve) for (const step of bounce || this.split ? this.indirect : this.steps) step(pass)
+    if (solve) for (const step of bounce || this.includesFill ? this.indirect : this.steps) step(pass)
     this.publish(pass)
     pass.end()
     return this.view

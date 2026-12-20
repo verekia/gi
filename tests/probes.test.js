@@ -54,8 +54,8 @@ test('Probes use shadowed direct lighting and fixed positions only for APV', () 
   for (const solver of ['apv', 'sh']) {
     let last = 0
     for (const mode of ['game', 'quality', 'full']) {
-      const { probes, hybrid, baked, order } = sampling(mode, 32, solver)
-      assert.ok(probes && hybrid)
+      const { probes, baked, order } = sampling(mode, 32, solver)
+      assert.ok(probes)
       assert.equal(baked, solver === 'apv')
       assert.ok(order > last)
       last = order

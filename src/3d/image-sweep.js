@@ -353,6 +353,7 @@ export class ImageSweep {
     }
     this.extent = scene.extent
     this.sources = sources
+    this.indirectOnly = sources.direct.separate
     this.device.queue.writeBuffer(this.solids, 0, scene.columns)
     const bindCamera = camera =>
       this.device.createBindGroup({
@@ -441,10 +442,10 @@ export class ImageSweep {
     ]
     return true
   }
-  upload(lights) {
+  upload(lights, view) {
     const { n, columns, indices } = this
     const scale = n / this.extent
-    this.sources.upload(lights)
+    this.sources.upload(lights, view)
     for (const col of columns) col.length = 0
     lights.forEach((l, i) => {
       if (!l.color.some(c => c > 0)) return
@@ -479,7 +480,7 @@ export class ImageSweep {
         this.n,
         this.paddedWidth,
         this.paddedHeight,
-        +bounce + 2 * contacts + 4 * Number(!!this.hybrid) + this.margin * 8,
+        +bounce + 2 * contacts + 4 * Number(!!this.indirectOnly) + this.margin * 8,
       ]),
     )
     const raster = encoder.beginRenderPass({
@@ -500,7 +501,7 @@ export class ImageSweep {
       raster.drawIndexed(this.model.indices.length)
     } else raster.draw(mesh.size / 36)
     raster.end()
-    const trace = bounce || !this.hybrid
+    const trace = bounce || !this.indirectOnly
     if (trace) {
       encoder.clearBuffer(this.bins)
       encoder.clearBuffer(this.energy)

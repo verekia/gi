@@ -1,3 +1,4 @@
+import { directLighting } from '../src/3d/lamp-shadows.js'
 import { Renderer, camera } from '../src/3d/render.js'
 import { LightPass } from '../src/3d/lights.js'
 import { models, loadModel } from '../src/3d/models.js'
@@ -21,9 +22,12 @@ export async function benchmarkRays(width = 1280, height = 720, samples = 12) {
     const scene = model.scene(32)
     const [hour, strength] = daylightPresets.sponza
     scene.sun = sunlight(hour, strength / 100, 'sponza')
-    const volume = new Volume(device, await createKernels(device), 32, sampling('game', 32, 'split'))
+    const volume = new Volume(device, await createKernels(device), 32, {
+      ...sampling('game', 32, 'cones'),
+      output: 'indirect',
+    })
     const emit = await LightPass.create(device)
-    emit.setScene(scene, volume)
+    emit.setScene(scene, volume, directLighting('mesh'))
     renderer.setScene(scene, volume, emit)
     const lights = sceneLamps('sponza').slice(0, defaultCount('sponza'))
     for (const l of lights) {
@@ -31,12 +35,12 @@ export async function benchmarkRays(width = 1280, height = 720, samples = 12) {
       l.origin = l.position.slice()
     }
     const [yaw, pitch, distance, target] = models.sponza.camera
-    const view = camera(yaw, pitch, distance, width / height, target)
+    const cameraView = camera(yaw, pitch, distance, width / height, target)
     const setup = device.createCommandEncoder()
     emit.encode(setup, lights)
     renderer.shadows.encode(setup, renderer.mesh, lights)
     volume.encodeGPU(setup, true)
-    renderer.encode(setup, view, [], [32, 1, 0, 0.34], true, true)
+    renderer.encode(setup, cameraView, [], [32, 1, 0, 0.34], true, true)
     device.queue.submit([setup.finish()])
     await device.queue.onSubmittedWorkDone()
     const modes = ['off', 'sun', 'cached', 'lamps']
@@ -69,7 +73,7 @@ export async function benchmarkRays(width = 1280, height = 720, samples = 12) {
         }
         // Invalidate just the history to measure a full moving-camera update.
         if (mode === 'sun') shafts.key = null
-        const group = shafts.draw(renderer, post, view, [], fog)
+        const group = shafts.draw(renderer, post, cameraView, [], fog)
         post(screen, group ? shafts.compose : renderer.compose, group ?? renderer.final)
         device.queue.submit([encoder.finish()])
         // Isolate each submission. Overlapping pass timestamps can include
@@ -89,7 +93,7 @@ export async function benchmarkRays(width = 1280, height = 720, samples = 12) {
       const ms = Array.from({ length: samples }, (_, j) => {
         const k = 2 * (i * samples + j)
         return Number(times[k + 1] - times[k]) / 1e6
-      }).sort((a, b) => a - b)
+      }).toSorted((a, b) => a - b)
       result[name] = ms[Math.floor(samples / 2)]
     }
     output.unmap()

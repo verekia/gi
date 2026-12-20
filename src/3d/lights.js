@@ -1,3 +1,5 @@
+import { directLighting } from './lamp-shadows.js'
+
 // The same array drives source injection and the instanced lamp draw.
 export const maxLights = 256
 
@@ -89,7 +91,7 @@ const shader =
 @group(0) @binding(1) var<storage,read> solids:array<vec4f>;
 @group(0) @binding(2) var<storage,read_write> cells:array<vec4f>;
 @group(0) @binding(3) var<storage,read_write> secondary:array<vec4f>;
-override split:bool=false;
+override writeFill:bool=false;
 
 // Each 4³ block builds its own bitset. No per-voxel scan of all emitters,
 // fixed tile capacity equal to the entire source list, no truncation.
@@ -128,7 +130,7 @@ fn emit(@builtin(global_invocation_id) id:vec3u, @builtin(num_workgroups) groups
         let alpha = l.color.w*clamp(max(1.1,l.sphere.w*scale+.65)-d,0.0,1.0);
         energy += l.color.rgb*alpha;
         opacity = max(opacity,alpha);
-        if(split && (lights.shadows[j/4][j%4] & (1u<<(i%32)))==0){
+        if(writeFill && (lights.shadows[j/4][j%4] & (1u<<(i%32)))==0){
           fillEnergy+=l.color.rgb*alpha;
           fillOpacity=max(fillOpacity,alpha);
         }
@@ -139,7 +141,7 @@ fn emit(@builtin(global_invocation_id) id:vec3u, @builtin(num_workgroups) groups
   cells[index] = value;
   // Both lamp groups feed the first bounce. Only the fill group needs
   // direct voxel lighting, with its own opacity even for overlapping lamps.
-  if(split){
+  if(writeFill){
     if(fillOpacity>0.){fill=vec4f(fillEnergy/fillOpacity,fillOpacity);}
     secondary[index]=fill;
   }
@@ -150,10 +152,10 @@ export class LightPass {
   static async create(device) {
     const module = device.createShaderModule({ code: shader })
     const pipelines = await Promise.all(
-      [0, 1].map(split =>
+      [0, 1].map(writeFill =>
         device.createComputePipelineAsync({
           layout: 'auto',
-          compute: { module, entryPoint: 'emit', constants: { split } },
+          compute: { module, entryPoint: 'emit', constants: { writeFill } },
         }),
       ),
     )
@@ -163,6 +165,7 @@ export class LightPass {
   constructor(device, pipelines) {
     this.device = device
     this.pipelines = pipelines
+    this.direct = directLighting('native')
     this.noSun = device
       .createTexture({ size: [1, 1], format: 'depth24plus', usage: GPUTextureUsage.TEXTURE_BINDING })
       .createView()
@@ -176,18 +179,25 @@ export class LightPass {
     })
   }
 
-  setScene(scene, volume) {
+  setScene(scene, volume, direct = directLighting('native'), fill = null) {
     this.sunMap = null
     this.ranked = false
     this.budget = undefined
-    this.volume = volume
-    this.pipeline = this.pipelines[volume.split ? 1 : 0]
+    this.direct = direct
+    this.fill?.dispose()
+    this.fill = fill
+    this.fillTarget = fill ?? (volume.includesFill ? volume : null)
+    this.pipeline = this.pipelines[this.fillTarget ? 1 : 0]
     this.scene = scene
     this.extent = scene.extent
     volume.setRange?.(this.extent)
+    fill?.setRange(this.extent)
     this.n = volume.n
     this.solids?.destroy()
-    if (scene.columns || volume.links || volume.probes || volume.surfaceOnly) {
+    // A single injection can feed both GI (all lamps) and the direct
+    // cone field (only lamps that did not get a shadow map).
+    const target = volume.cells ? volume : fill
+    if (!target) {
       this.solids = null
       this.group = null
       return
@@ -197,10 +207,10 @@ export class LightPass {
       usage: GPUBufferUsage.STORAGE | GPUBufferUsage.COPY_DST,
     })
     this.device.queue.writeBuffer(this.solids, 0, scene.cells)
-    this.device.queue.writeBuffer(volume.albedo, 0, scene.albedo)
+    if (volume.cells) this.device.queue.writeBuffer(volume.albedo, 0, scene.albedo)
     this.group = this.device.createBindGroup({
       layout: this.pipeline.getBindGroupLayout(0),
-      entries: [this.lights, this.solids, volume.cells, volume.secondary].map((buffer, binding) => ({
+      entries: [this.lights, this.solids, target.cells, fill?.secondary ?? target.secondary].map((buffer, binding) => ({
         binding,
         resource: { buffer },
       })),
@@ -219,9 +229,9 @@ export class LightPass {
     this.data[1] = this.extent
     this.data[2] = minimumRadiusSquared(this.extent)
     this.data[3] = Number(!!this.scene?.motion)
-    const budget = this.volume?.split ? this.volume.shadowBudget : maxLights
-    if (this.volume?.split) this.volume.hasFill = budget < lights.length
-    const adaptive = !!(view && this.volume?.adaptive && budget < lights.length)
+    const { budget } = this.direct
+    if (this.fillTarget) this.fillTarget.hasFill = budget < lights.length
+    const adaptive = !!(view && this.direct.adaptive && budget < lights.length)
     const retain = adaptive && this.ranked && this.budget === budget && this.scores.length === lights.length
     let update = budget !== this.budget || lights.length !== this.scores.length || this.ranked !== adaptive
     this.ranked = adaptive
@@ -249,6 +259,10 @@ export class LightPass {
 
   encode(encoder, lights, timestampWrites, view) {
     this.upload(lights, view)
+    this.inject(encoder, timestampWrites)
+  }
+
+  inject(encoder, timestampWrites) {
     this.sunMap?.encode(encoder, this.sunMap.mesh, this.scene.sun)
     if (!this.group) return
     const pass = encoder.beginComputePass({ label: 'Inject moving lights', timestampWrites })
@@ -256,9 +270,11 @@ export class LightPass {
     pass.setBindGroup(0, this.group)
     pass.dispatchWorkgroups(this.groups, this.groups, this.groups)
     pass.end()
+    this.fill?.encodeGPU(encoder, false)
   }
 
   dispose() {
+    this.fill?.dispose()
     this.lights.destroy()
     this.solids?.destroy()
   }

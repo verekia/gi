@@ -88,7 +88,7 @@ export async function hybridProbe(device) {
     if (slot === 255) {
       // Competing lights in separate mask words. Only the brighter
       // lamp in the last slot should get direct mesh lighting.
-      sources.volume = { split: true, shadowBudget: 1 }
+      sources.direct.budget = 1
       lights[slot] = { ...lamp, position: [8, 12, 9], radius: 0.47 }
       lights[0] = { ...lights[slot], color: [0.5, 0, 0] }
       splitOpen = await read(0, lights)
@@ -121,7 +121,7 @@ export async function checkHybrid(device, kernels, check) {
     check('Hybrid responds to motion and blackout at slot ' + row.slot, row.moved > 0 && row.off === 0)
   }
   const scene = buildScene('room', 16)
-  const solver = new Volume(device, kernels, 16, sampling('game', 16, 'hybrid'))
+  const solver = new Volume(device, kernels, 16, { ...sampling('game', 16, 'sweep'), output: 'indirect' })
   scene.update([{ position: [16, 14, 15], color: [10, 4, 1], radius: 1.1 }])
   const solve = async bounce => {
     const encoder = device.createCommandEncoder()

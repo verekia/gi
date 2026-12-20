@@ -1,10 +1,12 @@
 import { useEffect } from 'react'
+import { lightingDefaults } from '../src/3d/lamp-shadows'
 import { scenes } from '../src/3d/routes'
 import { Guide } from '../src/Guide'
-import { SolverComparison, solvers } from '../src/3d/SolverComparison'
+import { SolverComparison, giMethods } from '../src/3d/SolverComparison'
 import { Header } from '../src/Header'
 
 export default function Lab({ initialScene = 'citadel' }: { initialScene?: string }) {
+  const defaults = lightingDefaults(initialScene, '')
   useEffect(() => {
     void import('../src/3d/app.js')
   }, [])
@@ -103,29 +105,17 @@ export default function Lab({ initialScene = 'citadel' }: { initialScene?: strin
               shadows.
             </p>
           </section>
-          <section>
-            <h2>Rendering</h2>
+          <section aria-labelledby="gi-heading">
+            <h2 id="gi-heading">Global illumination</h2>
             <div className="row">
-              <label htmlFor="solver">Solver</label>
+              <label htmlFor="solver">GI method</label>
               <div className="picker small">
-                <select id="solver" defaultValue="sweep">
-                  {solvers.map(({ id, name }) => (
+                <select id="solver" defaultValue={defaults.gi}>
+                  {giMethods.map(({ id, name }) => (
                     <option key={id} value={id}>
                       {name}
                     </option>
                   ))}
-                </select>
-                <i data-icon="down" />
-              </div>
-            </div>
-            <div className="row" id="visibilityRow">
-              <label htmlFor="visibility">Lamp shadows</label>
-              <div className="picker small">
-                <select id="visibility" defaultValue="auto">
-                  <option value="auto">Auto</option>
-                  <option value="mesh">Mesh maps</option>
-                  <option value="grid">Shared grid</option>
-                  <option value="off">Unshadowed</option>
                 </select>
                 <i data-icon="down" />
               </div>
@@ -137,40 +127,6 @@ export default function Lab({ initialScene = 'citadel' }: { initialScene?: strin
                   <option value="1">1 bounce</option>
                   <option value="2">2 bounces</option>
                   <option value="4">4 bounces</option>
-                </select>
-                <i data-icon="down" />
-              </div>
-            </div>
-            <div className="row" id="budgetRow" hidden>
-              <label htmlFor="budget">Mesh shadows</label>
-              <div className="picker small">
-                <select id="budget" defaultValue="64">
-                  <option value="8">Top 8 lights</option>
-                  <option value="16">Top 16 lights</option>
-                  <option value="32">Top 32 lights</option>
-                  <option value="64">Top 64 lights</option>
-                  <option value="128">Top 128 lights</option>
-                  <option value="256">All lights</option>
-                </select>
-                <i data-icon="down" />
-              </div>
-            </div>
-            <div className="row" id="priorityRow" hidden>
-              <label htmlFor="priority">Shadow priority</label>
-              <div className="picker small">
-                <select id="priority" defaultValue="fixed">
-                  <option value="fixed">Lamp power</option>
-                  <option value="adaptive">Camera aware</option>
-                </select>
-                <i data-icon="down" />
-              </div>
-            </div>
-            <div className="row" id="indirectRow" hidden>
-              <label htmlFor="indirect">Bounce method</label>
-              <div className="picker small">
-                <select id="indirect" defaultValue="cones">
-                  <option value="cones">Voxel cones</option>
-                  <option value="surface">Surface cache</option>
                 </select>
                 <i data-icon="down" />
               </div>
@@ -188,7 +144,7 @@ export default function Lab({ initialScene = 'citadel' }: { initialScene?: strin
             </div>
             <div className="row">
               <label id="modeLabel" htmlFor="mode">
-                Ray sampling
+                Bounce rays
               </label>
               <div className="picker small">
                 <select id="mode">
@@ -200,26 +156,8 @@ export default function Lab({ initialScene = 'citadel' }: { initialScene?: strin
               </div>
             </div>
             <div className="row">
-              <label htmlFor="reference">Path reference</label>
-              <button id="reference" aria-pressed="false">
-                Trace frame
-              </button>
-            </div>
-            <output id="traceStatus" hidden></output>
-            <div className="row">
-              <label htmlFor="view">View</label>
-              <div className="picker small">
-                <select id="view">
-                  <option value="0">Shaded</option>
-                  <option value="1">Lighting only</option>
-                  <option value="2">Voxels</option>
-                </select>
-                <i data-icon="down" />
-              </div>
-            </div>
-            <div className="row">
               <label id="gridLabel" htmlFor="grid">
-                Light grid
+                Bounce grid
               </label>
               <div className="picker small">
                 <select id="grid" defaultValue="32">
@@ -230,7 +168,7 @@ export default function Lab({ initialScene = 'citadel' }: { initialScene?: strin
               </div>
             </div>
             <div className="row" id="imageRow" hidden>
-              <label htmlFor="size">Light image</label>
+              <label htmlFor="size">Bounce image</label>
               <div className="picker small">
                 <select id="size" defaultValue="512">
                   <option value="256">256 px</option>
@@ -251,6 +189,66 @@ export default function Lab({ initialScene = 'citadel' }: { initialScene?: strin
               <span>Bounce margin</span>
               <input type="checkbox" role="switch" id="margin" />
             </label>
+          </section>
+          <section aria-labelledby="direct-heading">
+            <h2 id="direct-heading">Direct lamp lighting</h2>
+            <div className="row" id="visibilityRow">
+              <label htmlFor="visibility">Lamp shadows</label>
+              <div className="picker small">
+                <select id="visibility" defaultValue={defaults.direct}>
+                  <option value="mesh">Mesh maps</option>
+                  <option value="budget">Ranked maps</option>
+                  <option value="grid">Shared grid</option>
+                  <option value="off">Unshadowed</option>
+                </select>
+                <i data-icon="down" />
+              </div>
+            </div>
+            <div className="row" id="budgetRow" hidden>
+              <label htmlFor="budget">Shadow budget</label>
+              <div className="picker small">
+                <select id="budget" defaultValue="64">
+                  <option value="8">Top 8 lights</option>
+                  <option value="16">Top 16 lights</option>
+                  <option value="32">Top 32 lights</option>
+                  <option value="64">Top 64 lights</option>
+                  <option value="128">Top 128 lights</option>
+                  <option value="256">All lights</option>
+                </select>
+                <i data-icon="down" />
+              </div>
+            </div>
+            <div className="row" id="priorityRow" hidden>
+              <label htmlFor="priority">Priority</label>
+              <div className="picker small">
+                <select id="priority" defaultValue="fixed">
+                  <option value="fixed">Lamp power</option>
+                  <option value="adaptive">Camera aware</option>
+                </select>
+                <i data-icon="down" />
+              </div>
+            </div>
+          </section>
+          <section>
+            <h2>Rendering</h2>
+            <div className="row">
+              <label htmlFor="reference">Path reference</label>
+              <button id="reference" aria-pressed="false">
+                Trace frame
+              </button>
+            </div>
+            <output id="traceStatus" hidden></output>
+            <div className="row">
+              <label htmlFor="view">View</label>
+              <div className="picker small">
+                <select id="view">
+                  <option value="0">Shaded</option>
+                  <option value="1">Lighting only</option>
+                  <option value="2">Voxels</option>
+                </select>
+                <i data-icon="down" />
+              </div>
+            </div>
             <div className="row">
               <label htmlFor="ao">Occlusion</label>
               <div className="picker small">
@@ -336,40 +334,33 @@ export default function Lab({ initialScene = 'citadel' }: { initialScene?: strin
       <SolverComparison />
       <Guide>
         <p>
-          Look at the floor under an arch. Which lamps can reach it? How much light comes from the walls around it? The{' '}
-          <strong>Solver</strong> menu lets you compare the answers.
+          Look at the floor under an arch. <strong>Direct lamp lighting</strong> determines which lamps reach it.
+          <strong> GI method</strong> estimates how much light bounces onto it from nearby walls. Pause the lamps and
+          turn off Diffuse bounce to see the direct light alone.
         </p>
-        <h3>Lamp shadows</h3>
+        <h3>Direct lamp lighting</h3>
         <p>
-          Pick a shadow method, pause the lights and switch solvers. This keeps the same shadow method while you compare
-          how each solver bounces light. Sun shadows have their own settings.
-        </p>
-        <p>
-          <strong>Auto</strong> uses each solver’s original setup. Soft means walls block light as it travels through
-          voxels. Split gives mesh shadows to the strongest lamps in the Citadel and lets cones handle the rest.
+          Pick how lamps cast shadows, then change the GI method to see how walls and floors reflect that light. The
+          lamp shadows stay the same. The sun uses its own shadow map.
         </p>
         <p>
-          <strong>Mesh maps</strong> gives each lamp its own depth map. Thin objects cast clearer shadows, but moving
-          lots of lamps costs more. <strong>Shared grid</strong> checks each lamp against one grid of solid cells. A
-          thin railing can slip between samples. <strong>Unshadowed</strong> lets lamps shine through walls, which helps
-          isolate their contribution.
+          <strong>Mesh maps</strong> records what each lamp sees in six directions. Thin objects cast clearer shadows,
+          but moving lots of lamps costs more. <strong>Shared grid</strong> tests every lamp against one grid of solid
+          cells. A thin railing can slip between samples.
         </p>
         <p>
-          The following descriptions use Auto. Sweep RC with Mesh maps gives you Hybrid sweep. With a fixed shadow
-          method, the two use the same bounce calculation.
+          In the Citadel, <strong>Ranked maps</strong> gives the strongest lamps detailed shadows. The shadow budget
+          sets how many. Voxel cones give the rest softer shadows. Choosing voxel cones for GI lets both calculations
+          share a pass. <strong>Camera aware</strong> gives priority to lamps near your view.
+        </p>
+        <p>
+          <strong>Unshadowed</strong> lets lamps shine through walls. The sun and ambient occlusion still cast shadows.
         </p>
         <h3>Sweep RC</h3>
         <p>
           Imagine cutting the scene into thin slices. For each direction, light passes from one slice to the next. Lamps
           add light and walls block it. Repeating the sweep from many angles gives each spot a mix of light from all
           around it. This solver uses a single grid. Only Reciprocal HRC builds a hierarchy of ray paths.
-        </p>
-        <h3>Hybrid sweep</h3>
-        <p>
-          Each lamp looks in six directions and records the first surface it sees. Anything farther away is in shadow
-          for that lamp. This lets a thin column cast a distinct shadow even if the light grid misses it. Sweep RC
-          supplies the light reflected by walls and floors. In the Citadel, we smooth direct light on the surfaces over
-          a few frames to reduce flicker as lamps move. Turn off diffuse bounce to isolate the lamps.
         </p>
         <h3>Voxel cones</h3>
         <p>
@@ -378,17 +369,10 @@ export default function Lab({ initialScene = 'citadel' }: { initialScene?: strin
           walls. Try <strong>Quality</strong> if that happens. It remembers which side of a wall faces the lamp and
           checks more directions.
         </p>
-        <h3>Split lighting</h3>
+        <h3>Surface cache</h3>
         <p>
-          Give the strongest lamps detailed shadows and let voxel cones handle the rest. In the Citadel, change
-          <strong> Mesh shadows</strong> to choose how many lamps get depth maps. Larger, brighter lamps get priority.
-          By default the selection stays fixed as you move. <strong>Camera aware</strong> favors lights near your view
-          and gives the current picks a small bonus so they switch less often.
-        </p>
-        <p>
-          Voxel cones gather bounce from all lamps. Try <strong>Surface cache</strong> on a procedural scene to save
-          paths between walls instead. The walls pick up changes from shadowed lamps over one, two or four frames. Other
-          lamps still light the scene directly. Slower refresh can leave a short trail behind fast lights.
+          On procedural scenes, the renderer saves paths between walls. The walls pick up changes from shadowed lamps
+          over one, two or four frames. Slower refresh can leave a short trail behind fast lights.
         </p>
         <h3>Sunlight</h3>
         <p>
@@ -420,8 +404,8 @@ export default function Lab({ initialScene = 'citadel' }: { initialScene?: strin
         <h3>Sunlit harbor</h3>
         <p>
           Drag the time slider to move the sun. Watch the ferry cast a shadow across the water. The sun and 24 lamps
-          cast shadows at each visible pixel. Split lighting updates the shadows as it moves. The surface cache traces
-          paths through the fixed buildings, so the ferry can receive bounce but cannot block those paths.
+          cast shadows at each visible pixel. The direct pass updates the shadows as the ferry moves. The surface cache
+          traces paths through the fixed buildings, so the ferry can receive bounce but cannot block those paths.
         </p>
         <h3>Live SH probes</h3>
         <p>
@@ -446,7 +430,7 @@ export default function Lab({ initialScene = 'citadel' }: { initialScene?: strin
         </p>
         <h3>Textured scenes</h3>
         <p>
-          Sponza and Bistro download separately. Try Split lighting for detailed highlights on metal, fabric and stone.
+          Sponza and Bistro download separately. Choose Mesh maps for detailed highlights on metal, fabric and stone.
           Adjust Lights to use up to 14 lamps. Outside Baked APV, two drift through open space and the rest stay put.
           Turn on Show lamps to drag a light. Dragging it or changing its height pins it in place until you reset the
           scene. See the{' '}
@@ -498,11 +482,9 @@ export default function Lab({ initialScene = 'citadel' }: { initialScene?: strin
             nearby boxes at every step. That softens shadows, especially behind narrow objects.
           </p>
           <p>
-            In Image sweep, <strong>Sweep slices</strong> sets the grid detail. <strong>Light image</strong> sets the
-            longest side of the picture that stores the lighting. With separate lamp shadows, the{' '}
-            <strong>Bounce image</strong> preview shows only reflected light. In Auto, the preview shows the light
-            reaching each surface before the renderer adds the surface color, sky light and bloom. Lower the resolution
-            to save memory at the cost of softer edges.
+            In Image sweep, <strong>Sweep slices</strong> sets the grid detail. <strong>Bounce image</strong> sets the
+            longest side of the preview. It shows reflected light alone. Lower the resolution to save memory at the cost
+            of softer edges.
           </p>
           <p>
             <strong>Shaded</strong> shows the finished scene. <strong>Lighting only</strong> keeps light from lamps and
@@ -521,11 +503,9 @@ export default function Lab({ initialScene = 'citadel' }: { initialScene?: strin
             Game and Quality stop adding them early. Full keeps going.
           </p>
           <p>
-            <strong>ms solve</strong> measures the lighting calculation, excluding drawing. <strong>FPS</strong> counts
-            how many frames the app sends to the GPU each second. With separate lamp lighting, <strong>ms frame</strong>{' '}
-            includes the shadow work and drawing. Baked APV times the lighting update and draw together. Move the camera
-            after baking to see the draw time alone. In Hybrid sweep, Bounce rays and Bounce grid only affect reflected
-            light.
+            <strong>ms frame</strong> includes the shadow work, GI and drawing. <strong>FPS</strong> counts how many
+            frames the app sends to the GPU each second. Baked APV times the lighting update and draw together. Move the
+            camera after baking to see the draw time alone.
           </p>
         </details>
         <details>

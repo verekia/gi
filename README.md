@@ -1,13 +1,13 @@
 # GI experiments
 
-Interactive experiments in real-time global illumination with WebGPU. Choose **Compare methods** in the [3D lab](https://gi.verekia.com/) to compare GPU time, lighting memory, baked downloads and trade-offs for nine methods. [Reproduce the measurements](src/3d/README.md#comparing-methods) or [regenerate the APV files](src/3d/README.md#what-the-apv-file-saves).
+Interactive experiments in real-time global illumination with WebGPU. Choose **Compare methods** in the [3D lab](https://gi.verekia.com/) to compare GPU time, lighting memory, baked downloads and trade-offs for eight GI methods with the same direct lighting. [Reproduce the measurements](src/3d/README.md#comparing-methods) or [regenerate the APV files](src/3d/README.md#what-the-apv-file-saves).
 
 - [3D lighting lab](https://gi.verekia.com/) · Compare RHRC and [Sweep RC](https://gi.verekia.com/?solver=sweep&mode=quality) in a custom WebGPU renderer with up to 256 moving lights. Try [baked mesh occlusion](https://gi.verekia.com/?ao=mesh) for contact shadows. See the [3D implementation and benchmarks](src/3d/README.md).
-- [Lamp shadows](src/3d/README.md#lamp-shadows) · Keep one shadow method as you switch GI solvers. Auto restores each solver’s original preset.
+- [Direct lamp lighting](src/3d/README.md#lamp-shadows) · Choose lamp shadows in **Direct lamp lighting**. Switching methods in **Global illumination** keeps those shadows in place. In the Citadel, every GI method can give the strongest lamps detailed shadows and light the rest with cones.
 - [Sunlight](src/3d/README.md#sunlight) · Move the sun across [Sponza](https://gi.verekia.com/sponza/), [Bistro](https://gi.verekia.com/bistro/) or [Lantern citadel](https://gi.verekia.com/citadel/). Set **Sun strength** to zero to isolate lamps.
-- [Hybrid sweep](https://gi.verekia.com/?solver=hybrid) · Cast sharp shadows from moving lamps using mesh depth maps. Sweep RC handles the bounced light.
-- [Split lighting](https://gi.verekia.com/?solver=split&budget=64) · Give the strongest lamps mesh shadows and use voxel cones for the rest. Try 32, 64 and 128 under **Mesh shadows**. See the [speed and image comparisons](src/3d/README.md#voxel-cones-and-split-lighting).
-- [Surface cache and camera-aware shadows](src/3d/README.md#surface-cache-and-camera-aware-split) · Compare the cost and accuracy of saving bounce paths on walls. Try `/harbor/` for a moving ferry, directional sunlight and 24 lamps, or `/citadel/?solver=split&priority=adaptive&indirect=surface` for moving lights.
+- [Sweep RC with mesh shadows](https://gi.verekia.com/?solver=sweep&visibility=mesh) · Cast sharp shadows from moving lamps using mesh depth maps. Sweep RC handles the bounced light.
+- [Voxel cones with ranked shadows](https://gi.verekia.com/?solver=cones&visibility=budget&budget=64) · Give the strongest lamps mesh shadows and use voxel cones for the rest. Try 32, 64 and 128 under **Shadow budget**. See the [speed and image comparisons](src/3d/README.md#voxel-cones-and-split-lighting).
+- [Surface cache and camera-aware shadows](src/3d/README.md#surface-cache-and-camera-aware-split) · Compare the cost and accuracy of saving bounce paths on walls. Try `/harbor/` for a moving ferry, directional sunlight and 24 lamps, or `/citadel/?solver=surface&visibility=budget&priority=adaptive` for moving lights.
 - [Live SH probes and Baked APV](src/3d/README.md#spherical-harmonic-probes) · Reuse visibility paths to follow moving lights with `?solver=sh`. Try `?solver=apv` for a fixed bake with more probes near surfaces.
 - [Surface links](src/3d/README.md#surface-links) · Trace paths through a static level once, then reuse them for up to four bounces from moving lights. Try `/room/?solver=links&reflections=4&sky=0` on the local server.
 - [Voxel cones](https://gi.verekia.com/?solver=cones) · Trace broad beams through progressively coarser grids. Game is fast and soft. Quality tracks which side of a wall the light comes from.
@@ -22,9 +22,9 @@ Both [scene packages](scripts/scenes/README.md) ship in the Docker image under `
 
 ## Surface lighting cleanup for overlapping meshes
 
-The Citadel is built from overlapping boxes. On the stairs, for example, one step hides most of the front face of the step above it. **Hybrid sweep, Split lighting, both probe modes and Surface links run a cleanup pass on the CPU to keep shadows on buried surfaces from bleeding onto visible ones.** It adjusts where the renderer samples light and leaves the geometry intact.
+The Citadel is built from overlapping boxes. On the stairs, for example, one step hides most of the front face of the step above it. **Building the direct lighting cache runs a cleanup pass on the CPU to keep shadows on buried surfaces from bleeding onto visible ones.** It adjusts where the renderer samples light and leaves the geometry intact.
 
-This pass is specific to how the demo caches lighting. A game with clean, non-overlapping geometry may be able to skip the contact search. The Citadel runs it whenever a method builds the cache, which can cause a hitch on the main thread. Moving lamps and camera motion reuse the result. In the two-lamp scenes only Surface links needs this cache.
+This pass is specific to how the demo caches lighting. A game with clean, non-overlapping geometry may be able to skip the contact search. The Citadel runs it whenever a method builds the cache, which can cause a hitch on the main thread. Moving lamps and camera motion reuse the result. In the two-lamp scenes the shared grid, unshadowed mode, Surface links and Surface cache also use it.
 
 In Chrome on an Apple M3, the Citadel's 11,044 quads took 33.3 ms on the first run and 19.6 ms at the median. With 22,088 quads, changing how closely two copies overlapped raised the median from 38.2 to 63.9 ms. These are CPU preparation times. The GPU frame counter excludes them. See [load-time costs, memory and the benchmark](src/3d/README.md#hybrid-mesh-preparation) before budgeting for a game level.
 

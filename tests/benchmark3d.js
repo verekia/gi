@@ -7,7 +7,8 @@ import { cubeDirections, directions, linearDirections } from '../src/3d/sweep.js
 import { layout } from '../src/3d/mesh-ao.js'
 import { cacheResolution, faceBounds, writeCharts, writeContacts } from '../src/3d/surface-sampling.js'
 import { buildScene } from '../src/3d/scene.js'
-import { ProbeVolume } from '../src/3d/probes.js'
+import { directLighting, lightingPlan } from '../src/3d/lamp-shadows.js'
+import { bindLighting, createTransport, transportSettings, encodeLighting } from '../src/3d/lighting.js'
 import { SurfaceLinks } from '../src/3d/links.js'
 import { Volume, createKernels, sampling } from '../src/3d/volume.js'
 
@@ -397,48 +398,45 @@ export function moveLanterns(lights, origins, time) {
 }
 
 export async function prepareComparison(renderer, methods, name = 'citadel', n = 32) {
-  if (methods.some(m => m.surface)) await renderer.prepareSurface()
-  if (methods.some(m => m.solver === 'links')) await renderer.prepareLinks()
-  else await renderer.prepareHybrid()
-  if (methods.some(m => m.solver === 'apv' || m.solver === 'sh')) await renderer.prepareProbes()
-  return buildScene(
-    name,
-    n,
-    false,
-    methods.some(m => (m.solver === 'links' || (m.solver === 'sh' && name === 'citadel')) && m.visibility !== 'mesh')
-      ? 192
-      : 0,
-  )
+  const plans = methods.map(m => lightingPlan(name, m))
+  if (plans.some(p => p.gi === 'surface')) await renderer.prepareSurface()
+  if (plans.some(p => p.gi === 'links')) await renderer.prepareLinks()
+  else await renderer.prepareDirect()
+  if (plans.some(p => p.direct.shared)) await renderer.prepareGrid()
+  if (plans.some(p => p.gi === 'apv' || p.gi === 'sh')) await renderer.prepareProbes()
+  for (const [i, plan] of plans.entries()) {
+    if (plan.independentFill)
+      await renderer.prepareFill(plan.gi === 'image', sampling(methods[i].mode ?? 'game', n, 'cones').order)
+  }
+  const size = Math.max(...plans.map(p => p.direct.blockerSize))
+  const scene = buildScene(name, n, false, size)
+  scene.name = name
+  return scene
 }
 
-export function comparisonVolume(device, kernels, renderer, method, n, scene) {
-  const { solver, mode = 'game', budget = 64, visibility = 'grid', filtered = true, rays } = method
-  const config = sampling(mode, n, solver)
-  if (config.probes)
-    return new ProbeVolume(
-      device,
-      renderer.probePipelines,
-      n,
-      config,
-      solver === 'sh' && visibility === 'grid' && scene.extent > 32,
-    )
-  if (config.links)
-    return new SurfaceLinks(
-      device,
-      renderer.linkPipelines,
-      n,
-      rays ?? config.order,
-      visibility === 'grid',
-      filtered,
-      method.reflections,
-    )
-  config.surfaceOnly = !!method.surface && (scene.extent === 32 || budget === 256 || !!scene.sun)
-  const volume = new Volume(device, kernels, n, config)
-  volume.shadowBudget = budget
-  volume.adaptive = !!method.adaptive
-  volume.surfaceRays = method.surface
-  volume.period = method.period ?? 1
+export function comparisonVolume(device, kernels, renderer, method, n, scene, emit, imagePipelines, preset) {
+  const plan = lightingPlan(scene.name, method)
+  const volume = createTransport(device, renderer, kernels, imagePipelines, n, transportSettings(plan, n, method))
+  bindLighting(renderer, emit, scene, volume, plan, kernels, method.mode, volume.baked ? preset : undefined)
   return volume
+}
+
+export async function comparisonImage(renderer, methods, name, n) {
+  const plans = methods.filter(m => m.solver === 'image').map(m => lightingPlan(name, m))
+  const size = Math.max(...plans.map(p => p.direct.blockerSize))
+  const scene = buildScene(
+    name,
+    n,
+    true,
+    size,
+    plans.some(p => p.independentFill),
+  )
+  scene.name = name
+  await renderer.prepareImage(
+    false,
+    plans.some(p => p.direct.separate),
+  )
+  return scene
 }
 
 // Count retained lighting data, not JS heap size or driver residency.
@@ -446,14 +444,19 @@ export function comparisonVolume(device, kernels, renderer, method, n, scene) {
 // Image sweep replaces the dense CPU grid and voxel mesh with columns.
 export function lightingMemory(scene, volume, renderer, emit) {
   const { shadows, voxels } = renderer
-  let ram = emit.data.byteLength
+  let ram = emit.data.byteLength + (scene.columns && scene.cells ? scene.cells.byteLength : 0)
   if (scene.columns) ram += scene.columns.byteLength + volume.indices.byteLength
   else ram += 2 * scene.cells.byteLength + scene.albedo.byteLength + scene.voxels.byteLength
   let vram =
-    (volume.surface?.bytes ?? 0) + volume.bytes + emit.lights.size + (emit.solids?.size ?? 0) + (voxels?.size ?? 0)
+    (volume.surface?.bytes ?? 0) +
+    (emit.fill?.bytes ?? 0) +
+    volume.bytes +
+    emit.lights.size +
+    (emit.solids?.size ?? 0) +
+    (voxels?.size ?? 0)
   if (shadows) {
     const { cache, texture, blocks, casters, lists, shared } = shadows
-    if (shared) ram += scene.blockers?.byteLength ?? 0
+    if (shared && texture.width > 1) ram += scene.blockers?.byteLength ?? 0
     if (casters) ram += casters.boxes.byteLength + casters.starts.byteLength
     // R8 shared visibility or depth24plus estimated at 4 bytes per texel.
     vram += blocks.size + texture.width * texture.height * texture.depthOrArrayLayers * (shared ? 1 : 4)
@@ -489,8 +492,7 @@ export async function benchmarkHybrid(
     const kernels = await createKernels(device)
     let streamed, imagePipelines
     if (methods.some(method => method.solver === 'image')) {
-      streamed = buildScene('citadel', 32, true)
-      await renderer.prepareImage()
+      streamed = await comparisonImage(renderer, methods, 'citadel', 32)
       imagePipelines = await imageKernels(device)
     }
     const emit = await LightPass.create(device)
@@ -525,11 +527,7 @@ export async function benchmarkHybrid(
       const setupStart = performance.now()
       const image = solver === 'image'
       const level = image ? streamed : scene
-      const volume = image
-        ? new ImageSweep(device, imagePipelines, 32, sampling(mode, 32, 'sweep').order)
-        : comparisonVolume(device, kernels, renderer, method, 32, scene)
-      emit.setScene(level, volume)
-      renderer.setScene(level, volume, emit, preset)
+      const volume = comparisonVolume(device, kernels, renderer, method, 32, level, emit, imagePipelines, preset)
       await device.queue.onSubmittedWorkDone()
       const setupMs = performance.now() - setupStart
       let firstFrameMs
@@ -546,18 +544,9 @@ export async function benchmarkHybrid(
         const pair = i === -6 ? samples : i
         const start = pair < 0 ? undefined : { querySet, beginningOfPassWriteIndex: 2 * pair }
         const drawOnly = volume.baked && i !== -6
-        if (image) volume.upload(lights)
-        else if (!drawOnly) {
-          emit.encode(encoder, lights, start, view)
-          renderer.shadows?.encode(
-            encoder,
-            renderer.mesh,
-            lights,
-            volume.baked ? 0 : 1000 / 60,
-            !emit.group ? start : undefined,
-          )
-          volume.encodeGPU(encoder, true)
-        }
+        const imageOnly = image && !renderer.shadows
+        if (!drawOnly)
+          encodeLighting(renderer, encoder, volume, lights, view, true, volume.baked ? 0 : 1000 / 60, start)
         renderer.encode(
           encoder,
           view,
@@ -568,7 +557,7 @@ export async function benchmarkHybrid(
           0,
           image ? { bounce: true, contacts: false, limit: 512, margin: method.margin } : null,
           pair < 0 ? undefined : { querySet, endOfPassWriteIndex: 2 * pair + 1 },
-          drawOnly || image ? start : undefined,
+          drawOnly || imageOnly ? start : undefined,
         )
         if (i === samples - 1) {
           encoder.resolveQuerySet(querySet, 0, 2 * (samples + 1), resolve, 0)
@@ -590,11 +579,11 @@ export async function benchmarkHybrid(
       rows.push({
         solver,
         mode,
-        budget: volume.split ? budget : undefined,
-        adaptive: volume.adaptive,
+        budget: emit.direct.budgeted ? budget : undefined,
+        adaptive: emit.direct.adaptive,
         surface: volume.surface?.count,
         period: volume.period,
-        visibility: volume.links || volume.probes ? (volume.shared ? 'grid' : 'mesh') : undefined,
+        visibility: emit.direct.method,
         reflections: volume.reflections,
         volumeMiB: volume.bytes / 2 ** 20,
         ...lightingMemory(level, volume, renderer, emit),
@@ -631,11 +620,14 @@ async function shadowScene(name, measure) {
   try {
     const renderer = await Renderer.create(device, canvas)
     renderer.resize(448)
-    await renderer.prepareHybrid()
+    await renderer.prepareDirect()
     const scene = buildScene(name, 32)
     const emit = await LightPass.create(device)
-    const volume = new Volume(device, await createKernels(device), 32, sampling('game', 32, 'hybrid'))
-    emit.setScene(scene, volume)
+    const volume = new Volume(device, await createKernels(device), 32, {
+      ...sampling('game', 32, 'sweep'),
+      output: 'indirect',
+    })
+    emit.setScene(scene, volume, directLighting('mesh'))
     renderer.setScene(scene, volume, emit)
     const exposure = 0.44
     function draw(view, lights) {
@@ -865,9 +857,7 @@ export async function compareGI(
     const rows = []
     for (const method of methods) {
       const { solver, mode = 'game', budget = 64 } = method
-      const volume = comparisonVolume(device, kernels, renderer, method, n, scene)
-      emit.setScene(scene, volume)
-      renderer.setScene(scene, volume, emit)
+      const volume = comparisonVolume(device, kernels, renderer, method, n, scene, emit)
       const lights = city
         ? citadelLights(count)
         : [
@@ -886,9 +876,7 @@ export async function compareGI(
         if (city && !methods.some(m => m.solver === 'apv')) moveLanterns(lights, origins, startTime + frame / 30)
         const encoder = device.createCommandEncoder()
         if (!volume.baked || !frame) {
-          emit.encode(encoder, lights)
-          renderer.shadows?.encode(encoder, renderer.mesh, lights, frame ? 1000 / 60 : 0)
-          volume.encodeGPU(encoder, true)
+          encodeLighting(renderer, encoder, volume, lights, view, true, frame ? 1000 / 60 : 0)
         }
         // Omit lamp meshes, bloom and AO so they cannot mask errors.
         renderer.encode(encoder, view, [], [n, city ? 0.44 : 1, 0, 0])
@@ -914,8 +902,8 @@ export async function compareGI(
       rows.push({
         solver,
         mode,
-        budget: volume.split ? budget : undefined,
-        visibility: volume.links || volume.probes ? (volume.shared ? 'grid' : 'mesh') : undefined,
+        budget: emit.direct.budgeted ? budget : undefined,
+        visibility: emit.direct.method,
         reflections: volume.reflections,
         rays: volume.links ? volume.order : undefined,
         filtered: volume.filtered,
@@ -966,7 +954,7 @@ export async function benchmarkLinkSetup(name = 'citadel', n = 32, rays = 32) {
     const scene = buildScene(name, n, false, 192)
     const built = performance.now()
     const volume = new SurfaceLinks(device, renderer.linkPipelines, n, rays)
-    emit.setScene(scene, volume)
+    emit.setScene(scene, volume, directLighting('grid', name))
     renderer.setScene(scene, volume, emit)
     const submitted = performance.now()
     await device.queue.onSubmittedWorkDone()
@@ -1019,9 +1007,7 @@ export async function compareProbeReference(samples = 64) {
     const ctx = new OffscreenCanvas(width, height).getContext('2d', { willReadFrequently: true })
     const images = []
     for (const method of methods) {
-      const volume = comparisonVolume(device, kernels, renderer, method, 32, scene)
-      emit.setScene(scene, volume)
-      renderer.setScene(scene, volume, emit)
+      const volume = comparisonVolume(device, kernels, renderer, method, 32, scene, emit)
       for (const bounce of method.solver === 'split' ? [false, true] : [true]) {
         const encoder = device.createCommandEncoder()
         emit.encode(encoder, lights)

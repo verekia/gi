@@ -241,7 +241,7 @@ export async function linkPipelines(device) {
 }
 
 export class SurfaceLinks {
-  constructor(device, pipelines, n, order, shared = true, filtered = true, reflections = 1) {
+  constructor(device, pipelines, n, order, filtered = true, reflections = 1) {
     if (![8, 16, 32].includes(n) || ![32, 64, 128, 256].includes(order))
       throw RangeError('Unsupported surface link resolution')
     if (![1, 2, 4].includes(reflections) || (!filtered && reflections > 1)) throw RangeError('Invalid reflection count')
@@ -253,8 +253,6 @@ export class SurfaceLinks {
     this.n = n
     this.order = order
     this.links = true
-    this.hybrid = true
-    this.shared = shared
     this.resources = []
     this.atlas = device.createTexture({
       size: [n, n, n * 6],

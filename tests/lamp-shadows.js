@@ -1,11 +1,9 @@
-import { lampShadows } from '../src/3d/lamp-shadows.js'
+import { lightingPlan } from '../src/3d/lamp-shadows.js'
+import { bindLighting, createTransport, transportSettings, encodeLighting } from '../src/3d/lighting.js'
 import { Renderer, camera } from '../src/3d/render.js'
 import { buildScene } from '../src/3d/scene.js'
 import { LightPass } from '../src/3d/lights.js'
-import { Volume, sampling } from '../src/3d/volume.js'
-import { SurfaceLinks } from '../src/3d/links.js'
-import { ProbeVolume } from '../src/3d/probes.js'
-import { ImageSweep, imageKernels } from '../src/3d/image-sweep.js'
+import { imageKernels } from '../src/3d/image-sweep.js'
 
 // With bounce, sky, AO and sunlight off, changing GI solver should leave
 // the same direct lamp image. Surface links rasterizes its direct light
@@ -17,6 +15,9 @@ export async function checkLampShadows(device, kernels, check) {
   try {
     const renderer = await Renderer.create(device, canvas)
     await renderer.prepareLinks()
+    await renderer.prepareSurface()
+    await renderer.prepareFill(false, 2)
+    await renderer.prepareFill(true, 2)
     await renderer.prepareProbes()
     await renderer.prepareImage(false, true)
     const imageK = await imageKernels(device)
@@ -32,27 +33,14 @@ export async function checkLampShadows(device, kernels, check) {
     const samples = {}
     for (const choice of ['mesh', 'grid', 'off']) {
       for (const method of ['sweep', 'hybrid', 'cones', 'split', 'sh', 'apv', 'image', 'rhrc', 'links']) {
-        const { hybrid, shared, blockerSize } = lampShadows(method, 'room', choice)
-        const image = method === 'image'
-        const scene = buildScene('room', n, image, blockerSize)
-        const config = { ...sampling('game', n, image ? 'sweep' : method), hybrid }
-        const solver = image
-          ? new ImageSweep(device, imageK, n, config.order)
-          : config.links
-            ? new SurfaceLinks(device, renderer.linkPipelines, n, config.order, shared)
-            : config.probes
-              ? new ProbeVolume(device, renderer.probePipelines, n, config, shared)
-              : new Volume(device, kernels, n, config)
-        solver.shared = shared
-        solver.hybrid = hybrid
-        emit.setScene(scene, solver)
-        renderer.setScene(scene, solver, emit)
+        const plan = lightingPlan('room', { solver: method, visibility: choice })
+        const image = plan.gi === 'image'
+        const scene = buildScene('room', n, image, plan.direct.blockerSize)
+        const solver = createTransport(device, renderer, kernels, imageK, n, transportSettings(plan, n))
+        bindLighting(renderer, emit, scene, solver, plan, kernels)
         const frame = bounce => {
           const encoder = device.createCommandEncoder()
-          if (image) solver.upload(lights)
-          else emit.encode(encoder, lights)
-          renderer.shadows.encode(encoder, renderer.mesh, lights)
-          if (!image) solver.encodeGPU(encoder, bounce)
+          encodeLighting(renderer, encoder, solver, lights, view, bounce, 0)
           renderer.encode(encoder, view, [], [n, 1, 1, 0], false, false, 0, { bounce, contacts: false })
           device.queue.submit([encoder.finish()])
           ctx.drawImage(canvas, 0, 0)
@@ -74,6 +62,36 @@ export async function checkLampShadows(device, kernels, check) {
       }
     }
     for (const mode of ['mesh', 'grid']) check(mode + ' blocks the room lamp', delta(samples.off, samples[mode]) > 1)
+    // Exercise both the fused cone pass and the independent fill field.
+    // Give the strongest lamp red and the unranked lamp blue so dropping
+    // either group cannot pass by matching an empty image.
+    const cityView = camera(0.32, 0.55, 158, width / height, [48, 17, 48])
+    const pair = [
+      { position: [32, 42, 40], radius: 4, color: [48, 0, 0] },
+      { position: [64, 42, 56], radius: 4, color: [0, 0, 35] },
+    ]
+    let reference
+    for (const method of ['cones', 'sweep', 'image', 'rhrc', 'links', 'sh', 'apv', 'surface']) {
+      const plan = lightingPlan('citadel', { solver: method, visibility: 'budget', budget: 1 })
+      const city = buildScene('citadel', n, method === 'image', 0, plan.independentFill)
+      const solver = createTransport(device, renderer, kernels, imageK, n, transportSettings(plan, n))
+      bindLighting(renderer, emit, city, solver, plan, kernels)
+      const encoder = device.createCommandEncoder()
+      encodeLighting(renderer, encoder, solver, pair, cityView, false, 0)
+      renderer.encode(encoder, cityView, [], [n, 1, 1, 0], false, false, 0, { bounce: false, contacts: false })
+      device.queue.submit([encoder.finish()])
+      ctx.drawImage(canvas, 0, 0)
+      const pixels = ctx.getImageData(0, 0, width, height).data
+      reference ??= pixels
+      const error = delta(pixels, reference)
+      check(method + ' matches ranked direct lighting (error ' + error.toFixed(3) + ')', error < 0.02)
+      solver.dispose()
+    }
+    for (const index of [0, 2])
+      check(
+        'Ranked lamps contribute channel ' + index,
+        reference.some((v, i) => i % 4 === index && v > 20),
+      )
     renderer.shadows.dispose()
     emit.dispose()
   } finally {

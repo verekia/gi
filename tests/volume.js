@@ -368,12 +368,12 @@ async function checkCones(device, kernels, check) {
   cells.fill(0)
   for (let x = 0; x < n; x++) for (let z = 0; z < n; z++) cells[4 * index(x, 4, z) + 3] = 1
   const emit = await LightPass.create(device)
-  const volume = new Volume(device, kernels, n, sampling('game', n, 'split'))
+  const volume = new Volume(device, kernels, n, { ...sampling('game', n, 'cones'), output: 'fill' })
   emit.setScene(scene, volume)
   const a = { position: [8, 8, 8], radius: 1, color: [2, 0, 0] }
   const b = { ...a, color: [0, 0, 4] }
   async function solve(budget, bounce = false) {
-    volume.shadowBudget = budget
+    emit.direct.budget = budget
     const encoder = device.createCommandEncoder()
     emit.encode(encoder, [a, b])
     volume.encodeGPU(encoder, bounce)

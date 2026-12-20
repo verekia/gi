@@ -1,8 +1,6 @@
 const sources = {
   'Radiance sweeping': 'https://jason.today/src-explainer',
   'Discrete ordinates': 'https://diglib.eg.org/bitstreams/ea50d01a-aee8-49f0-98ea-e3507eee38d6/download#page=2',
-  'Shadow maps':
-    'https://developer.nvidia.com/gpugems/gpugems/part-ii-lighting-and-shadows/chapter-12-omnidirectional-shadow-mapping',
   'Voxel cone tracing (VCT)':
     'https://research.nvidia.com/publication/2011-09_interactive-indirect-illumination-using-voxel-cone-tracing',
   'Reed’s RHRC': 'https://orionreed.github.io/radiance/reciprocal-hrc/',
@@ -12,41 +10,27 @@ const sources = {
   'HRC paper': 'https://arxiv.org/abs/2505.02041',
 }
 
-export const solvers = [
+export const giMethods = [
   {
     id: 'sweep',
     name: 'Sweep RC',
-    strength: 'Handles many lamps efficiently.',
-    weakness: 'Thin objects cast blurry shadows.',
+    strength: 'Reuses light as it crosses each slice.',
+    weakness: 'Thin walls can leak bounce.',
     sources: ['Radiance sweeping', 'Discrete ordinates'],
-  },
-  {
-    id: 'hybrid',
-    name: 'Hybrid sweep',
-    strength: 'Every lamp casts detailed shadows.',
-    weakness: 'Each extra lamp adds shadow work.',
-    sources: ['Shadow maps', 'Radiance sweeping'],
   },
   {
     id: 'cones',
     name: 'Voxel cones',
-    strength: 'Fastest with moving lamps.',
+    strength: 'Gathers distant bounce cheaply.',
     weakness: 'Light can leak through thin walls.',
     sources: ['Voxel cone tracing (VCT)'],
-  },
-  {
-    id: 'split',
-    name: 'Split lighting',
-    strength: 'Caps the cost of sharp shadows.',
-    weakness: 'Dim lamps cast softer shadows.',
-    sources: ['Shadow maps', 'Voxel cone tracing (VCT)'],
   },
   {
     id: 'sh',
     name: 'Live SH probes',
     strength: 'Reuses paths as lights move.',
     weakness: 'Soft bounce can miss fine details.',
-    sources: ['Irradiance SH', 'Shadow maps'],
+    sources: ['Irradiance SH'],
   },
   {
     id: 'apv',
@@ -65,9 +49,16 @@ export const solvers = [
   {
     id: 'image',
     name: 'Image sweep',
-    strength: 'Smallest memory footprint here.',
+    strength: 'Needs less CPU memory.',
     weakness: 'Recomputes as you move.',
     sources: ['Radiance sweeping'],
+  },
+  {
+    id: 'surface',
+    name: 'Surface cache',
+    strength: 'Reuses paths between surfaces.',
+    weakness: 'Only for procedural scenes.',
+    sources: ['Illumination composition'],
   },
   {
     id: 'rhrc',
@@ -78,33 +69,33 @@ export const solvers = [
   },
 ] as const
 
-// Citadel, Game, 128 lamps. See the reproducible benchmark in src/3d/README.md.
+// Citadel, Game, shared grid, 128 lamps. Each row uses the same direct pass.
+// Ranges cover all eight run medians, rotating the starting solver each time.
 export const citadelBenchmarks = {
-  sweep: { ms: 1.57, ram: 6.03, vram: 17.03 },
-  hybrid: { ms: 4.52, ram: 6.29, vram: 54.05 },
-  cones: { ms: 0.72, ram: 6.03, vram: 11.31 },
-  split: { ms: 2.49, ram: 6.29, vram: 44.4 },
-  sh: { ms: 1.57, ram: 12.78, vram: 27.34 },
-  apv: { ms: 0.52, ram: 6.29, vram: 42.76, firstFrame: 4.78, download: 159276 },
-  links: { ms: 1.51, ram: 12.78, vram: 29.95 },
-  image: { ms: 2.03, ram: 0.05, vram: 6.81 },
-  rhrc: { ms: 5.37, ram: 6.03, vram: 39.89 },
-}
+  sweep: { ms: 13.66, range: [2.95, 24.71], ram: 12.78, vram: 35.32 },
+  cones: { ms: 6.36, range: [1.84, 10.16], ram: 12.78, vram: 29.61 },
+  sh: { ms: 7.05, range: [1.64, 10.88], ram: 12.78, vram: 27.34 },
+  apv: { ms: 3.93, range: [0.72, 4.13], ram: 12.78, vram: 24.03, firstFrame: 8.03, download: 159276 },
+  links: { ms: 4.78, range: [2.03, 8.19], ram: 12.78, vram: 29.95 },
+  image: { ms: 11.8, range: [11.01, 18.94], ram: 6.8, vram: 25.1 },
+  surface: { ms: 5.18, range: [2.16, 6.68], ram: 12.78, vram: 29.1 },
+  rhrc: { ms: 29.23, range: [8.45, 35.78], ram: 12.78, vram: 58.19 },
+} as const
+
 // RGB SSIM × 100 against the path tracer. Stairs, terraces and arches
 // use the same fixed lamps for every solver. See tests/quality3d.js.
-const fidelity: Record<(typeof solvers)[number]['id'], [number, number, number]> = {
-  sweep: [73.03, 70.81, 71.57],
-  hybrid: [89.45, 87.85, 83.39],
-  cones: [70.61, 69.67, 69.1],
-  split: [87.83, 81.26, 80.26],
+const fidelity: Record<(typeof giMethods)[number]['id'], [number, number, number]> = {
+  sweep: [87.68, 86.76, 83.53],
+  cones: [87.47, 86.16, 82.92],
   sh: [88.25, 87.57, 83.52],
-  apv: [90.03, 88.92, 83.87],
+  apv: [88.31, 87.79, 83.78],
   links: [88.15, 87.41, 84.24],
-  image: [71.11, 72.27, 71.23],
-  rhrc: [74.19, 72.79, 71.82],
+  image: [85.44, 85.63, 81.53],
+  surface: [88.07, 87.37, 84.83],
+  rhrc: [87.67, 86.71, 83.71],
 }
 
-function Fidelity({ solver }: { solver: (typeof solvers)[number]['id'] }) {
+function Fidelity({ solver }: { solver: (typeof giMethods)[number]['id'] }) {
   const views = fidelity[solver]
   const score = Math.round(views.reduce((sum, x) => sum + x, 0) / views.length)
   const [stairs, terraces, arches] = views.map(Math.round)
@@ -126,7 +117,17 @@ const limits = {
 
 type Topic = keyof typeof limits
 
-function Metric({ topic, value, fixed = false }: { topic: Topic; value: number; fixed?: boolean }) {
+function Metric({
+  topic,
+  value,
+  fixed = false,
+  range,
+}: {
+  topic: Topic
+  value: number
+  fixed?: boolean
+  range?: readonly [number, number]
+}) {
   const { name, low, medium, unit } = limits[topic]
   const cost = value <= low ? 'low' : value <= medium ? 'medium' : 'high'
   return (
@@ -135,33 +136,17 @@ function Metric({ topic, value, fixed = false }: { topic: Topic; value: number; 
       {topic === 'file' && value === 0 ? (
         <i className="amount" data-icon="slash" role="img" aria-label="No GI file" title="No GI file" />
       ) : (
-        <span className="amount" data-cost={cost} title={cost + ' cost'}>
+        <span
+          className="amount"
+          data-cost={cost}
+          title={range ? `Run medians ranged from ${range[0]} to ${range[1]} ms` : cost + ' cost'}
+        >
           {topic === 'file' ? Math.round(value) : value.toFixed(2)} <small>{unit}</small>
           {fixed && <sup>*</sup>}
         </span>
       )}
     </td>
   )
-}
-
-// Direct lamp visibility in the measured Citadel configuration.
-// Other methods still attenuate light as it travels through voxels.
-const shadowDescriptions = {
-  Mesh: 'Shadow maps for every lamp',
-  Grid: 'Each lamp is tested against a shared grid',
-  '64/128': 'Mesh shadow maps for 64 lamps, soft voxel shadows for the other 64',
-  Soft: 'Soft voxel shadows only for lamps',
-}
-const lampShadows: Record<(typeof solvers)[number]['id'], keyof typeof shadowDescriptions> = {
-  sweep: 'Soft',
-  cones: 'Soft',
-  rhrc: 'Soft',
-  image: 'Soft',
-  hybrid: 'Mesh',
-  split: '64/128',
-  sh: 'Grid',
-  apv: 'Mesh',
-  links: 'Grid',
 }
 
 function Feature({
@@ -187,18 +172,17 @@ function Feature({
 }
 
 // Citadel lightingView (256 spp) and motionView (8 frames, 64 spp).
-// Keep the four errors separate. Each test measures a different failure.
-const errorLabels = ['Light leaks', 'Bounce error', 'Lamp flicker', 'Camera flicker'] as const
-const errors: Record<(typeof solvers)[number]['id'], [number, number, number | null, number]> = {
-  sweep: [86.97, 16.31, 1.39, 6.94],
-  hybrid: [26.07, 16.16, 1.43, 7.17],
-  cones: [79.36, 19.75, 1.4, 7.24],
-  split: [45.37, 18.23, 1.43, 7.13],
-  sh: [18.3, 15.38, 1.4, 7.3],
-  apv: [26.07, 16.07, null, 7.22],
-  links: [18.3, 13.12, 1.4, 7.42],
-  image: [98.84, 41.67, 1.4, 8.07],
-  rhrc: [84.82, 17.89, 1.4, 7.12],
+// Keep the errors separate. Each test measures a different failure.
+const errorLabels = ['Bounce error', 'Lamp flicker', 'Camera flicker'] as const
+const errors: Record<(typeof giMethods)[number]['id'], [number, number | null, number]> = {
+  sweep: [16.16, 1.4, 7.3],
+  cones: [17.64, 1.4, 7.29],
+  sh: [15.38, 1.4, 7.3],
+  apv: [16.07, null, 7.34],
+  links: [13.12, 1.4, 7.42],
+  image: [41.67, 1.41, 7.82],
+  surface: [13.31, 1.41, 7.27],
+  rhrc: [17.98, 1.4, 7.33],
 }
 
 function LightingErrors() {
@@ -212,7 +196,7 @@ function LightingErrors() {
       <table aria-label="Lighting errors in Citadel">
         <thead>
           <tr>
-            <th scope="col">Solver</th>
+            <th scope="col">GI method</th>
             {errorLabels.map(label => (
               <th key={label} scope="col">
                 {label}
@@ -221,7 +205,7 @@ function LightingErrors() {
           </tr>
         </thead>
         <tbody>
-          {solvers.map(({ id, name }) => (
+          {giMethods.map(({ id, name }) => (
             <tr key={id}>
               <th scope="row">{name}</th>
               {errors[id].map((value, i) => (
@@ -235,8 +219,9 @@ function LightingErrors() {
         </tbody>
       </table>
       <p>
-        <strong>Light leaks</strong> measure extra direct light in deep shadows. <strong>Bounce error</strong> measures
-        reflected light alone. Both use the three fidelity views with 256 samples per pixel.
+        <strong>Light leaks</strong> measure extra direct light in deep shadows. All eight methods scored 18.3 with the
+        same shared grid. <strong>Bounce error</strong> measures reflected light alone. Both use the three fidelity
+        views with 256 samples per pixel.
       </p>
       <p>
         <strong>Flicker</strong> measures sudden changes in the difference from path tracing as either lamps or the
@@ -258,7 +243,7 @@ export function SolverComparison() {
       </form>
       <p className="conditions">
         <span>
-          <strong>Citadel</strong> · 128 lights · Game · 32³ · GPU timing at 1280 × 720 on Apple M3
+          <strong>Citadel</strong> · 128 lights · Shared grid · Game · 32³ · 1280 × 720 · Apple M3
         </span>
         <span className="cost-key">
           <span data-cost="low">Low cost</span>
@@ -270,8 +255,8 @@ export function SolverComparison() {
         <strong>Fidelity</strong> compares three still views with path tracing. Higher is closer. Treat a one-point
         difference as a tie.
         <br />
-        This table uses <strong>Auto</strong> lamp shadows. A check means lamps are tested individually. An X means
-        softer voxel shadows. You can override either in Rendering. All methods cast sun shadows.
+        Every method was measured with the same lamp shadows. Pick a GI method below to try it with your current direct
+        lighting.
       </p>
       <table aria-labelledby="comparison-title">
         <caption>
@@ -280,7 +265,7 @@ export function SolverComparison() {
         </caption>
         <thead>
           <tr>
-            <th scope="col">Solver</th>
+            <th scope="col">GI method</th>
             <th scope="col" className="fidelity">
               Fidelity ↑
             </th>
@@ -295,11 +280,6 @@ export function SolverComparison() {
             </th>
             <th scope="col" className="metric">
               GI file
-            </th>
-            <th scope="col" className="feature">
-              Direct
-              <br />
-              shadows
             </th>
             <th scope="col" className="feature">
               Moving
@@ -317,9 +297,8 @@ export function SolverComparison() {
           </tr>
         </thead>
         <tbody>
-          {solvers.map(solver => {
-            const { ms, ram, vram } = citadelBenchmarks[solver.id]
-            const shadows = lampShadows[solver.id]
+          {giMethods.map(solver => {
+            const { ms, range, ram, vram } = citadelBenchmarks[solver.id]
             return (
               <tr key={solver.id}>
                 <th scope="row">
@@ -328,16 +307,10 @@ export function SolverComparison() {
                   </button>
                 </th>
                 <Fidelity solver={solver.id} />
-                <Metric topic="frame" value={ms} fixed={solver.id === 'apv'} />
+                <Metric topic="frame" value={ms} range={range} fixed={solver.id === 'apv'} />
                 <Metric topic="ram" value={ram} />
                 <Metric topic="vram" value={vram} />
                 <Metric topic="file" value={solver.id === 'apv' ? citadelBenchmarks.apv.download / 1024 : 0} />
-                <Feature
-                  label="Direct shadows"
-                  enabled={shadows !== 'Soft'}
-                  detail={shadows === 'Soft' ? undefined : shadows}
-                  description={shadowDescriptions[shadows]}
-                />
                 <Feature label="Moving lamps" enabled={solver.id !== 'apv'} />
                 <Feature
                   label="Offscreen bounce"
@@ -388,9 +361,8 @@ export function SolverComparison() {
           bounce for fixed lamps.
         </p>
         <p>
-          Mesh uses a shadow map for each lamp. Grid tests the light path against a shared 3D grid. All solvers can use
-          mesh maps or the shared grid. Split uses mesh maps for 64 of 128 lamps here. You can change that budget in
-          Citadel. Only Split supports the moving ferry in Harbor.
+          Shared grid checks each lamp against the same 192³ grid of blockers. These numbers include that cost. To
+          compare the bounce alone, pause the lamps and switch GI methods without changing Lamp shadows.
         </p>
         <p>The number colors show cost for this test. Results will vary by device.</p>
         <ul className="cutoffs">
@@ -403,14 +375,14 @@ export function SolverComparison() {
         </ul>
         <p>
           Chrome on Apple M3. Each run measured 13 GPU frames after six warmups, from the first GPU pass through tone
-          mapping. We show the median of nine run medians. The camera moved in every test. Lamps moved in every test
-          except APV. CPU setup and display time are excluded.
+          mapping. We rotated the order across eight runs. The table shows the median of the run medians. Timings varied
+          widely, so use them as a rough guide. Hover over a timing to see the range. The camera moved in every test.
+          Lamps moved in every test except APV. CPU setup and display time are excluded.
         </p>
         <p>
           One bounce, Smooth bloom, AO and sun off. Daylight adds a shared shadow map of about 16 MiB. Download sizes
           cover the default baked lighting for this scene. APV file transfer and decoding are excluded from GPU times.
-          Split uses 64 mesh shadows ranked by lamp power and voxel cones for bounce. Live SH and Surface links use the
-          shared grid. Image sweep uses a 512 × 288 light image.
+          Image sweep uses a 512 × 288 bounce image. Surface cache updates every frame.
         </p>
         <p>
           RAM counts the lighting data held in CPU typed arrays. VRAM estimates GPU lighting buffers and textures. Both

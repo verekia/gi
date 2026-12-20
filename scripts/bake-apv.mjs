@@ -62,7 +62,8 @@ async function bake(name) {
     }
     const volume = new ProbeVolume(device, renderer.probePipelines, 32, sampling('game', 32, 'apv'))
     const sources = await LightPass.create(device)
-    sources.setScene(scene, volume)
+    const { directLighting } = await import('/src/3d/lamp-shadows.js')
+    sources.setScene(scene, volume, directLighting('mesh'))
     renderer.setScene(scene, volume, sources)
     const encoder = device.createCommandEncoder()
     sources.encode(encoder, lights)

@@ -217,15 +217,13 @@ export async function probePipelines(device, shared = false) {
 }
 
 export class ProbeVolume {
-  constructor(device, pipelines, n, { order, baked }, shared = false) {
+  constructor(device, pipelines, n, { order, baked }) {
     this.device = device
     this.pipelines = pipelines
     this.n = n
     this.order = order
     this.baked = baked
-    this.shared = shared
     this.probes = true
-    this.hybrid = true
     this.buffers = []
     this.atlas = device.createTexture({
       size: [n, n, 3 * n],
@@ -295,7 +293,7 @@ export class ProbeVolume {
     this.coefficients = sh.buffer
     const [depth, sampler, blocks] = shadows.gridResources ?? shadows.resources
     this.relight = bind(
-      this.shared ? 'relightGrid' : 'relightFaces',
+      shadows.shared ? 'relightGrid' : 'relightFaces',
       {
         0: cfg,
         1: alloc(faces),

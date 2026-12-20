@@ -1,4 +1,4 @@
-import { lampShadows } from '../src/3d/lamp-shadows.js'
+import { lightingPlan } from '../src/3d/lamp-shadows.js'
 import { lanterns } from '../src/3d/citadel.js'
 import { coneDirections } from '../src/3d/cones.js'
 import { maxLights, shadowMask } from '../src/3d/lights.js'
@@ -10,31 +10,42 @@ import { solidAngles } from '../src/3d/weights.js'
 import { buildScene } from '../src/3d/scene.js'
 import { camera } from '../src/3d/render.js'
 
-test('Lamp shadow overrides survive solver changes and Auto restores benchmark presets', () => {
-  const presets = {
-    sweep: 'native',
-    cones: 'native',
-    image: 'native',
-    rhrc: 'native',
-    hybrid: 'mesh',
-    apv: 'mesh',
-    sh: 'grid',
-    links: 'grid',
-    split: 'budget',
-  }
-  for (const [solver, method] of Object.entries(presets)) {
-    assert.equal(lampShadows(solver, 'citadel').method, method)
-    for (const choice of ['mesh', 'grid', 'off']) {
-      const plan = lampShadows(solver, 'citadel', choice)
-      assert.equal(plan.method, choice)
-      assert.ok(plan.hybrid && !plan.budgeted)
-      assert.equal(plan.shared, choice !== 'mesh')
+test('Direct lighting defaults depend only on the scene, and explicit choices survive GI changes', () => {
+  const methods = ['sweep', 'cones', 'sh', 'apv', 'links', 'image', 'surface', 'rhrc']
+  for (const scene of ['citadel', 'room', 'harbor', 'sponza', 'bistro']) {
+    for (const solver of methods) {
+      const plan = lightingPlan(scene, { solver })
+      assert.equal(plan.direct.method, scene === 'citadel' ? 'grid' : 'mesh')
+      assert.equal(plan.output, 'indirect')
+      for (const visibility of ['mesh', 'grid', 'off', 'budget']) {
+        const explicit = lightingPlan(scene, { solver, visibility })
+        assert.deepEqual(explicit.direct, lightingPlan(scene, { solver: 'sweep', visibility }).direct)
+        assert.equal(explicit.gi, plan.gi)
+        assert.ok(explicit.direct.separate)
+        assert.notEqual(explicit.output, 'combined')
+      }
     }
   }
-  for (const scene of ['bistro', 'sponza']) {
-    assert.equal(lampShadows('links', scene).method, 'mesh')
-    assert.equal(lampShadows('image', scene, 'grid').blockerSize, 96)
+  assert.equal(lightingPlan('bistro', { solver: 'image', visibility: 'grid' }).direct.blockerSize, 96)
+  assert.throws(() => lightingPlan('citadel', { solver: 'sweep', visibility: 'native' }), RangeError)
+})
+
+test('Legacy links expand to independent GI and direct choices', () => {
+  for (const scene of ['citadel', 'room', 'sponza', 'bistro']) {
+    const plan = (solver, visibility) => lightingPlan(scene, { solver, visibility })
+    assert.deepEqual(plan('hybrid'), plan('sweep', 'mesh'))
+    assert.deepEqual(plan('split'), plan('cones', scene === 'citadel' ? 'budget' : 'mesh'))
+    for (const solver of ['sweep', 'cones', 'surface', 'image', 'links', 'sh', 'apv', 'rhrc']) {
+      const ranked = plan(solver, 'budget')
+      assert.deepEqual(ranked.direct, plan('split').direct)
+      assert.equal(ranked.independentFill, scene === 'citadel' && !['cones', 'surface'].includes(solver))
+      assert.deepEqual(plan(solver, 'off').direct, plan('sweep', 'off').direct)
+    }
   }
+  assert.equal(lightingPlan('citadel', { solver: 'split', budget: 256 }).output, 'indirect')
+  assert.throws(() => lightingPlan('citadel', { solver: 'split', budget: -1 }), RangeError)
+  assert.throws(() => lightingPlan('citadel', { solver: 'sweep', visibility: 'unknown' }), RangeError)
+  assert.equal(lightingPlan('harbor', { solver: 'split' }).gi, 'surface')
 })
 
 test('The shadow grid restores water behind the moving ferry', () => {

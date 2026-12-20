@@ -19,7 +19,7 @@ function reflector(x, red, normal = -1) {
 }
 
 export async function checkLinks(device, check) {
-  const volume = new SurfaceLinks(device, await linkPipelines(device), 8, 32, true, true, 4)
+  const volume = new SurfaceLinks(device, await linkPipelines(device), 8, 32, true, 4)
   const copy = device.createBuffer({ size: 256, usage: GPUBufferUsage.MAP_READ | GPUBufferUsage.COPY_DST })
   for (const mode of ['open', 'blocked', 'opposed']) {
     const blocked = mode === 'blocked'

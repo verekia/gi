@@ -1,14 +1,14 @@
 import { Renderer, camera } from '../src/3d/render.js'
 import { LightPass } from '../src/3d/lights.js'
-import { createKernels, sampling } from '../src/3d/volume.js'
-import { ImageSweep, imageKernels } from '../src/3d/image-sweep.js'
-import { buildScene } from '../src/3d/scene.js'
+import { createKernels } from '../src/3d/volume.js'
+import { encodeLighting } from '../src/3d/lighting.js'
+import { imageKernels } from '../src/3d/image-sweep.js'
 import { decodeAPV, lampKey } from '../src/3d/apv.js'
 import { assetStem } from '../src/3d/routes.js'
 import { rgbSSIM } from './ssim.js'
 import { createReference, referencePipelines } from '../src/3d/reference.js'
 import { sceneLamps, lampColor } from '../src/3d/lamps.js'
-import { prepareComparison, comparisonVolume, moveLanterns } from './benchmark3d.js'
+import { prepareComparison, comparisonVolume, comparisonImage, moveLanterns } from './benchmark3d.js'
 
 // Compare displayed RGB with the same transfer function as the reference wipe.
 // The dark mask is based solely on the reference. A positive error here can
@@ -159,7 +159,7 @@ async function hdrReader(device, renderer) {
   }
 }
 
-const allSolvers = ['sweep', 'hybrid', 'cones', 'split', 'sh', 'apv', 'links', 'image', 'rhrc']
+const allSolvers = ['sweep', 'cones', 'sh', 'apv', 'links', 'image', 'surface', 'rhrc']
 
 export function lightingView(shot = 'stairs', samples = 256, solvers = allSolvers) {
   if (!Object.hasOwn(angles, shot)) throw Error('Unknown Citadel view')
@@ -235,7 +235,7 @@ async function measureSequence(name, samples, frames, methods, width, yawStep, f
     !diagnostic &&
     methods.some(
       m =>
-        !['split', 'cones', 'hybrid', 'sweep', 'rhrc', 'links', 'sh'].includes(m.solver) ||
+        !['split', 'cones', 'hybrid', 'sweep', 'rhrc', 'links', 'sh', 'surface'].includes(m.solver) ||
         (m.surface && m.solver !== 'split'),
     )
   )
@@ -258,8 +258,7 @@ async function measureSequence(name, samples, frames, methods, width, yawStep, f
     for (const l of lamps) l.color = lampColor(l)
     let imageLevel, imagePipelines, preset, halfReference
     if (methods.some(m => m.solver === 'image')) {
-      imageLevel = buildScene(name, 32, true)
-      await renderer.prepareImage()
+      imageLevel = await comparisonImage(renderer, methods, name, 32)
       imagePipelines = await imageKernels(device)
     }
     if (methods.some(m => m.solver === 'apv')) {
@@ -310,11 +309,7 @@ async function measureSequence(name, samples, frames, methods, width, yawStep, f
       renderer.shadows = null
       const image = method.solver === 'image'
       const level = image ? imageLevel : scene
-      const volume = image
-        ? new ImageSweep(device, imagePipelines, 32, sampling('game', 32, 'sweep').order)
-        : comparisonVolume(device, kernels, renderer, method, 32, scene)
-      emit.setScene(level, volume)
-      renderer.setScene(level, volume, emit, volume.baked ? preset : undefined)
+      const volume = comparisonVolume(device, kernels, renderer, method, 32, level, emit, imagePipelines, preset)
       if (method.solver === 'apv' && volume.fileKey !== preset.key) throw Error('APV fixture was not used')
       let isolated
       const images = []
@@ -323,12 +318,7 @@ async function measureSequence(name, samples, frames, methods, width, yawStep, f
         if (!fixedView && diagnostic !== 'camera') move(i)
         function render(bounce) {
           const enc = device.createCommandEncoder()
-          if (image) volume.upload(lamps)
-          else {
-            emit.encode(enc, lamps, undefined, view)
-            renderer.shadows?.encode(enc, renderer.mesh, lamps, i ? 1000 / (diagnostic ? 30 : 60) : 0)
-            volume.encodeGPU(enc, bounce)
-          }
+          encodeLighting(renderer, enc, volume, lamps, view, bounce, i ? 1000 / (diagnostic ? 30 : 60) : 0)
           renderer.encode(
             enc,
             view,

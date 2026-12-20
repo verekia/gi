@@ -268,7 +268,7 @@ export const cachedLighting =
 class SurfaceCache {
   constructor(device, pipeline, { mesh, extent }, boxes, sources, resources, sunView = sources.sunView) {
     this.pipeline = pipeline
-    const shared = !!sources.volume?.shared
+    const shared = sources.direct.shared
     const atlas = layout(mesh, extent, cacheResolution)
     this.texture = device.createTexture({
       size: [atlas.width, atlas.height],
@@ -288,9 +288,9 @@ class SurfaceCache {
     writeContacts(data, mesh, boxes, extent)
     // Both atlases use the same contacts. Generate coarse receivers while
     // the direct-light chart data is mapped, avoiding a second mesh pass.
-    if (sources.volume?.surfaceRays) {
+    if (sources.cacheLayout === 'receivers') {
       if (atlas.width * atlas.height > 2 ** 20) throw RangeError('Direct atlas exceeds 20-bit texel addresses')
-      const coarse = layout(mesh, extent, sources.volume.n)
+      const coarse = layout(mesh, extent, sources.n)
       this.bounceSize = [coarse.width, coarse.height]
       this.receivers = upload(device, surfacePoints(coarse, mesh, extent, data), GPUBufferUsage.STORAGE)
       this.bounceUV = upload(device, coordinates(coarse), GPUBufferUsage.STORAGE)
@@ -501,9 +501,9 @@ export class Shadows {
     this.lists = []
     this.model = scene.model
     this.city = scene.extent > 32
-    this.shared = !!sources.volume?.shared
-    this.linked = !!sources.volume?.links
-    this.sparse = !!sources.volume?.surfaceRays
+    this.shared = sources.direct.shared
+    this.blockerSize = sources.direct.blockerSize
+    this.cacheLayout = sources.cacheLayout
     this.blocks = device.createBuffer({ size: (16 ** 3 * maxLights) / 8, usage: GPUBufferUsage.STORAGE })
     this.clusterGroup = device.createBindGroup({
       layout: pipelines.cluster.getBindGroupLayout(0),
@@ -514,7 +514,10 @@ export class Shadows {
     })
     if (scene.motion) this.environment = new SunMap(device, pipelines.sun, sources.lights)
     if (this.shared) {
-      const { blockerSize: size, blockers } = scene
+      // The benchmark can reuse the same scene for grid and unshadowed rows.
+      const size = this.blockerSize
+      const blockers = size === 1 ? null : scene.blockers
+      if (size !== 1 && scene.blockerSize !== size) throw Error('Incorrect direct lighting grid size')
       this.texture = device.createTexture({
         size: [size, size, size],
         dimension: '3d',
@@ -573,7 +576,7 @@ export class Shadows {
       device.createSampler({ compare: 'less-equal', magFilter: 'linear', minFilter: 'linear' }),
       { buffer: this.blocks },
     ]
-    if (this.city || (this.linked && !this.model) || this.sparse)
+    if (this.city || this.cacheLayout)
       this.cache = new SurfaceCache(
         device,
         this.environment ? pipelines.outdoor : pipelines.cache,
@@ -585,16 +588,6 @@ export class Shadows {
   }
 
   encode(encoder, mesh, lights, dt = 0, timestampWrites) {
-    const volume = this.sources.volume
-    if (volume?.surface)
-      volume.surface.frame = {
-        lights,
-        mask: this.sources.mask,
-        period: volume.period ?? 1,
-        reset: !dt,
-        sun: this.sources.scene.sun,
-        moving: !!this.environment,
-      }
     if (!this.shared && lights.length > this.capacity) throw RangeError('Shadow atlas capacity exceeded')
     const compute = encoder.beginComputePass({ label: 'Cluster direct lamps', timestampWrites })
     compute.setPipeline(this.pipelines.cluster)

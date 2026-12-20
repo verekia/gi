@@ -51,7 +51,7 @@ export function sphere(steps = 10) {
   return new Float32Array(vertices)
 }
 
-export function buildScene(name, n, stream = false, blockerSize = 0) {
+export function buildScene(name, n, stream = false, blockerSize = 0, denseFill = false) {
   const outdoor = name === 'harbor'
   const extent = outdoor || name === 'citadel' ? 96 : 32
   const scale = n / extent
@@ -62,7 +62,7 @@ export function buildScene(name, n, stream = false, blockerSize = 0) {
   // Only closed boxes can safely omit their far faces in lamp views.
   const boxStarts = []
   const columns = stream ? new Columns(n) : null
-  const cells = stream ? null : new Float32Array(n ** 3 * 4)
+  const cells = stream && !denseFill ? null : new Float32Array(n ** 3 * 4)
   const albedo = stream ? null : new Float32Array(cells.length)
   const id = (x, y, z) => 4 * (x + n * (y + n * z))
   function solid(x, y, z, w, h, d, color, inside) {
@@ -88,11 +88,11 @@ export function buildScene(name, n, stream = false, blockerSize = 0) {
           if (inside && !inside((i + 0.5) / scale, (j + 0.5) / scale, (k + 0.5) / scale)) continue
           if (columns) {
             columns.add(i, j, k)
-            continue
+            if (!denseFill) continue
           }
           const offset = id(i, j, k)
           cells[offset + 3] = 1
-          albedo.set(color, offset)
+          albedo?.set(color, offset)
         }
   }
   function box(x, y, z, w, h, d, color = stone) {
@@ -225,6 +225,7 @@ export function buildScene(name, n, stream = false, blockerSize = 0) {
       extent,
       mesh: new Float32Array(model.vertices),
       columns: columns.pack(),
+      ...(denseFill ? { cells } : {}),
       ...(blockerSize ? { blockers, blockerSize } : {}),
       ...(outdoor || name === 'citadel' ? { boxStarts } : {}),
     }

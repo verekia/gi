@@ -792,8 +792,11 @@
       color: var(--muted);
       font-size: 11px;
     }
-    .feature {
+    .lighting-errors .metric {
       grid-column: span 4;
+    }
+    .feature {
+      grid-column: span 6;
       white-space: normal;
       .metric-label {
         max-width: 6.5em;

@@ -1,3 +1,5 @@
+import { encodeLighting } from '../src/3d/lighting.js'
+import { directLighting } from '../src/3d/lamp-shadows.js'
 import { sunlight } from '../src/3d/sun.js'
 import { Renderer, camera } from '../src/3d/render.js'
 import { LightPass } from '../src/3d/lights.js'
@@ -10,7 +12,11 @@ export async function checkHarbor(device, kernels, check) {
   const canvas = document.createElement('canvas')
   canvas.style.cssText = 'position:absolute;left:-3000px;width:512px;height:320px'
   document.body.append(canvas)
-  const volume = new Volume(device, kernels, 16, { ...sampling('game', 16, 'split'), surfaceOnly: true })
+  const volume = new Volume(device, kernels, 16, {
+    ...sampling('game', 16, 'surface'),
+    output: 'indirect',
+    surfaceOnly: true,
+  })
   volume.surfaceRays = 16
   volume.period = 4
   try {
@@ -21,14 +27,12 @@ export async function checkHarbor(device, kernels, check) {
     const copy = new OffscreenCanvas(width, height).getContext('2d', { willReadFrequently: true })
     const scene = buildScene('harbor', 16)
     const emit = await LightPass.create(device)
-    emit.setScene(scene, volume)
+    emit.setScene(scene, volume, directLighting('mesh'))
     renderer.setScene(scene, volume, emit)
     const view = camera(0, Math.PI / 2, 22, width / height, [65, 2, 47])
     function draw(bounce = false, dt = 0) {
       const encoder = device.createCommandEncoder()
-      emit.encode(encoder, [])
-      renderer.shadows.encode(encoder, renderer.mesh, [], dt)
-      volume.encodeGPU(encoder, bounce)
+      encodeLighting(renderer, encoder, volume, [], view, bounce, dt)
       renderer.encode(encoder, view, [], [16, 0.44, 1, 0])
       device.queue.submit([encoder.finish()])
       copy.drawImage(canvas, 0, 0)
@@ -67,11 +71,11 @@ export async function checkHarbor(device, kernels, check) {
     emit.setScene(city, sweep)
     renderer.setScene(city, sweep, emit)
     const overview = camera(0.32, 0.55, 158, width / height, [48, 17, 48])
-    function renderCity(bounce, mode = 1, view = overview) {
+    function renderCity(bounce, mode = 1, cityView = overview) {
       const encoder = device.createCommandEncoder()
       emit.encode(encoder, [])
       sweep.encodeGPU(encoder, bounce)
-      renderer.encode(encoder, view, [], [16, 0.44, mode, 0])
+      renderer.encode(encoder, cityView, [], [16, 0.44, mode, 0])
       device.queue.submit([encoder.finish()])
       copy.drawImage(canvas, 0, 0)
       return copy.getImageData(0, 0, width, height).data

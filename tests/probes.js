@@ -1,3 +1,4 @@
+import { directLighting } from '../src/3d/lamp-shadows.js'
 import { LightPass } from '../src/3d/lights.js'
 import { ProbeVolume } from '../src/3d/probes.js'
 import { Renderer } from '../src/3d/render.js'
@@ -24,7 +25,7 @@ export async function checkProbes(device, check) {
   try {
     for (const method of ['sh', 'apv']) {
       const volume = new ProbeVolume(device, renderer.probePipelines, n, sampling('game', n, method))
-      emit.setScene(scene, volume)
+      emit.setScene(scene, volume, directLighting('mesh'))
       renderer.setScene(scene, volume, emit)
       async function read(lights, bounce = true, x = 2) {
         const encoder = device.createCommandEncoder()

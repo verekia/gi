@@ -141,7 +141,7 @@ export async function materialPipelines(device, volumeLighting) {
     color+=lamp.color.rgb*(cosine*attenuation*visible(-delta,normal,j,vec3f(0)))*brdf(s,eye,l);
   }
  `
-  const code = (hybrid, imageLighting, shared = false) =>
+  const code = (separate, imageLighting, shared = false) =>
     cameraView +
     sunMaterial +
     (shared ? gridVisibility : mappedVisibility) +
@@ -157,7 +157,7 @@ ${readMaterial}
  var color=diffuse(s)*(sky+indirect);
  let f=fresnel(s,dot(n,eye));
  color+=f*(sky+indirect)*(.5-.3*s.rough);
-${hybrid ? direct : ''}
+${separate ? direct : ''}
  let sun=sources.sun;
  if(sun.w>0.&&dot(n,sun.xyz)>0.){
    // Bias with the geometric normal. Evaluate the BRDF with the normal map.
@@ -211,10 +211,10 @@ ${hybrid ? direct : ''}
     async prepareGrid() {
       this.grid ??= await make(code(true, null, true))
     },
-    async prepareImage(lighting, hybrid, shared) {
+    async prepareImage(lighting, separate, shared) {
       this.imageSurface ??= await make(imageSurface)
-      const key = !hybrid ? 'image' : shared ? 'imageGrid' : 'imageMesh'
-      this[key] ??= await make(code(hybrid, lighting, shared))
+      const key = !separate ? 'image' : shared ? 'imageGrid' : 'imageMesh'
+      this[key] ??= await make(code(separate, lighting, shared))
     },
   }
 }
