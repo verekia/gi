@@ -96,3 +96,5 @@ dialog a { display:inline; color:var(--accent); text-decoration:underline }
 #countLabel { color:var(--accent); font-variant-numeric:tabular-nums }
 #many { display:grid; gap:12px }
 #count { margin:0 }
+.picker:has(#ao) { width:156px }
+#aoStatus { color:var(--muted); font-size:12px }

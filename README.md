@@ -3,7 +3,7 @@
 Interactive experiments in real-time global illumination with WebGPU.
 
 - [2D playground](https://reciprocal-hrc.alive-lemur-6345.chatgpt.site/) · Paint lights, walls and fog using Reciprocal Holographic Radiance Cascades (RHRC). Includes a WebGL 2 fallback.
-- [3D lighting lab](https://reciprocal-hrc.alive-lemur-6345.chatgpt.site/3d/) · Compare RHRC and [Sweep RC](https://reciprocal-hrc.alive-lemur-6345.chatgpt.site/3d/?solver=sweep&mode=quality) in a custom WebGPU renderer with up to 256 moving lights. See the [3D implementation and benchmarks](3d/README.md).
+- [3D lighting lab](https://reciprocal-hrc.alive-lemur-6345.chatgpt.site/3d/) · Compare RHRC and [Sweep RC](https://reciprocal-hrc.alive-lemur-6345.chatgpt.site/3d/?solver=sweep&mode=quality) in a custom WebGPU renderer with up to 256 moving lights. Try [baked mesh occlusion](https://reciprocal-hrc.alive-lemur-6345.chatgpt.site/3d/?ao=mesh) for contact shadows. See the [3D implementation and benchmarks](3d/README.md).
 
 ## Credits and references
 
@@ -11,6 +11,7 @@ Interactive experiments in real-time global illumination with WebGPU.
 - **Rouli Freeman, Alexander Sannikov and Adrian Margel** describe the underlying ray hierarchy in [Holographic Radiance Cascades for 2D Global Illumination](https://arxiv.org/abs/2505.02041).
 - **Orion Reed** developed Reciprocal HRC. The [volumetric demo](https://orionreed.github.io/radiance/reciprocal-hrc/) and [reference implementation](https://github.com/OrionReed/radiance/blob/3db482a50d6eeee9e0dc6cd857c86b44f2a553a2/site/reciprocal-hrc/rhrc.ts) informed our 2D solver, including the chord lengths and tent weights in [weights.js](src/weights.js). His [original clip](https://x.com/OrionReedOne/status/2134462440645808482) inspired the pegboard. See his notes on the [reverse pass](https://x.com/OrionReedOne/status/2134462444299014165), [reciprocity](https://x.com/OrionReedOne/status/2134462446911807750) and [relationship to HRC](https://x.com/OrionReedOne/status/2134486833870553179).
 - **Jason McGhee** demonstrated 2D radiance sweeping in the [Sweep RC explainer](https://jason.today/src-explainer). Our [3D sweep](3d/sweep.js) extends the interpolation to four upstream voxels per slice and integrates directions over six cube faces.
+- Thanks to [**Cody Bennett**](https://github.com/codyjasonbennett) for his guidance on these experiments.
 
 ## License
 

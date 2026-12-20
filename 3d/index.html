@@ -76,9 +76,11 @@
         <label class="row">Diffuse bounce<input type="checkbox" role="switch" id="bounce" checked></label>
         <div class="row"><label for="ao">Occlusion</label>
           <div class="picker small"><select id="ao">
-            <option value="solver" selected>Solver only</option><option value="ssao">Solver + SSAO</option>
+            <option value="solver" selected>Solver only</option><option value="mesh">Solver + Mesh AO</option><option value="ssao">Solver + SSAO</option>
           </select><i data-icon="down"></i></div>
         </div>
+        <label id="meshControl" hidden class="range">AO strength<output for="strength"></output><input id="strength" type="range" min="0" max="100" value="85"></label>
+        <div id="aoStatus" role="status" hidden></div>
         <div class="row"><label for="bloom">Bloom</label>
           <div class="picker small"><select id="bloom">
             <option value="off">Off</option><option value="fast">Fast</option><option value="smooth" selected>Smooth</option>
@@ -93,7 +95,7 @@
     <p>In Reciprocal HRC, <strong>Game</strong> uses a fixed set of directions beyond four voxels and a cheaper first pass for diffuse bounce. <strong>Quality</strong> uses more directions. <strong>Full</strong> refines them at every level. Fewer directions can cause bands or miss small, distant lights. All modes update the entire grid when lights move.</p>
     <p><strong>Sweep RC</strong> adapts <a href="https://jason.today/src-explainer" target="_blank" rel="noopener">Jason’s 2D sweep</a> to three dimensions. Each slice gets light from four neighbors on the previous slice. The number next to each preset counts directions. Try Quality or Full when small, distant lights fade or form streaks.</p>
     <p>Six directional measurements at every voxel light the triangle mesh. <strong>Diffuse bounce</strong> runs a second solve with lit solids acting as new sources. <strong>Lighting only</strong> removes material color, contact shading and sky fill. <strong>Voxels</strong> shows the solid grid used by the solver.</p>
-    <p><strong>Solver only</strong> uses the shadows already present in the voxel lighting. <strong>Solver + SSAO</strong> adds screen-space contact shadows for visible details smaller than a voxel. This can darken edges twice. Lighting only always skips SSAO.</p>
+    <p><strong>Solver only</strong> uses the shadows already present in the voxel lighting. <strong>Solver + Mesh AO</strong> adds contact shading baked from the static triangles, including surfaces outside the camera view. Use AO strength to adjust it in Shaded view. <strong>Solver + SSAO</strong> adds screen-space contact shadows for visible details smaller than a voxel. This can darken edges twice. Lighting only always skips SSAO.</p>
     <p><strong>Smooth bloom</strong> adds a quarter-resolution filtering pass to soften square halos around bright lights. Fast uses the original filter. Off skips all bloom passes.</p>
     <p>The grid is coarse, so thin features can disappear and light can bleed near edges. Moving the camera reuses the solved field. The timing shows the most recent lighting solve, excluding drawing.</p>
     <p>Lights start moving automatically. Press Space to pause or resume. In Lantern citadel, use Edit light in the side panel to adjust a lamp. In the other scenes you can also drag an orb. Drag to orbit, Shift-drag to pan and pinch or scroll to zoom. The arrow keys orbit and + and − zoom.</p>

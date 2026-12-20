@@ -1,11 +1,11 @@
 import { sphere } from './scene.js'
-
+import { layout, coordinates, loadVisibility } from './mesh-ao.js'
 import { lightTypes } from './lights.js'
 
 const geometry = lightTypes+`
 struct View {
   eye:vec4f, right:vec4f, up:vec4f, forward:vec4f,
-  params:vec4f,
+  params:vec4f, contact:vec4f,
 }
 @group(0) @binding(0) var<uniform> v:View;
 @group(0) @binding(1) var light:texture_3d<f32>;
@@ -16,8 +16,17 @@ struct Vertex {
   @location(0) world:vec3f,
   @location(1) normal:vec3f,
   @location(2) material:vec3f,
+  @location(3) @interpolate(perspective,centroid) uv:vec2f,
 }
 @vertex fn vertex(@location(0) pos:vec3f, @location(1) normal:vec3f, @location(2) m:vec3f, @builtin(instance_index) index:u32) -> Vertex {
+  return project(pos,normal,m,index);
+}
+@vertex fn mapped(@location(0) pos:vec3f, @location(1) normal:vec3f, @location(2) m:vec3f, @location(3) uv:vec2f) -> Vertex {
+  var out = project(pos,normal,m,0);
+  out.uv = uv;
+  return out;
+}
+fn project(pos:vec3f, normal:vec3f, m:vec3f, index:u32) -> Vertex {
   var p = pos;
   var color = m;
   if (m.r<0) {
@@ -29,7 +38,7 @@ struct Vertex {
   let z = dot(delta,v.forward.xyz);
   let clip = vec4f(dot(delta,v.right.xyz)*v.right.w,dot(delta,v.up.xyz)*v.up.w,
     (z-4.0)*160.0/156.0,z);
-  return Vertex(clip,p,normal,color);
+  return Vertex(clip,p,normal,color,vec2f(0));
 }
 fn sampleFace(p:vec3f, face:i32) -> vec3f {
   return textureSampleLevel(light,linearSampler,vec3f(p.xy,(p.z+f32(face))/6),0).rgb;
@@ -47,7 +56,15 @@ fn hash(p:vec3f) -> f32 {
   q += dot(q,q.yzx+33.33);
   return fract((q.x+q.y)*q.z);
 }
+@group(0) @binding(4) var visibility:texture_2d<f32>;
+@fragment fn mappedMaterial(i:Vertex) -> @location(0) vec4f {
+  let open = textureSampleLevel(visibility,linearSampler,i.uv,0).r;
+  return shade(i,1.0-v.contact.x*(1.0-open));
+}
 @fragment fn material(i:Vertex) -> @location(0) vec4f {
+  return shade(i,1);
+}
+fn shade(i:Vertex, ambient:f32) -> vec4f {
   let n = normalize(i.normal);
   if (i.material.r < 0) {
     let c = -i.material-1;
@@ -60,7 +77,9 @@ fn hash(p:vec3f) -> f32 {
   let base = vec3f(.17,.21,.3)*sky;
   let grain = 0.94+0.12*hash(floor(i.world*15));
   let surface = i.material*grain;
-  var rgb = surface*(indirect+base);
+  // The field combines direct and bounced radiance. Limit additional
+  // attenuation there and apply the full occlusion to the unshadowed sky.
+  var rgb = surface*(indirect*mix(1.0,ambient,.8)+base*ambient);
   if (v.params.z==1) { rgb = indirect; }
   return vec4f(rgb*v.params.y,1);
 }
@@ -256,17 +275,21 @@ export class Renderer {
       fragment:{module:post,entryPoint,targets:[{format}]}
     })
     const attributes=[0,1,2].map(i=>({shaderLocation:i,offset:12*i,format:'float32x3'}))
-    renderer.draw=await device.createRenderPipelineAsync({
-      layout:'auto',vertex:{module,entryPoint:'vertex',buffers:[{arrayStride:36,attributes}]},
-      fragment:{module,entryPoint:'material',targets:[{format:hdr}]},
+    const meshBuffers=[{arrayStride:36,attributes}]
+    const pipeline=(vertex,fragment,buffers)=>device.createRenderPipelineAsync({
+      layout:'auto',vertex:{module,entryPoint:vertex,buffers},
+      fragment:{module,entryPoint:fragment,targets:[{format:hdr}]},
       depthStencil:{format:'depth24plus',depthWriteEnabled:true,depthCompare:'less'},
       multisample:{count:4}
     })
+    renderer.draw=await pipeline('vertex','material',meshBuffers)
+    renderer.createMapped=()=>pipeline('mapped','mappedMaterial',[...meshBuffers,
+      {arrayStride:8,attributes:[{shaderLocation:3,offset:0,format:'float32x2'}]}])
     renderer.reduce=await fullscreen('reduce',hdr)
     renderer.smooth=await fullscreen('smoothBloom',hdr)
     renderer.ao=await fullscreen('ssao','rg16float')
     renderer.compose=await fullscreen('compose',format)
-    renderer.options=device.createBuffer({size:80,usage:GPUBufferUsage.UNIFORM|GPUBufferUsage.COPY_DST})
+    renderer.options=device.createBuffer({size:96,usage:GPUBufferUsage.UNIFORM|GPUBufferUsage.COPY_DST})
     renderer.sampler=device.createSampler({magFilter:'linear',minFilter:'linear'})
     renderer.balls=renderer.upload(sphere())
     renderer.detailed=renderer.upload(sphere(24))
@@ -288,7 +311,35 @@ export class Renderer {
     this.voxels?.destroy()
     this.mesh=this.upload(scene.mesh)
     this.voxels=this.upload(scene.voxels)
-    this.group=this.bind(this.draw,{buffer:this.options},volume.view,this.sampler,{buffer:sources.lights})
+    this.resources=[{buffer:this.options},volume.view,this.sampler,{buffer:sources.lights}]
+    this.group=this.bind(this.draw,...this.resources)
+    if(this.scene!==scene) {
+      this.map?.uv.destroy()
+      this.map?.texture.destroy()
+      this.scene=scene
+      this.map=null
+    } else if(this.map) {
+      this.map.group=this.bind(this.mapped,...this.resources,this.map.texture.createView())
+    }
+  }
+
+  // The optional path loads a map only on request. A scene change while
+  // the image decodes must never pair the old UVs with new geometry.
+  async prepareMeshAO() {
+    if(this.map) return
+    const {device,scene}=this
+    const atlas=layout(scene.mesh,scene.extent)
+    this.mapped ??= await this.createMapped()
+    const image=await loadVisibility(atlas)
+    try {
+      if(scene!==this.scene || this.map) return
+      const size=[image.width,image.height]
+      const texture=device.createTexture({size,format:'rgba8unorm',
+        usage:GPUTextureUsage.TEXTURE_BINDING|GPUTextureUsage.COPY_DST|GPUTextureUsage.RENDER_ATTACHMENT})
+      device.queue.copyExternalImageToTexture({source:image},{texture},size)
+      const group=this.bind(this.mapped,...this.resources,texture.createView())
+      this.map={uv:this.upload(coordinates(atlas)),texture,group}
+    } finally { image.close() }
   }
   resize() {
     const {device,canvas}=this
@@ -317,9 +368,10 @@ export class Renderer {
     ]})
     this.final=this.bind(this.compose,hdr.createView(),this.sampler,this.depth,{buffer:this.options},this.occlusion)
   }
-  encode(encoder,view,lights,settings,ssao=false,smoothBloom=false) {
-    const enableAO=ssao && settings[2]!==1
-    const uniforms=[...view.data,...settings]
+  encode(encoder,view,lights,settings,ssao=false,smoothBloom=false,meshStrength=0) {
+    const mapped=meshStrength>0 && settings[2]===0 && this.map
+    const enableAO=!mapped && ssao && settings[2]!==1
+    const uniforms=[...view.data,...settings,meshStrength,0,0,0]
     uniforms[3]=Number(enableAO) // eye.w is unused by geometry
     uniforms[15]=Number(smoothBloom)
     this.device.queue.writeBuffer(this.options,0,new Float32Array(uniforms))
@@ -327,11 +379,16 @@ export class Renderer {
       colorAttachments:[{view:this.msaa,resolveTarget:this.mips[0],clearValue:[0,0,0,0],loadOp:'clear',storeOp:'discard'}],
       depthStencilAttachment:{view:this.depth,depthClearValue:1,depthLoadOp:'clear',depthStoreOp:'store'}
     })
-    main.setPipeline(this.draw)
-    main.setBindGroup(0,this.group)
+    main.setPipeline(mapped?this.mapped:this.draw)
+    main.setBindGroup(0,mapped?this.map.group:this.group)
+    if(mapped) main.setVertexBuffer(1,this.map.uv)
     const buffer=settings[2]===2?this.voxels:this.mesh
     main.setVertexBuffer(0,buffer)
     main.draw(buffer.size/36)
+    if(mapped) {
+      main.setPipeline(this.draw)
+      main.setBindGroup(0,this.group)
+    }
     const lamps=lights.length>32?this.balls:this.detailed
     main.setVertexBuffer(0,lamps)
     main.draw(lamps.size/36,lights.length)

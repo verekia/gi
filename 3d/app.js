@@ -11,10 +11,13 @@ const params=new URLSearchParams(location.search)
 const mode=$('#mode')
 const algorithm=$('#solver')
 const presets=[mode,algorithm,$('#grid'),$('#scene'),$('#bloom'),$('#ao')]
+if(params.get('strength')) $('#strength').value=params.get('strength')
 if(params.get('count')) $('#count').value=params.get('count')
 function updateURL() {
   const url=new URL(location.href)
   for(const control of presets) url.searchParams.set(control.id,control.value)
+  if($('#ao').value==='mesh') url.searchParams.set('strength',$('#strength').value)
+  else url.searchParams.delete('strength')
   if(isCity()) url.searchParams.set('count',$('#count').value)
   else url.searchParams.delete('count')
   history.replaceState(null,'',url)
@@ -119,7 +122,8 @@ function frame(time) {
   }
   const bloom=$('#bloom').value
   renderer.encode(encoder,view,lights,[solver.n,isCity() ? .44 : 1,+$('#view').value,
-    bloom==='off'?0:.34],$('#ao').value==='ssao',bloom==='smooth')
+    bloom==='off'?0:.34],$('#ao').value==='ssao',bloom==='smooth',
+    $('#ao').value==='mesh'?+$('#strength').value/100:0)
   device.queue.submit([encoder.finish()])
   if(stamp) timer.read(solver).catch(fail)
   queued++
@@ -221,7 +225,47 @@ function build(reset) {
   if(reset || resize) scene=buildScene(name,n)
   sources.setScene(scene,solver)
   renderer.setScene(scene,solver,sources)
+  syncOcclusion()
   redraw(true)
+}
+function updateStrength() {
+  const bar=$('#strength')
+  bar.previousElementSibling.value=bar.value+'%'
+  bar.style.setProperty('--fill',bar.value+'%')
+  redraw()
+}
+
+let aoRequest=0
+async function syncOcclusion() {
+  const request=++aoRequest
+  const ao=$('#ao'), status=$('#aoStatus'), view=$('#view').value
+  ao.disabled=view==='1'
+  status.hidden=true
+  $('#meshControl').hidden=ao.value!=='mesh' || view!=='0'
+  updateStrength()
+  if(ao.value!=='mesh' || view==='1') return
+  if(view==='2') {
+    status.textContent='Mesh AO is available in Shaded view.'
+    status.hidden=false
+    return
+  }
+  if(renderer.map) return
+  status.textContent='Loading mesh AO…'
+  status.hidden=false
+  try {
+    await renderer.prepareMeshAO()
+    if(request!==aoRequest) return
+    status.hidden=true
+    redraw()
+  } catch(error) {
+    if(request!==aoRequest) return
+    console.warn(error)
+    status.textContent='Mesh AO unavailable. Using solver only.'
+    ao.value='solver'
+    $('#meshControl').hidden=true
+    updateURL()
+    redraw()
+  }
 }
 function home() {
   yaw=isCity() ? .32 : .5
@@ -352,11 +396,11 @@ function interaction() {
     updateURL()
     build(false)
   }
-  $('#view').onchange=()=>{
-    $('#ao').disabled=$('#view').value==='1'
-    redraw()
-  }
-  $('#ao').onchange=$('#bloom').onchange=()=>{updateURL();redraw()}
+  $('#view').onchange=syncOcclusion
+  $('#strength').oninput=updateStrength
+  $('#strength').onchange=updateURL
+  $('#ao').onchange=()=>{updateURL();syncOcclusion()}
+  $('#bloom').onchange=()=>{updateURL();redraw()}
   $('#bounce').onchange=()=>redraw(true)
   $('#expand').hidden=!document.fullscreenEnabled
   $('#expand').onclick=()=>document.fullscreenElement?document.exitFullscreen():stage.requestFullscreen()
