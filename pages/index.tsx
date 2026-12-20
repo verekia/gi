@@ -49,14 +49,7 @@ export default function Lab({ initialScene = 'citadel' }: { initialScene?: strin
           </div>
         </section>
         <aside>
-          <section>
-            <div className="row">
-              <h2>Scene</h2>
-              <button id="reset" title="Reset scene">
-                <i data-icon="undo" />
-                Reset
-              </button>
-            </div>
+          <section className="scene-controls" aria-label="Scene">
             <div className="picker">
               <i data-icon="layers" />
               <select id="scene" aria-label="Scene" defaultValue={initialScene}>
@@ -68,6 +61,10 @@ export default function Lab({ initialScene = 'citadel' }: { initialScene?: strin
               </select>
               <i data-icon="down" />
             </div>
+            <button id="reset" title="Reset scene">
+              <i data-icon="undo" />
+              Reset
+            </button>
             <p id="modelNote" hidden>
               Textured mesh · Split, Hybrid and probe modes give direct shadows and specular highlights. Surface links,
               Image sweep and baked AO require the procedural scenes.
