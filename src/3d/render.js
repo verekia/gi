@@ -1,3 +1,4 @@
+import { probePipelines } from './probes.js'
 import { materialPipelines } from './pbr.js'
 import { linkPipelines } from './links.js'
 import { cachePipeline, cachedLighting, directLighting, shadowPipelines, Shadows } from './shadows.js'
@@ -12,6 +13,14 @@ const volumeLighting = `fn sampleFace(p:vec3f, face:i32) -> vec3f {
 fn lighting(p:vec3f, n:vec3f) -> vec3f {
   let halfTexel = 0.5/v.params.x;
   let uv = clamp(p/sources.info.y+n*halfTexel*1.2,vec3f(halfTexel),vec3f(1-halfTexel));
+  // Probe atlases pack one L1 vector per colour into three Z slabs.
+  if(textureDimensions(light).z==3u*textureDimensions(light).x){
+    let basis=vec4f(1.,n);
+    let r=textureSampleLevel(light,linearSampler,vec3f(uv.xy,uv.z/3.),0);
+    let g=textureSampleLevel(light,linearSampler,vec3f(uv.xy,(uv.z+1.)/3.),0);
+    let b=textureSampleLevel(light,linearSampler,vec3f(uv.xy,(uv.z+2.)/3.),0);
+    return max(vec3f(0),vec3f(dot(r,basis),dot(g,basis),dot(b,basis)));
+  }
   let sq = n*n;
   return sq.x*sampleFace(uv,select(1,0,n.x>0)) +
          sq.y*sampleFace(uv,select(3,2,n.y>0)) +
@@ -352,14 +361,22 @@ export class Renderer {
       renderer.materials = materials
       renderer.shadowPipelines.materialDepth = materials.depth
     }
+    renderer.prepareProbes = async () => {
+      if (renderer.probePipelines) return
+      const [probes, grid] = await Promise.all([
+        probePipelines(device),
+        probePipelines(device, true),
+        renderer.prepareGrid(),
+      ])
+      renderer.probePipelines = { ...probes, relightGrid: grid.relightFaces }
+    }
+    renderer.prepareGrid = async () => {
+      await renderer.prepareHybrid()
+      renderer.shadowPipelines.gridCache ??= await cachePipeline(device, true)
+    }
     renderer.prepareLinks = async () => {
       if (renderer.linkPipelines) return
-      const [links, gridCache] = await Promise.all([
-        linkPipelines(device),
-        cachePipeline(device, true),
-        renderer.prepareHybrid(),
-      ])
-      renderer.shadowPipelines.gridCache = gridCache
+      const [links] = await Promise.all([linkPipelines(device), renderer.prepareGrid()])
       renderer.linkPipelines = links
     }
     renderer.prepareImage = async () => {
@@ -411,6 +428,7 @@ export class Renderer {
       this.shadows = null
     }
     if (volume.hybrid) this.shadows ??= new Shadows(this.device, this.shadowPipelines, scene, sources)
+    if (volume.probes) volume.setScene(scene, this.shadows)
     if (volume.links) volume.setScene(scene, this.shadows.cache)
     this.mesh?.destroy()
     this.voxels?.destroy()
@@ -572,7 +590,18 @@ export class Renderer {
       this.occlusion,
     )
   }
-  encode(encoder, view, lights, settings, ssao = false, smoothBloom = false, meshStrength = 0, imageOptions, frameEnd) {
+  encode(
+    encoder,
+    view,
+    lights,
+    settings,
+    ssao = false,
+    smoothBloom = false,
+    meshStrength = 0,
+    imageOptions,
+    frameEnd,
+    frameStart,
+  ) {
     const mapped = meshStrength > 0 && settings[2] === 0 && this.map
     const enableAO = !mapped && ssao && settings[2] !== 1
     const uniforms = [
@@ -596,6 +625,7 @@ export class Renderer {
     }
     const draw = this.activeDraw
     const main = encoder.beginRenderPass({
+      timestampWrites: frameStart,
       colorAttachments: [
         { view: this.msaa, resolveTarget: this.mips[0], clearValue: [0, 0, 0, 0], loadOp: 'clear', storeOp: 'discard' },
       ],

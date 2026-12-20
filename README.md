@@ -5,6 +5,7 @@ Interactive experiments in real-time global illumination with WebGPU.
 - [3D lighting lab](https://rc.verekia.com/) · Compare RHRC and [Sweep RC](https://rc.verekia.com/?solver=sweep&mode=quality) in a custom WebGPU renderer with up to 256 moving lights. Try [baked mesh occlusion](https://rc.verekia.com/?ao=mesh) for contact shadows. See the [3D implementation and benchmarks](src/3d/README.md).
 - [Hybrid sweep](https://rc.verekia.com/?solver=hybrid) · Cast sharp shadows from moving lamps using mesh depth maps. Sweep RC handles the bounced light.
 - [Split lighting](https://rc.verekia.com/?solver=split&budget=64) · Give the strongest lamps mesh shadows and use voxel cones for the rest. Try 32, 64 and 128 under **Mesh shadows**. See the [speed and image comparisons](src/3d/README.md#voxel-cones-and-split-lighting).
+- [Live SH probes and Baked APV](src/3d/README.md#spherical-harmonic-probes) · Reuse visibility paths to follow moving lights with `?solver=sh`. Try `?solver=apv` for a fixed bake with more probes near surfaces.
 - [Surface links](src/3d/README.md#surface-links) · Trace paths through a static level once, then reuse them for up to four bounces from moving lights. Try `/room/?solver=links&reflections=4&sky=0` on the local server.
 - [Voxel cones](https://rc.verekia.com/?solver=cones) · Trace broad beams through progressively coarser grids. Game is fast and soft. Quality tracks which side of a wall the light comes from.
 - [Image sweep](https://rc.verekia.com/?solver=image&count=256) · Trace through the world and store light on visible surfaces. Compare the memory cost and contact shadows with Sweep RC.
@@ -18,7 +19,7 @@ Both [scene packages](scripts/scenes/README.md) ship in the Docker image under `
 
 ## Surface lighting cleanup for overlapping meshes
 
-The Citadel is built from overlapping boxes. On the stairs, for example, one step hides most of the front face of the step above it. **Hybrid sweep, Split lighting and Surface links run a cleanup pass on the CPU to keep shadows on buried surfaces from bleeding onto visible ones.** It adjusts where the renderer samples light and leaves the geometry intact.
+The Citadel is built from overlapping boxes. On the stairs, for example, one step hides most of the front face of the step above it. **Hybrid sweep, Split lighting, both probe modes and Surface links run a cleanup pass on the CPU to keep shadows on buried surfaces from bleeding onto visible ones.** It adjusts where the renderer samples light and leaves the geometry intact.
 
 This pass is specific to how the demo caches lighting. A game with clean, non-overlapping geometry may be able to skip the contact search. The Citadel runs it whenever a method builds the cache, which can cause a hitch on the main thread. Moving lamps and camera motion reuse the result. In the two-lamp scenes only Surface links needs this cache.
 

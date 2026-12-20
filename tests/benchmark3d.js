@@ -4,6 +4,7 @@ import { cubeDirections, directions, linearDirections } from '../src/3d/sweep.js
 import { layout } from '../src/3d/mesh-ao.js'
 import { cacheResolution, faceBounds, writeCharts, writeContacts } from '../src/3d/surface-sampling.js'
 import { buildScene } from '../src/3d/scene.js'
+import { ProbeVolume } from '../src/3d/probes.js'
 import { SurfaceLinks } from '../src/3d/links.js'
 import { Volume, createKernels, sampling } from '../src/3d/volume.js'
 
@@ -396,12 +397,28 @@ function moveLanterns(lights, origins, time) {
 async function prepareComparison(renderer, methods, name = 'citadel', n = 32) {
   if (methods.some(m => m.solver === 'links')) await renderer.prepareLinks()
   else await renderer.prepareHybrid()
-  return buildScene(name, n, false, methods.some(m => m.solver === 'links' && m.visibility !== 'mesh') ? 192 : 0)
+  if (methods.some(m => m.solver === 'apv' || m.solver === 'sh')) await renderer.prepareProbes()
+  return buildScene(
+    name,
+    n,
+    false,
+    methods.some(m => (m.solver === 'links' || (m.solver === 'sh' && name === 'citadel')) && m.visibility !== 'mesh')
+      ? 192
+      : 0,
+  )
 }
 
-function comparisonVolume(device, kernels, renderer, method, n = 32) {
+function comparisonVolume(device, kernels, renderer, method, n, scene) {
   const { solver, mode = 'game', budget = 64, visibility = 'grid', filtered = true, rays } = method
   const config = sampling(mode, n, solver)
+  if (config.probes)
+    return new ProbeVolume(
+      device,
+      renderer.probePipelines,
+      n,
+      config,
+      solver === 'sh' && visibility === 'grid' && scene.extent > 32,
+    )
   if (config.links)
     return new SurfaceLinks(
       device,
@@ -448,19 +465,37 @@ export async function benchmarkHybrid(
     const copy = device.createBuffer({ size, usage: GPUBufferUsage.COPY_DST | GPUBufferUsage.MAP_READ })
     const rows = []
     for (const method of methods) {
-      const { solver, mode = 'game', budget = 64, visibility = 'grid' } = method
-      const volume = comparisonVolume(device, kernels, renderer, method)
+      const { solver, mode = 'game', budget = 64 } = method
+      await device.queue.onSubmittedWorkDone()
+      const setupStart = performance.now()
+      const volume = comparisonVolume(device, kernels, renderer, method, 32, scene)
       emit.setScene(scene, volume)
       renderer.setScene(scene, volume, emit)
+      await device.queue.onSubmittedWorkDone()
+      const setupMs = performance.now() - setupStart
+      let firstFrameMs
+      const frameStart = performance.now()
       for (let i = -6; i < samples; i++) {
         const time = i / 30
         const view = camera(0.32 + time * 0.15, 0.55, distance, canvas.width / canvas.height, [48, 17, 48])
-        moveLanterns(lights, origins, time)
+        if (!volume.baked) moveLanterns(lights, origins, time)
+        else if (i === -6)
+          lights.forEach((l, j) => {
+            l.position = origins[j].slice()
+          })
         const encoder = device.createCommandEncoder()
         const start = i < 0 ? undefined : { querySet, beginningOfPassWriteIndex: 2 * i }
-        emit.encode(encoder, lights, start)
-        renderer.shadows?.encode(encoder, renderer.mesh, lights, 1000 / 60, volume.links ? start : undefined)
-        volume.encodeGPU(encoder, true)
+        if (!volume.baked || i === -6) {
+          emit.encode(encoder, lights, start)
+          renderer.shadows?.encode(
+            encoder,
+            renderer.mesh,
+            lights,
+            volume.baked ? 0 : 1000 / 60,
+            volume.links || volume.probes ? start : undefined,
+          )
+          volume.encodeGPU(encoder, true)
+        }
         renderer.encode(
           encoder,
           view,
@@ -471,12 +506,17 @@ export async function benchmarkHybrid(
           0,
           null,
           i < 0 ? undefined : { querySet, endOfPassWriteIndex: 2 * i + 1 },
+          volume.baked ? start : undefined,
         )
         if (i === samples - 1) {
           encoder.resolveQuerySet(querySet, 0, 2 * samples, resolve, 0)
           encoder.copyBufferToBuffer(resolve, 0, copy, 0, size)
         }
         device.queue.submit([encoder.finish()])
+        if (i === -6) {
+          await device.queue.onSubmittedWorkDone()
+          firstFrameMs = performance.now() - frameStart
+        }
       }
       await copy.mapAsync(GPUMapMode.READ)
       const stamps = new BigUint64Array(copy.getMappedRange())
@@ -488,9 +528,13 @@ export async function benchmarkHybrid(
         solver,
         mode,
         budget: volume.split ? budget : undefined,
-        visibility: volume.links ? visibility : undefined,
+        visibility: volume.links || volume.probes ? (volume.shared ? 'grid' : 'mesh') : undefined,
         reflections: volume.reflections,
         volumeMiB: volume.bytes / 2 ** 20,
+        probes: volume.count,
+        setupMs,
+        firstFrameMs,
+        cameraOnly: !!volume.baked,
         count,
         width: canvas.width,
         height: canvas.height,
@@ -751,8 +795,8 @@ export async function compareGI(
     const reference = []
     const rows = []
     for (const method of methods) {
-      const { solver, mode = 'game', budget = 64, visibility = 'grid' } = method
-      const volume = comparisonVolume(device, kernels, renderer, method, n)
+      const { solver, mode = 'game', budget = 64 } = method
+      const volume = comparisonVolume(device, kernels, renderer, method, n, scene)
       emit.setScene(scene, volume)
       renderer.setScene(scene, volume, emit)
       const lights = city
@@ -770,11 +814,13 @@ export async function compareGI(
         prev,
         old
       for (let frame = 0; frame < frames; frame++) {
-        if (city) moveLanterns(lights, origins, startTime + frame / 30)
+        if (city && !methods.some(m => m.solver === 'apv')) moveLanterns(lights, origins, startTime + frame / 30)
         const encoder = device.createCommandEncoder()
-        emit.encode(encoder, lights)
-        renderer.shadows?.encode(encoder, renderer.mesh, lights, frame ? 1000 / 60 : 0)
-        volume.encodeGPU(encoder, true)
+        if (!volume.baked || !frame) {
+          emit.encode(encoder, lights)
+          renderer.shadows?.encode(encoder, renderer.mesh, lights, frame ? 1000 / 60 : 0)
+          volume.encodeGPU(encoder, true)
+        }
         // Omit lamp meshes, bloom and AO so they cannot mask errors.
         renderer.encode(encoder, view, [], [n, city ? 0.44 : 1, 0, 0])
         device.queue.submit([encoder.finish()])
@@ -800,7 +846,7 @@ export async function compareGI(
         solver,
         mode,
         budget: volume.split ? budget : undefined,
-        visibility: volume.links ? visibility : undefined,
+        visibility: volume.links || volume.probes ? (volume.shared ? 'grid' : 'mesh') : undefined,
         reflections: volume.reflections,
         rays: volume.links ? volume.order : undefined,
         filtered: volume.filtered,
@@ -871,6 +917,76 @@ export async function benchmarkLinkSetup(name = 'citadel', n = 32, rays = 32) {
       lightingMiB: bytes / 2 ** 20,
     }
   } finally {
+    device.destroy()
+  }
+}
+
+// One diffuse bounce in both images. Include silhouettes and background,
+// but omit sky, lamp markers, bloom, AO and procedural material grain.
+export async function compareProbeReference(samples = 64) {
+  const { createReference, referencePipelines } = await import('../src/3d/reference.js')
+  const { Renderer, camera } = await import('../src/3d/render.js')
+  const device = await (await navigator.gpu.requestAdapter()).requestDevice()
+  const canvas = document.createElement('canvas')
+  canvas.style.cssText = 'position:absolute;left:-3000px;width:192px;height:144px'
+  document.body.append(canvas)
+  try {
+    const renderer = await Renderer.create(device, canvas)
+    renderer.resize(192)
+    const methods = [{ solver: 'split' }, { solver: 'sh' }, { solver: 'apv' }]
+    const scene = await prepareComparison(renderer, methods, 'room')
+    const kernels = await createKernels(device)
+    const emit = await LightPass.create(device)
+    const lights = [
+      { position: [11, 15, 14], radius: 1.15, color: [32, 5, 0.35] },
+      { position: [21, 11, 20], radius: 1.05, color: [0.25, 9, 32] },
+    ]
+    const { width, height } = canvas
+    const view = camera(0.35, 0.52, 49, width / height)
+    const output = document.createElement('canvas')
+    output.width = width
+    output.height = height
+    const job = createReference(device, output, scene, emit, await referencePipelines(device, false))
+    const ctx = new OffscreenCanvas(width, height).getContext('2d', { willReadFrequently: true })
+    const images = []
+    for (const method of methods) {
+      const volume = comparisonVolume(device, kernels, renderer, method, 32, scene)
+      emit.setScene(scene, volume)
+      renderer.setScene(scene, volume, emit)
+      for (const bounce of method.solver === 'split' ? [false, true] : [true]) {
+        const encoder = device.createCommandEncoder()
+        emit.encode(encoder, lights)
+        renderer.shadows.encode(encoder, renderer.mesh, lights)
+        volume.encodeGPU(encoder, bounce)
+        renderer.encode(encoder, view, [], [32, 1, 1, 0])
+        device.queue.submit([encoder.finish()])
+        ctx.drawImage(canvas, 0, 0)
+        images.push({
+          name: bounce ? method.solver : 'direct only',
+          pixels: ctx.getImageData(0, 0, width, height).data,
+        })
+      }
+      volume.dispose()
+    }
+    for (let i = 0; i < samples; i++) await job.sample(view, i, 1, 1, 0, true)
+    const ref = await job.read()
+    job.dispose()
+    return images.map(({ name, pixels }) => {
+      let abs = 0,
+        squared = 0
+      for (let i = 0; i < pixels.length; i++) {
+        if (i % 4 === 3) continue
+        const x = ref[i] / samples
+        const mapped = Math.min(1, (x * (2.51 * x + 0.03)) / (x * (2.43 * x + 0.59) + 0.14))
+        const diff = pixels[i] - Math.round(255 * mapped ** (1 / 2.2))
+        abs += Math.abs(diff)
+        squared += diff * diff
+      }
+      const channels = width * height * 3
+      return { name, samples, meanAbsolute: abs / channels, rms: Math.sqrt(squared / channels) }
+    })
+  } finally {
+    canvas.remove()
     device.destroy()
   }
 }

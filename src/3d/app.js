@@ -5,6 +5,7 @@ import { ImageSweep, imageKernels } from './image-sweep.js'
 import { icon } from '../icons.js'
 import { Renderer, camera } from './render.js'
 import { buildScene } from './scene.js'
+import { ProbeVolume } from './probes.js'
 import { SurfaceLinks } from './links.js'
 import { Volume, createKernels, sampling } from './volume.js'
 import { coneDirections } from './cones.js'
@@ -51,7 +52,8 @@ function imageControls() {
   if (!image && $('#ao').value === 'horizon') $('#ao').value = 'mesh'
   $('#view option[value="2"]').disabled = image
   if (image && $('#view').value === '2') $('#view').value = '0'
-  $('#imageRow').hidden = preview.hidden = $('#memory').hidden = !image
+  $('#imageRow').hidden = preview.hidden = !image
+  $('#memory').hidden = !image && !isProbe()
   $('#bounceLabel').textContent = image ? 'Screen bounce' : 'Diffuse bounce'
   for (const option of $('#grid').options)
     option.textContent = option.value + (image ? '' : '³') + (option.value === '16' ? ' · Fast' : ' · Fine')
@@ -134,7 +136,7 @@ function gpuTimer() {
       encoder.resolveQuerySet(querySet, 0, 2, resolve, 0)
       encoder.copyBufferToBuffer(resolve, 0, copy, 0, 16)
     },
-    async read(volume) {
+    async read(volume, cameraOnly) {
       try {
         await copy.mapAsync(GPUMapMode.READ)
         const t = new BigUint64Array(copy.getMappedRange())
@@ -143,11 +145,11 @@ function gpuTimer() {
             (volume instanceof ImageSweep ? volume.width + '×' + volume.height : volume.n + '³') +
             ' · ' +
             (Number(t[1] - t[0]) / 1e6).toFixed(1) +
-            (volume.hybrid ? ' ms frame' : ' ms solve')
+            (cameraOnly ? ' ms draw' : volume.baked ? ' ms bake + draw' : volume.hybrid ? ' ms frame' : ' ms solve')
       } finally {
         copy.unmap()
         pending = false
-        if (skipped && !running) redraw(true)
+        if (skipped && !running && !solver.baked) redraw(true)
       }
     },
   }
@@ -299,6 +301,8 @@ function frame(time) {
   const encoder = device.createCommandEncoder()
   let stamp
   const image = solver instanceof ImageSweep
+  const cameraOnly = solver.baked && !dirty
+  if (cameraOnly) stamp = timer?.start(time)
   if (image) {
     if (dirty) solver.upload(lights)
     stamp = timer?.start(time)
@@ -307,7 +311,13 @@ function frame(time) {
     stamp = timer?.start(time)
     const start = stamp && solver.hybrid ? { querySet: stamp.querySet, beginningOfPassWriteIndex: 0 } : undefined
     sources.encode(encoder, lights, start)
-    renderer.shadows?.encode(encoder, renderer.mesh, lights, historyMs, solver.links ? start : undefined)
+    renderer.shadows?.encode(
+      encoder,
+      renderer.mesh,
+      lights,
+      historyMs,
+      solver.links || solver.probes ? start : undefined,
+    )
     solver.encodeGPU(encoder, $('#bounce').checked, solver.hybrid ? undefined : stamp)
     dirty = false
   }
@@ -329,6 +339,7 @@ function frame(time) {
         }
       : null,
     stamp && solver.hybrid ? { querySet: stamp.querySet, endOfPassWriteIndex: 1 } : undefined,
+    stamp && cameraOnly ? { querySet: stamp.querySet, beginningOfPassWriteIndex: 0 } : undefined,
   )
   if (image) {
     const info = solver.width + ' × ' + solver.height + ' · ~' + (solver.bytes / 1048576).toFixed(1) + ' MiB solver'
@@ -336,7 +347,7 @@ function frame(time) {
   }
   if (stamp) timer.end(encoder)
   device.queue.submit([encoder.finish()])
-  if (stamp) timer.read(solver).catch(fail)
+  if (stamp) timer.read(solver, cameraOnly).catch(fail)
   queued++
   device.queue.onSubmittedWorkDone().then(() => queued--, fail)
   if (running) {
@@ -350,7 +361,9 @@ function frame(time) {
   }
 }
 
+let resumeAfterBake = false
 function toggle(on) {
+  if (algorithm.value === 'apv') on = false
   if (on && capture) leaveReference()
   running = on
   previous = performance.now()
@@ -401,12 +414,16 @@ function setCount() {
   controls(Math.min(selected, count - 1))
   redraw(true)
 }
+function isProbe() {
+  return algorithm.value === 'sh' || algorithm.value === 'apv'
+}
 function surfaceLighting() {
-  return ['hybrid', 'split', 'links'].includes(algorithm.value)
+  return isProbe() || ['hybrid', 'split', 'links'].includes(algorithm.value)
 }
 async function prepareSolver() {
   if (algorithm.value === 'image') [imageReady] = await Promise.all([imageKernels(device), renderer.prepareImage()])
-  if (algorithm.value === 'links') await renderer.prepareLinks()
+  if (isProbe()) await renderer.prepareProbes()
+  else if (algorithm.value === 'links') await renderer.prepareLinks()
   else if (surfaceLighting()) await renderer.prepareHybrid()
 }
 
@@ -414,13 +431,17 @@ function samplingControls() {
   const hybrid = surfaceLighting()
   const split = algorithm.value === 'split'
   $('#reflectionsRow').hidden = algorithm.value !== 'links' || !$('#bounce').checked
-  $('#visibilityRow').hidden = algorithm.value !== 'links'
+  $('#visibilityRow').hidden = algorithm.value !== 'links' && !(algorithm.value === 'sh' && isCity())
   $('#budgetRow').hidden = !split || !isCity()
   const fill = split && isCity() && +$('#count').value > +budget.value
   const directOnly = hybrid && !fill && !$('#bounce').checked
   $('#modeLabel').textContent = split || algorithm.value === 'cones' ? 'Cones' : hybrid ? 'Bounce rays' : 'Ray sampling'
   $('#gridLabel').textContent =
     hybrid && !fill ? 'Bounce grid' : algorithm.value === 'image' ? 'Sweep slices' : 'Light grid'
+  if (isProbe()) {
+    $('#modeLabel').textContent = 'Probe rays'
+    $('#gridLabel').textContent = 'Probe grid'
+  }
   mode.disabled = directOnly
   $('#grid').disabled = directOnly && $('#view').value !== '2'
 }
@@ -527,14 +548,21 @@ function build(reset) {
   const hybrid = surfaceLighting()
   const image = algorithm.value === 'image'
   const linked = algorithm.value === 'links'
-  if ((linked && !renderer.linkPipelines) || (hybrid && !renderer.hybridDraw) || (image && !imageReady?.trace)) {
+  if (
+    (isProbe() && !renderer.probePipelines) ||
+    (linked && !renderer.linkPipelines) ||
+    (hybrid && !renderer.hybridDraw) ||
+    (image && !imageReady?.trace)
+  ) {
     $('main').inert = true
     message.hidden = false
-    message.textContent = linked
-      ? 'Preparing surface links…'
-      : hybrid
-        ? 'Preparing hybrid shadows…'
-        : 'Preparing image sweep…'
+    message.textContent = isProbe()
+      ? 'Preparing light probes…'
+      : linked
+        ? 'Preparing surface links…'
+        : hybrid
+          ? 'Preparing hybrid shadows…'
+          : 'Preparing image sweep…'
     prepareSolver()
       .then(() => {
         if (id !== buildId) return
@@ -579,33 +607,48 @@ function build(reset) {
       l.start = 0
     })
     setCount()
-    toggle(true)
   }
+  const baked = method === 'apv'
+  $('#motion').hidden = baked
+  if (baked && (reset || !solver?.baked)) {
+    resumeAfterBake = reset || running
+    toggle(false)
+    elapsed = 0
+    for (const lamp of allLights) {
+      lamp.position = lamp.origin.slice()
+      lamp.start = 0
+    }
+    controls(selected)
+  } else if (!baked && (reset || solver?.baked)) toggle(reset || resumeAfterBake)
   const config = sampling(mode.value, n, method)
   for (const option of mode.options) {
     const level = option.value[0].toUpperCase() + option.value.slice(1)
-    const { order, cones, links } = sampling(option.value, n, method)
+    const { order, cones, links, probes } = sampling(option.value, n, method)
     option.textContent = order
-      ? level + ' · ' + (links ? order : cones ? coneDirections(order).length : 24 * order ** 2)
+      ? level + ' · ' + (links || probes ? order : cones ? coneDirections(order).length : 24 * order ** 2)
       : level
   }
-  const shared = linked && visibility.value === 'grid'
+  const shared = (linked || (method === 'sh' && isCity())) && visibility.value === 'grid'
   const resize = solver?.n !== n || image !== solver instanceof ImageSweep || Boolean(solver?.shared) !== shared
   if (
     resize ||
     Boolean(solver.hybrid) !== hybrid ||
     Boolean(solver.links) !== linked ||
+    Boolean(solver.probes) !== isProbe() ||
+    Boolean(solver.baked) !== baked ||
     (linked && !solver.canRecycle && +reflections.value > 1) ||
     Boolean(solver.cones) !== Boolean(config.cones) ||
     solver.order !== config.order ||
     (!config.order && (solver.cap !== config.cap || solver.firstCap !== config.firstCap))
   ) {
     solver?.dispose()
-    solver = linked
-      ? new SurfaceLinks(device, renderer.linkPipelines, n, config.order, shared, true, +reflections.value)
-      : image
-        ? new ImageSweep(device, imageReady, n, config.order)
-        : new Volume(device, kernels, n, config)
+    solver = isProbe()
+      ? new ProbeVolume(device, renderer.probePipelines, n, config, shared)
+      : linked
+        ? new SurfaceLinks(device, renderer.linkPipelines, n, config.order, shared, true, +reflections.value)
+        : image
+          ? new ImageSweep(device, imageReady, n, config.order)
+          : new Volume(device, kernels, n, config)
     $('#cost').value = n + (image ? ' slices' : '³ grid')
   }
   if (linked) solver.reflections = +reflections.value
@@ -616,6 +659,14 @@ function build(reset) {
   }
   sources.setScene(scene, solver)
   renderer.setScene(scene, solver, sources)
+  if (solver.probes) {
+    $('#memory').value =
+      (baked ? 'Fixed lights · ' : '') +
+      solver.count.toLocaleString() +
+      ' probes · ' +
+      (solver.bytes / 1048576).toFixed(1) +
+      ' MiB'
+  }
   syncOcclusion()
   redraw(true)
 }

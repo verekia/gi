@@ -192,6 +192,7 @@ fn direct(p:vec3f,n:vec3f) -> vec3f {
 `
 
 export const directLighting = mappedVisibility + surfaceLighting
+export const sharedLighting = gridVisibility + surfaceLighting
 
 // Each static quad owns an independent patch. Rasterize slightly beyond
 // its first and last texel centers to cover both edges. The display pass
@@ -338,7 +339,7 @@ class SurfaceCache {
 
 export function cachePipeline(device, shared) {
   if (shared) {
-    const module = device.createShaderModule({ code: lightTypes + gridVisibility + surfaceLighting + gatherSurface })
+    const module = device.createShaderModule({ code: lightTypes + sharedLighting + gatherSurface })
     return device.createComputePipelineAsync({ layout: 'auto', compute: { module, entryPoint: 'shade' } })
   }
   const cacheModule = device.createShaderModule({ code: cacheShader })
@@ -503,6 +504,7 @@ export class Shadows {
         device.createSampler({ minFilter: 'linear', magFilter: 'linear' }),
         { buffer: this.blocks },
       ]
+      this.gridResources = resources
       this.cache = new SurfaceCache(device, pipelines.gridCache, scene, faceBounds(scene.mesh), sources, resources)
       return
     }

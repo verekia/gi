@@ -86,6 +86,12 @@ export async function createKernels(device) {
 // Keep spatial resolution independent of the angular sampling budget.
 // The library defaults to the original full hierarchy.
 export function sampling(mode, n, algorithm = 'rhrc') {
+  if (algorithm === 'apv' || algorithm === 'sh') {
+    const baked = algorithm === 'apv'
+    const order = (baked ? { game: 96, quality: 160, full: 256 } : { game: 32, quality: 64, full: 96 })[mode]
+    if (!order) throw RangeError('Unknown probe mode')
+    return { order, hybrid: true, probes: true, baked }
+  }
   if (algorithm === 'links') {
     const order = { game: 32, quality: 64, full: 128 }[mode]
     if (!order) throw RangeError('Unknown link mode')

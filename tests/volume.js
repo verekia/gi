@@ -1,3 +1,4 @@
+import { checkProbes } from './probes.js'
 import { checkReference } from './reference-check.js'
 import { checkLinks } from './links.js'
 import { checkHybrid } from './shadows.js'
@@ -29,6 +30,7 @@ export async function checkVolume(check) {
     await checkImage(device, kernels, check)
     await checkHybrid(device, kernels, check)
     await checkLinks(device, check)
+    await checkProbes(device, check)
     await checkReference(device, check)
     check('3D GPU validation', !(await device.popErrorScope()))
   } finally {

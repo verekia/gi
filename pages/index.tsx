@@ -69,8 +69,8 @@ export default function Lab({ initialScene = 'citadel' }: { initialScene?: strin
               <i data-icon="down" />
             </div>
             <p id="modelNote" hidden>
-              Textured mesh · Use Split or Hybrid for direct shadows and specular highlights. Surface links, Image sweep
-              and baked AO require the procedural scenes.
+              Textured mesh · Split, Hybrid and probe modes give direct shadows and specular highlights. Surface links,
+              Image sweep and baked AO require the procedural scenes.
             </p>
           </section>
           <section>
@@ -276,7 +276,7 @@ export default function Lab({ initialScene = 'citadel' }: { initialScene?: strin
       <Guide>
         <p>
           Look at the floor under an arch. Which lamps can reach it? How much light comes from the walls around it? The{' '}
-          <strong>Solver</strong> menu gives you seven ways to work that out.
+          <strong>Solver</strong> menu lets you compare the answers.
         </p>
         <h3>Sweep RC</h3>
         <p>
@@ -305,6 +305,19 @@ export default function Lab({ initialScene = 'citadel' }: { initialScene?: strin
           The camera can move freely without changing the selection. Every lamp still contributes to diffuse bounce.
           Choose <strong>All lights</strong> to compare cone bounce against Hybrid sweep with identical direct shadows.
         </p>
+        <h3>Live SH probes</h3>
+        <p>
+          Imagine standing at a grid point and looking around. Which walls can you see? We save those answers once. When
+          lamps move, we check how bright those walls are and which directions the light comes from. Spherical harmonics
+          (SH) store that soft glow in four numbers per color. The surface normal tells us how much to use. Shadow maps
+          still handle direct light.
+        </p>
+        <h3>Baked APV</h3>
+        <p>
+          Adaptive Probe Volumes put probes close together near walls and farther apart in open air. Lamps start at
+          fixed spots in each scene. We bake the bounce once and reuse it as you move the camera. Editing a light
+          updates the bake. Switch to Live SH probes to animate the lamps.
+        </p>
         <h3>Path reference</h3>
         <p>
           Choose Trace frame to freeze the lights. Slide the divider to compare your solver on the left with rays traced
@@ -315,8 +328,9 @@ export default function Lab({ initialScene = 'citadel' }: { initialScene?: strin
         <h3>Textured scenes</h3>
         <p>
           Sponza and Bistro download separately. Try Split lighting for detailed highlights on metal, fabric and stone.
-          Adjust Lights to use up to 14 lamps. Two drift through open space and the rest stay put. Turn on Show lamps to
-          drag a light. Dragging it or changing its height pins it in place until you reset the scene. See the{' '}
+          Adjust Lights to use up to 14 lamps. Outside Baked APV, two drift through open space and the rest stay put.
+          Turn on Show lamps to drag a light. Dragging it or changing its height pins it in place until you reset the
+          scene. See the{' '}
           <a href="/scene-credits.txt" target="_blank" rel="noreferrer">
             scene credits and licenses
           </a>
@@ -385,9 +399,10 @@ export default function Lab({ initialScene = 'citadel' }: { initialScene?: strin
           </p>
           <p>
             <strong>ms solve</strong> measures the lighting calculation, excluding drawing. <strong>FPS</strong> counts
-            how many frames the app sends to the GPU each second. Hybrid sweep, Split lighting and Surface links show{' '}
-            <strong>ms frame</strong>, including shadow maps and drawing. In Hybrid sweep, Bounce rays and Bounce grid
-            only affect reflected light.
+            how many frames the app sends to the GPU each second. Hybrid sweep, Split lighting, Live SH probes and
+            Surface links show <strong>ms frame</strong>, including shadow maps and drawing. Baked APV times the
+            lighting update and draw together. Move the camera after baking to see the draw time alone. In Hybrid sweep,
+            Bounce rays and Bounce grid only affect reflected light.
           </p>
         </details>
         <details>
