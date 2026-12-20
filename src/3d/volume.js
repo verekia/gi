@@ -122,7 +122,15 @@ export class Volume {
     device,
     kernels,
     n,
-    { cap = n, firstCap = cap, order, hybrid = false, cones = false, quadrature = directions } = {},
+    {
+      cap = n,
+      firstCap = cap,
+      order,
+      hybrid = false,
+      cones = false,
+      surfaceOnly = false,
+      quadrature = directions,
+    } = {},
   ) {
     if (![8, 16, 32].includes(n)) throw RangeError('Supported grid sides are 8, 16 and 32')
     if (![2, 4, 8, 16, 32].includes(cap) || cap > n) throw RangeError('Invalid span cap')
@@ -139,6 +147,20 @@ export class Volume {
     this.firstCap = firstCap
     this.device = device
     this.buffers = []
+    this.surfaceOnly = surfaceOnly
+    if (surfaceOnly) {
+      // No cone fill is possible. A single zero texel keeps the same
+      // binding layout without allocating a dense field or voxel pyramid.
+      this.atlas = device.createTexture({
+        size: [1, 1, 1],
+        dimension: '3d',
+        format: 'rgba16float',
+        usage: GPUTextureUsage.TEXTURE_BINDING,
+      })
+      this.view = this.atlas.createView()
+      this.bytes = 8
+      return
+    }
     const { STORAGE, COPY_DST, COPY_SRC } = GPUBufferUsage
     const alloc = (label, size, usage = STORAGE) => {
       const buffer = device.createBuffer({ label, size, usage })
@@ -249,6 +271,14 @@ export class Volume {
   // The caller can produce cells and albedo on this same encoder. Both
   // inputs remain intact after a bounce. No queue submit or readback here.
   encodeGPU(encoder, bounce = false, timestampWrites) {
+    if (this.surface) {
+      this.surface.encode(encoder, bounce)
+      if (this.surfaceOnly) return
+      // Cones carry only unranked lamps. Never double-count the cached bounce.
+      bounce = false
+      if (!this.hasFill && this.noFill) return this.view
+      this.noFill = !this.hasFill
+    }
     const solve = bounce || !this.hybrid || (this.split && this.hasFill)
     if (!solve) encoder.clearBuffer(this.field)
     const pass = encoder.beginComputePass({
@@ -280,6 +310,7 @@ export class Volume {
   }
 
   dispose() {
+    this.surface?.dispose()
     for (const b of this.buffers) b.destroy()
     this.pyramid?.destroy()
     this.atlas.destroy()

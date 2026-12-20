@@ -1,3 +1,4 @@
+import { checkHarbor } from './harbor.js'
 import { checkProbes } from './probes.js'
 import { checkReference } from './reference-check.js'
 import { checkLinks } from './links.js'
@@ -32,6 +33,7 @@ export async function checkVolume(check) {
     await checkLinks(device, check)
     await checkProbes(device, check)
     await checkReference(device, check)
+    await checkHarbor(device, kernels, check)
     check('3D GPU validation', !(await device.popErrorScope()))
   } finally {
     device.destroy()

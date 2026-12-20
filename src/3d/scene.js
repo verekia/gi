@@ -1,3 +1,4 @@
+import { harbor, ferry, sunlight } from './harbor.js'
 import { Columns } from './columns.js'
 import { coverageScale } from './lights.js'
 import { citadel } from './citadel.js'
@@ -50,7 +51,8 @@ export function sphere(steps = 10) {
 }
 
 export function buildScene(name, n, stream = false, blockerSize = 0) {
-  const extent = name === 'citadel' ? 96 : 32
+  const outdoor = name === 'harbor'
+  const extent = outdoor || name === 'citadel' ? 96 : 32
   const scale = n / extent
   // The shared visibility experiment needs only a byte of occupancy
   // at the finer scale. Avoid building a second mesh or lighting field.
@@ -93,7 +95,7 @@ export function buildScene(name, n, stream = false, blockerSize = 0) {
         }
   }
   function box(x, y, z, w, h, d, color = stone) {
-    if (!stream && name === 'citadel') boxStarts.push(model.vertices.length / 9)
+    if (!stream && extent > 32) boxStarts.push(model.vertices.length / 9)
     model.box(x, y, z, w, h, d, color)
     solid(x, y, z, w, h, d, color)
   }
@@ -165,8 +167,10 @@ export function buildScene(name, n, stream = false, blockerSize = 0) {
     }
     solid(cx - r, cy, z, 2 * r, r + 1.8, d, stone, (x, y) => Math.hypot(x - cx, y - cy) >= r)
   }
-  if (name !== 'citadel') plinth()
-  if (name === 'citadel') {
+  let movingStart
+  if (extent === 32) plinth()
+  if (outdoor) movingStart = harbor({ box, arch, model })
+  else if (name === 'citadel') {
     citadel({ box, arch, quad: model.quad, solid })
   } else if (name === 'arcade') {
     for (const x of [5, 16, 27]) {
@@ -246,6 +250,7 @@ export function buildScene(name, n, stream = false, blockerSize = 0) {
           }
     }
   }
+  const vertices = new Float32Array(model.vertices)
   return {
     extent,
     boxStarts,
@@ -254,7 +259,10 @@ export function buildScene(name, n, stream = false, blockerSize = 0) {
     cells,
     albedo,
     update,
-    mesh: new Float32Array(model.vertices),
+    mesh: vertices,
+    ...(outdoor
+      ? { staticMesh: vertices.subarray(0, movingStart), motion: ferry(vertices, movingStart), sun: sunlight(16, 2) }
+      : {}),
     voxels: new Float32Array(voxels.vertices),
   }
 }

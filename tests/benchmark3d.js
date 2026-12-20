@@ -386,7 +386,7 @@ export async function compareShadows() {
   }
 }
 
-function moveLanterns(lights, origins, time) {
+export function moveLanterns(lights, origins, time) {
   lights.forEach((l, j) => {
     const a = time * (0.5 + 0.04 * (j % 17)),
       phase = j * 2.4,
@@ -396,7 +396,8 @@ function moveLanterns(lights, origins, time) {
   })
 }
 
-async function prepareComparison(renderer, methods, name = 'citadel', n = 32) {
+export async function prepareComparison(renderer, methods, name = 'citadel', n = 32) {
+  if (methods.some(m => m.surface)) await renderer.prepareSurface()
   if (methods.some(m => m.solver === 'links')) await renderer.prepareLinks()
   else await renderer.prepareHybrid()
   if (methods.some(m => m.solver === 'apv' || m.solver === 'sh')) await renderer.prepareProbes()
@@ -410,7 +411,7 @@ async function prepareComparison(renderer, methods, name = 'citadel', n = 32) {
   )
 }
 
-function comparisonVolume(device, kernels, renderer, method, n, scene) {
+export function comparisonVolume(device, kernels, renderer, method, n, scene) {
   const { solver, mode = 'game', budget = 64, visibility = 'grid', filtered = true, rays } = method
   const config = sampling(mode, n, solver)
   if (config.probes)
@@ -431,8 +432,12 @@ function comparisonVolume(device, kernels, renderer, method, n, scene) {
       filtered,
       method.reflections,
     )
+  config.surfaceOnly = !!method.surface && (scene.extent === 32 || budget === 256 || !!scene.sun)
   const volume = new Volume(device, kernels, n, config)
   volume.shadowBudget = budget
+  volume.adaptive = !!method.adaptive
+  volume.surfaceRays = method.surface
+  volume.period = method.period ?? 1
   return volume
 }
 
@@ -444,7 +449,8 @@ export function lightingMemory(scene, volume, renderer, emit) {
   let ram = emit.data.byteLength
   if (scene.columns) ram += scene.columns.byteLength + volume.indices.byteLength
   else ram += 2 * scene.cells.byteLength + scene.albedo.byteLength + scene.voxels.byteLength
-  let vram = volume.bytes + emit.lights.size + (emit.solids?.size ?? 0) + (voxels?.size ?? 0)
+  let vram =
+    (volume.surface?.bytes ?? 0) + volume.bytes + emit.lights.size + (emit.solids?.size ?? 0) + (voxels?.size ?? 0)
   if (shadows) {
     const { cache, texture, blocks, casters, lists, shared } = shadows
     if (shared) ram += scene.blockers.byteLength
@@ -513,6 +519,9 @@ export async function benchmarkHybrid(
           ),
         )
       }
+      // Each method should pay its own setup cost and retain only its own caster lists.
+      renderer.shadows?.dispose()
+      renderer.shadows = null
       const setupStart = performance.now()
       const image = solver === 'image'
       const level = image ? streamed : scene
@@ -539,13 +548,13 @@ export async function benchmarkHybrid(
         const drawOnly = volume.baked && i !== -6
         if (image) volume.upload(lights)
         else if (!drawOnly) {
-          emit.encode(encoder, lights, start)
+          emit.encode(encoder, lights, start, view)
           renderer.shadows?.encode(
             encoder,
             renderer.mesh,
             lights,
             volume.baked ? 0 : 1000 / 60,
-            volume.links || volume.probes ? start : undefined,
+            !emit.group ? start : undefined,
           )
           volume.encodeGPU(encoder, true)
         }
@@ -582,6 +591,9 @@ export async function benchmarkHybrid(
         solver,
         mode,
         budget: volume.split ? budget : undefined,
+        adaptive: volume.adaptive,
+        surface: volume.surface?.count,
+        period: volume.period,
         visibility: volume.links || volume.probes ? (volume.shared ? 'grid' : 'mesh') : undefined,
         reflections: volume.reflections,
         volumeMiB: volume.bytes / 2 ** 20,

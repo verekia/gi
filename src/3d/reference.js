@@ -1,3 +1,4 @@
+import { sunColor, skyBackground } from './sun.js'
 import { hierarchy } from './bvh.js'
 import { upload } from './models.js'
 import { materialCode } from './pbr.js'
@@ -102,6 +103,12 @@ fn cosineSample(n:vec3f)->vec3f{
 // proportional to its unoccluded diffuse contribution at this vertex.
 fn directLight(p:vec3f,s:Surface,eye:vec3f,ng:vec3f)->vec3f{
  var result=vec3f(0);
+ let sun=lights.sun;
+ if(sun.w>0. && dot(ng,sun.xyz)>0. && dot(s.normal,sun.xyz)>0.){
+   if(intersect(p,sun.xyz,.0003,200.,true).id==0xffffffffu){
+     result+=sunlightColor(sun.y)*sun.w*dot(s.normal,sun.xyz)*reflectance(s,eye,sun.xyz);
+   }
+ }
  var weight=0.;var selectedWeight=0.;
  var value=vec3f(0);var chosen=vec3f(0);
  let many=lights.info.x>2.;
@@ -148,7 +155,11 @@ fn samplePath(@builtin(global_invocation_id) tid:vec3u){
  for(var j=0u;j<=u32(view.params.w);j++){
   let hit=intersect(p,d,select(.0003,view.settings.x/max(.01,dot(d,view.forward.xyz)),j==0),1000.,false);
   if(hit.id==0xffffffffu){
-   if(j==0){result=vec3f(.009,.011,.017)*exp(-dot(q,q))/view.settings.y;}
+   if(j==0){
+    var bg=vec3f(.009,.011,.017)*exp(-dot(q,q));
+    if(lights.sun.y>0.){bg=outdoorSky(d,lights.sun.y,view.settings.z,lights.sun.w);}
+    result=bg/view.settings.y;
+   }
    break;
   }
   let ids=tri(hit.id);
@@ -158,7 +169,12 @@ fn samplePath(@builtin(global_invocation_id) tid:vec3u){
   p+=d*hit.t+ng*.0006;
   var s=hitSurface(ids,vec3f(1.-hit.uv.x-hit.uv.y,hit.uv),-d);
   if(view.settings.w>0. && j==0){s.color=vec3f(1);s.metal=0.;s.rough=1.;}
-  result+=throughput*(directLight(p,s,-d,ng)+diffuse(s)*skyLight(s.normal,view.settings.z));
+  var sky=skyLight(s.normal,view.settings.z);
+  if(lights.sun.y>0.&&view.settings.z>0.){
+    let skyRay=cosineSample(s.normal);
+    if(skyRay.y<=0.||intersect(p,skyRay,.0003,200.,true).id!=0xffffffffu){sky=vec3f(0);}
+  }
+  result+=throughput*(directLight(p,s,-d,ng)+diffuse(s)*sky);
   if(j==u32(view.params.w)){break;}
   throughput*=diffuse(s);
   d=cosineSample(s.normal);
@@ -183,7 +199,9 @@ const display = `
 `
 
 export async function referencePipelines(device, textured) {
-  const module = device.createShaderModule({ code: lightTypes + materialCode + (textured ? imported : plain) + trace })
+  const module = device.createShaderModule({
+    code: lightTypes + skyBackground + sunColor + materialCode + (textured ? imported : plain) + trace,
+  })
   const post = device.createShaderModule({ code: display })
   const errors = (await module.getCompilationInfo()).messages.filter(m => m.type === 'error')
   if (errors.length) throw Error(errors.map(m => m.lineNum + ' ' + m.message).join('\n'))
@@ -251,7 +269,7 @@ export function createReference(device, canvas, scene, sources, { compute, show,
             height,
             step,
             bounces,
-            scene.model ? 0.07 : scene.extent / 8,
+            scene.model ? 0.07 : 4,
             exposure,
             lighting ? 0 : sky * (scene.model ? 2.5 : 1),
             Number(lighting),

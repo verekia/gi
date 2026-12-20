@@ -1,12 +1,16 @@
 // One list for the scene picker, the static exports and browser history.
 export const scenes = {
   citadel: 'Lantern citadel',
+  harbor: 'Sunlit harbor',
   arcade: 'Stone arcade',
   wells: 'Light wells',
   room: 'Cornell room',
   sponza: 'Sponza',
   bistro: 'Bistro',
 }
+
+// The moving ferry has no static APV preset.
+export const bakedScenes = Object.keys(scenes).filter(name => name !== 'harbor')
 
 // Geometry and its baked probe data must share a cache revision.
 export function assetStem(name) {

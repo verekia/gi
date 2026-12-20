@@ -1,3 +1,5 @@
+import { sunPipeline, sunColor, solarLighting, skyBackground } from './sun.js'
+import { SurfaceBounce, surfacePipelines } from './surface-bounce.js'
 import { probePipelines } from './probes.js'
 import { materialPipelines } from './pbr.js'
 import { linkPipelines } from './links.js'
@@ -11,6 +13,7 @@ const volumeLighting = `fn sampleFace(p:vec3f, face:i32) -> vec3f {
   return textureSampleLevel(light,linearSampler,vec3f(p.xy,(p.z+f32(face))/6),0).rgb;
 }
 fn lighting(p:vec3f, n:vec3f) -> vec3f {
+  if(textureDimensions(light).x==1u){return vec3f(0);}
   let halfTexel = 0.5/v.params.x;
   let uv = clamp(p/sources.info.y+n*halfTexel*1.2,vec3f(halfTexel),vec3f(1-halfTexel));
   // Probe atlases pack one L1 vector per colour into three Z slabs.
@@ -27,7 +30,7 @@ fn lighting(p:vec3f, n:vec3f) -> vec3f {
          sq.z*sampleFace(uv,select(5,4,n.z>0));
 }
 `
-const geometry = (image, hybrid = false, cached = false) =>
+const geometry = (image, hybrid = false, cached = false, sparse = false) =>
   lightTypes +
   `
 struct View {
@@ -45,16 +48,19 @@ struct Vertex {
   @location(2) material:vec3f,
   @location(3) @interpolate(perspective,centroid) uv:vec2f,
   ${cached ? '@location(4) @interpolate(perspective,centroid) chart:vec2f,' : ''}
+  ${sparse ? '@location(5) @interpolate(perspective,centroid) bounceUV:vec2f,' : ''}
 }
 @vertex fn vertex(@location(0) pos:vec3f, @location(1) normal:vec3f, @location(2) m:vec3f, @builtin(instance_index) index:u32,@builtin(vertex_index) id:u32) -> Vertex {
   var out=project(pos,normal,m,index);
   ${cached ? 'out.chart=charts[id].uv;' : ''}
+  ${sparse ? 'out.bounceUV=receiverUV[id];' : ''}
   return out;
 }
 @vertex fn mapped(@location(0) pos:vec3f, @location(1) normal:vec3f, @location(2) m:vec3f, @location(3) uv:vec2f,@builtin(vertex_index) id:u32) -> Vertex {
   var out = project(pos,normal,m,0);
   out.uv = uv;
   ${cached ? 'out.chart=charts[id].uv;' : ''}
+  ${sparse ? 'out.bounceUV=receiverUV[id];' : ''}
   return out;
 }
 fn project(pos:vec3f, normal:vec3f, m:vec3f, index:u32) -> Vertex {
@@ -69,10 +75,12 @@ fn project(pos:vec3f, normal:vec3f, m:vec3f, index:u32) -> Vertex {
   let z = dot(delta,v.forward.xyz);
   let clip = vec4f(dot(delta,v.right.xyz)*v.right.w,dot(delta,v.up.xyz)*v.up.w,
     (z-v.clipNear)*160.0/(160.-v.clipNear),z);
-  return Vertex(clip,p,normal,color,vec2f(0)${cached ? ',vec2f(0)' : ''});
+  return Vertex(clip,p,normal,color,vec2f(0)${cached ? ',vec2f(0)' : ''}${sparse ? ',vec2f(0)' : ''});
 }
 ${image ? imageLighting : volumeLighting}
 ${cached ? cachedLighting : hybrid ? directLighting : ''}
+${sparse ? '@group(0) @binding(' + (cached ? 7 : 10) + ') var bounceMap:texture_2d<f32>; @group(0) @binding(8) var<storage,read> receiverUV:array<vec2f>;' : ''}
+${sparse && !cached ? sunColor + solarLighting(9) : ''}
 fn hash(p:vec3f) -> f32 {
   var q = fract(p*.1031);
   q += dot(q,q.yzx+33.33);
@@ -103,11 +111,12 @@ fn shade(i:Vertex, ambient:f32) -> vec4f {
       ? `let sample = imageSample(i.world,n,i.clip.xy);
   let illumination = sample.rgb;
   let contact = ambient*sample.a;`
-      : `let illumination = lighting(i.world,n)/3.14159265${cached ? ' + textureSampleLevel(directMap,linearSampler,i.chart,0).rgb' : hybrid ? ' + direct(i.world,n)' : ''};
+      : `${sparse ? 'let bounce=textureSampleLevel(bounceMap,linearSampler,i.bounceUV,0);' : ''}
+  let illumination = lighting(i.world,n)/3.14159265${cached ? ' + textureSampleLevel(directMap,linearSampler,i.chart,0).rgb' : hybrid ? ' + direct(i.world,n)' : ''}${sparse ? ' + bounce.rgb' : ''}${sparse && !cached ? ' + sunlightColor(sources.sun.y)*daylight(i.world,n)' : ''};
   let contact = ambient;`
   }
   let sky = 0.15+0.68*max(0.0,dot(n,normalize(vec3f(-.4,1,.3))))+0.15*n.y;
-  let base = vec3f(.17,.21,.3)*sky*v.skyFill;
+  let base = vec3f(.17,.21,.3)*sky*v.skyFill${sparse && !cached ? '*bounce.a' : ''};
   let grain = 0.94+0.12*hash(floor(i.world*15));
   let surface = i.material*grain;
   // The field combines direct and bounced radiance. Limit additional
@@ -117,7 +126,9 @@ fn shade(i:Vertex, ambient:f32) -> vec4f {
   return vec4f(rgb*v.params.y,1);
 }
 `
-const screen = `
+const screen =
+  skyBackground +
+  `
 struct Screen { @builtin(position) clip:vec4f, @location(0) uv:vec2f }
 @vertex fn triangle(@builtin(vertex_index) i:u32) -> Screen {
   let uv = vec2f(f32((i<<1u)&2u),f32(i&2u));
@@ -260,7 +271,11 @@ fn film(x:vec3f) -> vec3f {
              .16*textureSampleLevel(tex,linearSampler,u,6).rgb;
   }
   let vignette = dot(u-.5,u-.5);
-  let bg = vec3f(.009,.011,.017)*exp(-4*vignette);
+  var bg = vec3f(.009,.011,.017)*exp(-4*vignette);
+  if(options[6].z>0.){
+    let ray=normalize(options[3].xyz+options[1].xyz*(2.*u.x-1.)/options[1].w+options[2].xyz*(1.-2.*u.y)/options[2].w);
+    bg=outdoorSky(ray,options[6].z,options[6].x,options[6].w);
+  }
   let color = base+settings.w*glow+bg*(1-pixel.a);
   let noise = fract(52.982*fract(dot(i.clip.xy,vec2f(.06711,.00584))))-.5;
   return vec4f(film(color)+noise*.009,1);
@@ -355,6 +370,33 @@ export class Renderer {
       renderer.hybridMapped = mapped
       renderer.shadowPipelines = shadows
     }
+    renderer.prepareSurface = async () => {
+      await renderer.prepareHybrid()
+      if (renderer.surfacePipelines) return
+      const surfaceShader = device.createShaderModule({ code: geometry(false, true, true, true) })
+      const [draw, mapped, pipes] = await Promise.all([
+        pipeline('vertex', 'material', meshBuffers, surfaceShader),
+        pipeline('mapped', 'mappedMaterial', uvBuffers, surfaceShader),
+        surfacePipelines(device),
+      ])
+      renderer.surfaceDraw = draw
+      renderer.surfaceMapped = mapped
+      renderer.surfacePipelines = pipes
+    }
+    renderer.prepareHarbor = async () => {
+      await renderer.prepareSurface()
+      if (renderer.shadowPipelines.sun) return
+      // Forward shade every outdoor receiver, including moving meshes. Only
+      // indirect light reads the low-density cache in this scene.
+      const harborShader = device.createShaderModule({ code: geometry(false, true, false, true) })
+      const [sun, outdoor, draw] = await Promise.all([
+        sunPipeline(device, lightTypes),
+        cachePipeline(device, false, true),
+        pipeline('vertex', 'material', meshBuffers, harborShader),
+      ])
+      renderer.outdoorDraw = draw
+      Object.assign(renderer.shadowPipelines, { sun, outdoor })
+    }
     renderer.prepareModels = async () => {
       if (renderer.materials) return
       const [materials] = await Promise.all([materialPipelines(device, volumeLighting), renderer.prepareHybrid()])
@@ -409,7 +451,7 @@ export class Renderer {
   upload(data) {
     const buf = this.device.createBuffer({
       size: data.byteLength,
-      usage: GPUBufferUsage.VERTEX,
+      usage: GPUBufferUsage.VERTEX | GPUBufferUsage.COPY_DST,
       mappedAtCreation: true,
     })
     new Float32Array(buf.getMappedRange()).set(data)
@@ -422,12 +464,29 @@ export class Renderer {
       this.scene !== scene ||
       this.sources !== sources ||
       this.shadows?.shared !== !!volume.shared ||
-      this.shadows?.linked !== !!volume.links
+      this.shadows?.linked !== !!volume.links ||
+      this.shadows?.sparse !== !!volume.surfaceRays
     ) {
       this.shadows?.dispose()
       this.shadows = null
     }
     if (volume.hybrid) this.shadows ??= new Shadows(this.device, this.shadowPipelines, scene, sources)
+    if (volume.surfaceRays) {
+      if (volume.surface?.cache !== this.shadows.cache || volume.surface.rays !== volume.surfaceRays) {
+        volume.surface?.dispose()
+        const bounce = (volume.surface = new SurfaceBounce(
+          this.device,
+          this.surfacePipelines,
+          scene,
+          this.shadows.cache,
+          volume.surfaceRays,
+        ))
+        bounce.cache = this.shadows.cache
+        this.shadows.cache.resources = this.shadows.environment
+          ? [...this.shadows.resources, { buffer: bounce.uv }, this.shadows.environment.view, bounce.view]
+          : [this.shadows.cache.view, { buffer: this.shadows.cache.charts }, bounce.view, { buffer: bounce.uv }]
+      }
+    }
     if (volume.probes) volume.setScene(scene, this.shadows, preset)
     if (volume.links) volume.setScene(scene, this.shadows.cache)
     this.mesh?.destroy()
@@ -480,7 +539,7 @@ export class Renderer {
         )
     } else this.modelDraw = this.modelGroup = null
     if (this.shadows?.cache)
-      this.shadows.cache.drawGroup = this.bind(this.cityDraw, ...this.resources, null, ...this.shadows.cache.resources)
+      this.shadows.cache.drawGroup = this.bind(this.cacheDraw, ...this.resources, null, ...this.shadows.cache.resources)
     if (this.map) this.map.group = this.mapGroup(this.map.texture)
     if (this.image && this.previewCanvas) {
       const canvas = this.previewCanvas
@@ -501,11 +560,17 @@ export class Renderer {
     }
   }
 
+  get cacheDraw() {
+    if (this.shadows.environment) return this.outdoorDraw
+    return this.shadows.sparse ? this.surfaceDraw : this.cityDraw
+  }
   get activeMapped() {
     return this.image
       ? this.imageMapped
       : this.shadows?.cache
-        ? this.cityMapped
+        ? this.shadows.sparse
+          ? this.surfaceMapped
+          : this.cityMapped
         : this.shadows
           ? this.hybridMapped
           : this.mapped
@@ -613,6 +678,8 @@ export class Renderer {
       this.canvas.height,
       this.skyFill,
       this.scene.model?.name ? 0.07 : 4,
+      this.scene.sun?.[1] ?? 0,
+      this.scene.sun?.[3] ?? 0,
     ]
     uniforms[3] = Number(enableAO) // eye.w is unused by geometry
     uniforms[15] = Number(smoothBloom)
@@ -640,7 +707,7 @@ export class Renderer {
       main.setIndexBuffer(model.index, 'uint32')
       main.drawIndexed(model.indices.length)
     } else {
-      main.setPipeline(mapped ? this.activeMapped : cache ? this.cityDraw : draw)
+      main.setPipeline(mapped ? this.activeMapped : cache ? this.cacheDraw : draw)
       main.setBindGroup(0, mapped ? this.map.group : cache ? cache.drawGroup : this.group)
       if (mapped) main.setVertexBuffer(1, this.map.uv)
       const buffer = settings[2] === 2 ? this.voxels : this.mesh

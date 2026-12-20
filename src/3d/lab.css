@@ -784,6 +784,11 @@
   }
 }
 
+.lab #dayControls:not([hidden]) {
+  grid-column: 1/-1;
+  display: grid;
+  gap: 10px;
+}
 .lab #modelNote {
   grid-column: 1 / -1;
   font-size: 12px;

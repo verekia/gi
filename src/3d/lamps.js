@@ -1,3 +1,4 @@
+import { harborLamps } from './harbor.js'
 import { lanterns } from './citadel.js'
 import { models, modelLightCount } from './models.js'
 
@@ -16,9 +17,11 @@ const anchors = {
   ],
 }
 export function defaultCount(name) {
+  if (name === 'harbor') return 24
   return name === 'citadel' ? 128 : models[name] ? modelLightCount : 2
 }
 export function sceneLamps(name) {
+  if (name === 'harbor') return harborLamps()
   if (name === 'citadel') return lanterns()
   if (models[name]) return models[name].lamps.map(l => ({ ...l, position: l.position.slice() }))
   return anchors[name].map((p, i) => ({

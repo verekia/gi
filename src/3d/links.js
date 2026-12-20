@@ -47,7 +47,7 @@ export function linkDirections(count, phase) {
   return result
 }
 
-const shader = `
+export const linkTrace = `
 struct Params { n:u32, count:u32, scale:f32, stride:u32, recycle:u32 }
 @group(0) @binding(0) var<uniform> params:Params;
 @group(0) @binding(1) var<storage,read> dirs:array<vec4f>;
@@ -63,10 +63,10 @@ fn attr(i:u32)->vec3f {return vec3f(mesh[i],mesh[i+1],mesh[i+2]);}
 
 // One ray per thread. Walk a uniform grid and intersect both sides of
 // every candidate triangle. Back faces block light but don't emit it.
-fn hitTest(p:vec3f,d:vec3f,edge:bool,link:u32)->u32{
+fn castLink(p:vec3f,d:vec3f,edge:bool,link:u32)->vec2u{
   let n=params.n;
   let delta=1./max(abs(d),vec3f(1e-7));
-  var next=delta*.5;
+  var next=delta*select(fract(p),1.-fract(p),d>=vec3f(0));
   let step=vec3i(sign(d));
   var cell=vec3i(p);
   let origin=p*params.scale;
@@ -113,7 +113,7 @@ fn hitTest(p:vec3f,d:vec3f,edge:bool,link:u32)->u32{
       }
     }
     let end=min(next.x,min(next.y,next.z));
-    if(edge && end>=1.){return u32(distance>params.scale);}
+    if(edge && end>=1.){return vec2u(u32(distance>params.scale),0);}
     if(!edge && distance<=end*params.scale){break;}
     let advance=next<=vec3f(end);
     cell+=select(vec3i(0),step,advance);
@@ -121,7 +121,14 @@ fn hitTest(p:vec3f,d:vec3f,edge:bool,link:u32)->u32{
     next+=select(vec3f(0),delta,advance);
   }
   if(!edge && params.recycle!=0){links[n*n*n*(params.count+1)+link]=destination;}
-  return select(hit,0u,edge);
+  return vec2u(select(hit,0u,edge),bitcast<u32>(distance));
+}
+`
+const shader =
+  linkTrace +
+  `
+fn hitTest(p:vec3f,d:vec3f,edge:bool,link:u32)->u32{
+  return castLink(p,d,edge,link).x;
 }
 
 @compute @workgroup_size(64)

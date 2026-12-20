@@ -1,3 +1,4 @@
+import { sunlight } from './harbor.js'
 import { sceneFromURL, sceneURL, scenes } from './routes.js'
 import { models, loadModel, moveModelLight } from './models.js'
 import { lampKey, loadAPV } from './apv.js'
@@ -26,6 +27,9 @@ const presets = [
   reflections,
   visibility,
   budget,
+  $('#priority'),
+  $('#indirect'),
+  $('#period'),
   mode,
   algorithm,
   $('#view'),
@@ -37,11 +41,16 @@ const presets = [
 if (params.get('bounce') === 'off') $('#bounce').checked = false
 // Presets only initialize the controls. Only switching scenes changes the URL.
 $('#scene').value = sceneFromURL(new URL(location.href))
-for (const key of ['strength', 'sky', 'intensity']) {
+for (const key of ['strength', 'sky', 'intensity', 'sun', 'hour']) {
   if (params.get(key)) $('#' + key).value = params.get(key)
 }
 const isCity = () => $('#scene').value === 'citadel'
-const hasLightPicker = () => isCity() || !!model
+const harbor = () => $('#scene').value === 'harbor'
+const large = () => isCity() || harbor()
+const sparse = () =>
+  algorithm.value === 'split' && (harbor() || (!models[$('#scene').value] && $('#indirect').value === 'surface'))
+const surfaceRays = { game: 16, quality: 32, full: 64 }
+const hasLightPicker = () => large() || !!model
 const lightCounts = new Map()
 for (const control of presets) {
   const value = params.get(control.id)
@@ -52,13 +61,13 @@ function imageControls() {
   const horizon = $('#ao option[value="horizon"]')
   horizon.disabled = horizon.hidden = !image
   if (!image && $('#ao').value === 'horizon') $('#ao').value = 'mesh'
-  $('#view option[value="2"]').disabled = image
-  if (image && $('#view').value === '2') $('#view').value = '0'
+  $('#view option[value="2"]').disabled = image || harbor()
+  if ((image || harbor()) && $('#view').value === '2') $('#view').value = '0'
   $('#imageRow').hidden = preview.hidden = !image
-  $('#memory').hidden = !image && !isProbe()
+  $('#memory').hidden = !image && !isProbe() && !sparse()
   $('#bounceLabel').textContent = image ? 'Screen bounce' : 'Diffuse bounce'
   for (const option of $('#grid').options)
-    option.textContent = option.value + (image ? '' : '³') + (option.value === '16' ? ' · Fast' : ' · Fine')
+    option.textContent = option.value + (image || sparse() ? '' : '³') + (option.value === '16' ? ' · Fast' : ' · Fine')
 }
 if (params.get('count')) lightCounts.set($('#scene').value, params.get('count'))
 imageControls()
@@ -129,7 +138,11 @@ function gpuTimer() {
         const t = new BigUint64Array(copy.getMappedRange())
         if (solver === volume)
           $('#cost').value =
-            (volume instanceof ImageSweep ? volume.width + '×' + volume.height : volume.n + '³') +
+            (volume instanceof ImageSweep
+              ? volume.width + '×' + volume.height
+              : volume.surface
+                ? 'Surface'
+                : volume.n + '³') +
             ' · ' +
             (Number(t[1] - t[0]) / 1e6).toFixed(1) +
             (cameraOnly
@@ -203,7 +216,7 @@ async function traceFrame() {
         view,
         step,
         bounces,
-        isCity() ? 0.44 : 1,
+        large() ? 0.44 : 1,
         renderer.skyFill,
         $('#view').value === '1',
         fraction => {
@@ -277,6 +290,7 @@ function frame(time) {
     elapsed += animationSpeed * clamp((time - previous) * 0.001, 0, 0.06)
     const city = isCity()
     lights.forEach((l, i) => {
+      if (harbor()) return
       if (model) return moveModelLight(l, elapsed)
       const a = (elapsed - l.start) * (city ? 0.5 + 0.04 * (i % 17) : i ? -0.68 : 0.79)
       const phase = city ? i * 2.4 : 0
@@ -296,6 +310,12 @@ function frame(time) {
   const encoder = device.createCommandEncoder()
   let stamp
   const image = solver instanceof ImageSweep
+  if (solver.adaptive) dirty = true
+  if (scene.motion) {
+    if (running && scene.motion.move(elapsed))
+      device.queue.writeBuffer(renderer.mesh, scene.motion.start * 4, scene.motion.vertices)
+    scene.sun = sunlight(+$('#hour').value, +$('#sun').value / 100)
+  }
   const cameraOnly = solver.baked && !dirty
   if (cameraOnly) stamp = timer?.start(time)
   if (image) {
@@ -310,14 +330,8 @@ function frame(time) {
       solver.setScene(scene, renderer.shadows)
       showProbeMemory()
     }
-    sources.encode(encoder, lights, start)
-    renderer.shadows?.encode(
-      encoder,
-      renderer.mesh,
-      lights,
-      historyMs,
-      solver.links || solver.probes ? start : undefined,
-    )
+    sources.encode(encoder, lights, start, view)
+    renderer.shadows?.encode(encoder, renderer.mesh, lights, historyMs, !sources.group ? start : undefined)
     solver.encodeGPU(encoder, $('#bounce').checked, solver.hybrid ? undefined : stamp)
     dirty = false
   }
@@ -326,7 +340,7 @@ function frame(time) {
     encoder,
     view,
     capture || (model && !$('#markers').checked) ? [] : lights,
-    [solver.n, isCity() ? 0.44 : 1, +$('#view').value, bloom === 'off' ? 0 : 0.34],
+    [solver.n, large() ? 0.44 : 1, +$('#view').value, bloom === 'off' ? 0 : 0.34],
     !capture && $('#ao').value === 'ssao',
     bloom === 'smooth',
     !capture && $('#ao').value === 'mesh' ? +$('#strength').value / 100 : 0,
@@ -371,7 +385,13 @@ function toggle(on) {
   frames = 0
   $('#rate').value = ''
   icon($('#motion i'), running ? 'pause' : 'play')
-  $('#motion span').textContent = running ? 'Pause lights' : 'Animate lights'
+  $('#motion span').textContent = harbor()
+    ? running
+      ? 'Pause ferry'
+      : 'Animate ferry'
+    : running
+      ? 'Pause lights'
+      : 'Animate lights'
   $('#motion').setAttribute('aria-pressed', String(running))
   redraw()
 }
@@ -420,6 +440,8 @@ function surfaceLighting() {
   return isProbe() || ['hybrid', 'split', 'links'].includes(algorithm.value)
 }
 async function prepareSolver() {
+  if (harbor()) return renderer.prepareHarbor()
+  if (sparse()) return renderer.prepareSurface()
   if (algorithm.value === 'image') [imageReady] = await Promise.all([imageKernels(device), renderer.prepareImage()])
   if (isProbe()) await renderer.prepareProbes()
   else if (algorithm.value === 'links') await renderer.prepareLinks()
@@ -433,7 +455,10 @@ function samplingControls() {
   $('#visibilityRow').hidden = algorithm.value !== 'links' && !(algorithm.value === 'sh' && isCity())
   $('#budgetRow').hidden = !split || !isCity()
   const fill = split && isCity() && +$('#count').value > +budget.value
-  const directOnly = hybrid && !fill && !$('#bounce').checked
+  $('#priorityRow').hidden = !fill
+  $('#indirectRow').hidden = !split || harbor() || !!model || !$('#bounce').checked
+  $('#periodRow').hidden = !sparse() || !$('#bounce').checked
+  const directOnly = hybrid && !fill && !$('#bounce').checked && !harbor()
   $('#modeLabel').textContent = split || algorithm.value === 'cones' ? 'Cones' : hybrid ? 'Bounce rays' : 'Ray sampling'
   $('#gridLabel').textContent =
     hybrid && !fill ? 'Bounce grid' : algorithm.value === 'image' ? 'Sweep slices' : 'Light grid'
@@ -441,20 +466,25 @@ function samplingControls() {
     $('#modeLabel').textContent = 'Probe rays'
     $('#gridLabel').textContent = 'Probe grid'
   }
+  if (sparse()) {
+    $('#modeLabel').textContent = 'Surface rays'
+    $('#gridLabel').textContent = 'Surface density'
+  }
   mode.disabled = directOnly
   $('#grid').disabled = directOnly && $('#view').value !== '2'
 }
 
 function restrictControls(imported) {
-  for (const value of ['links', 'image']) {
-    algorithm.querySelector('[value="' + value + '"]').disabled = imported
-    comparison.querySelector('[data-solver="' + value + '"]').disabled = imported
+  for (const option of algorithm.options) {
+    const value = option.value
+    option.disabled = harbor() ? value !== 'split' : imported && ['links', 'image'].includes(value)
+    comparison.querySelector('[data-solver="' + value + '"]').disabled = option.disabled
   }
-  if (imported && ['links', 'image'].includes(algorithm.value)) algorithm.value = 'split'
+  if (algorithm.selectedOptions[0].disabled) algorithm.value = 'split'
+  $('#dayControls').hidden = !harbor()
   const ao = $('#ao')
-  ao.querySelector('[value="mesh"]').disabled = imported
-  if (imported && ao.value === 'horizon') ao.value = 'ssao'
-  if (imported && ao.value === 'mesh') ao.value = 'ssao'
+  ao.querySelector('[value="mesh"]').disabled = imported || harbor()
+  if ((imported || harbor()) && ['mesh', 'horizon'].includes(ao.value)) ao.value = 'ssao'
   $('#modelNote').hidden = $('#markersRow').hidden = !imported
   imageControls()
 }
@@ -507,6 +537,7 @@ async function changeScene(initial = false, restoring = false) {
       model = null
       if ($('#ao').value === 'ssao') $('#ao').value = 'mesh'
     }
+    if (last === 'harbor' && !imported && $('#ao').value === 'ssao') $('#ao').value = 'mesh'
     restrictControls(imported)
     await build(true)
     if (!pendingHistory) {
@@ -546,6 +577,8 @@ async function build(reset) {
   const image = algorithm.value === 'image'
   const linked = algorithm.value === 'links'
   if (
+    (harbor() && !renderer.shadowPipelines?.sun) ||
+    (sparse() && !renderer.surfacePipelines) ||
     (isProbe() && !renderer.probePipelines) ||
     (linked && !renderer.linkPipelines) ||
     (hybrid && !renderer.hybridDraw) ||
@@ -578,7 +611,7 @@ async function build(reset) {
     canvas.style.cursor = ''
     $('.tabs').hidden = hasLightPicker()
     $('#height').min = model ? 2.5 : 4.5
-    $('#height').max = isCity() ? 64 : 23
+    $('#height').max = large() ? 64 : 23
     allLights = sceneLamps(name)
     if (hasLightPicker()) {
       $('#count').max = allLights.length
@@ -629,17 +662,22 @@ async function build(reset) {
     }
   }
   const config = sampling(mode.value, n, method)
+  config.surfaceOnly = sparse() && (!isCity() || +budget.value === 256)
   for (const option of mode.options) {
     const level = option.value[0].toUpperCase() + option.value.slice(1)
     const { order, cones, links, probes } = sampling(option.value, n, method)
-    option.textContent = order
-      ? level + ' · ' + (links || probes ? order : cones ? coneDirections(order).length : 24 * order ** 2)
-      : level
+    option.textContent = sparse()
+      ? level + ' · ' + surfaceRays[option.value]
+      : order
+        ? level + ' · ' + (links || probes ? order : cones ? coneDirections(order).length : 24 * order ** 2)
+        : level
   }
   const shared = (linked || (method === 'sh' && isCity())) && visibility.value === 'grid'
   const resize = solver?.n !== n || image !== solver instanceof ImageSweep || Boolean(solver?.shared) !== shared
   if (
     resize ||
+    !!solver.surfaceOnly !== config.surfaceOnly ||
+    Boolean(solver.surfaceRays) !== sparse() ||
     Boolean(solver.hybrid) !== hybrid ||
     Boolean(solver.links) !== linked ||
     Boolean(solver.probes) !== isProbe() ||
@@ -660,13 +698,21 @@ async function build(reset) {
     $('#cost').value = n + (image ? ' slices' : '³ grid')
   }
   if (linked) solver.reflections = +reflections.value
-  if (solver.split) solver.shadowBudget = +budget.value
+  if (solver.split) {
+    solver.shadowBudget = isCity() ? +budget.value : 256
+    solver.adaptive = isCity() && $('#priority').value === 'adaptive'
+    solver.surfaceRays = sparse() ? surfaceRays[mode.value] : 0
+    solver.period = +$('#period').value
+  }
   if (reset || resize) {
     scene = model ? model.scene(n) : buildScene(name, n, image, shared ? 192 : 0)
     scene.name = name
   }
   sources.setScene(scene, solver)
   renderer.setScene(scene, solver, sources, preset)
+  if (solver.surface)
+    $('#memory').value =
+      solver.surface.count.toLocaleString() + ' samples · ' + (solver.surface.bytes / 1048576).toFixed(1) + ' MiB cache'
   if (solver.probes) showProbeMemory()
   syncOcclusion()
   redraw(true)
@@ -730,6 +776,14 @@ function home() {
     redraw()
     return
   }
+  if (harbor()) {
+    yaw = 0.27
+    pitch = 0.39
+    distance = 99
+    target = [48, 11, 41]
+    redraw()
+    return
+  }
   yaw = isCity() ? 0.32 : 0.5
   pitch = isCity() ? 0.55 : 0.5
   distance = isCity() ? 158 : 49
@@ -737,7 +791,7 @@ function home() {
   redraw()
 }
 function zoom(factor) {
-  distance = clamp(distance * factor, model ? 0.6 : isCity() ? 27 : 32, isCity() ? 275 : 95)
+  distance = clamp(distance * factor, model ? 0.6 : large() ? 27 : 32, large() ? 275 : 95)
   redraw()
 }
 function orbit(dx, dy) {
@@ -750,7 +804,7 @@ function coords(e) {
   return [((e.clientX - rect.left) * 2) / rect.width - 1, 1 - ((e.clientY - rect.top) * 2) / rect.height]
 }
 function hit(e) {
-  if (isCity() || (model && !$('#markers').checked)) return -1
+  if (large() || (model && !$('#markers').checked)) return -1
   const [x, y] = coords(e)
   let best = -1,
     closest = Infinity
@@ -898,7 +952,20 @@ function interaction() {
   })
   $('#pick').addEventListener('change', () => controls(+$('#pick').value))
   $('#count').addEventListener('input', setCount)
+  const sun = $('#sun'),
+    hour = $('#hour')
+  function updateDay() {
+    updatePercent(sun)
+    const minutes = Math.round(+hour.value * 60)
+    hour.previousElementSibling.value = Math.floor(minutes / 60) + ':' + String(minutes % 60).padStart(2, '0')
+    hour.style.setProperty('--fill', (100 * (+hour.value - 6)) / 12 + '%')
+    redraw(true)
+  }
+  sun.addEventListener('input', updateDay)
+  hour.addEventListener('input', updateDay)
+  updateDay()
   budget.addEventListener('change', () => {
+    if (sparse() && solver.surfaceOnly !== (+budget.value === 256)) return build(false).catch(fail)
     solver.shadowBudget = +budget.value
     samplingControls()
     redraw(true)
@@ -912,9 +979,18 @@ function interaction() {
   })
   $('#motion').addEventListener('click', () => toggle(!running))
   $('#home').addEventListener('click', home)
-  for (const control of [algorithm, mode, reflections, visibility, $('#grid')]) {
+  for (const control of [
+    algorithm,
+    mode,
+    reflections,
+    visibility,
+    $('#grid'),
+    $('#priority'),
+    $('#indirect'),
+    $('#period'),
+  ]) {
     control.addEventListener('change', e => {
-      if (e.target === algorithm) imageControls()
+      if (e.target === algorithm || e.target.id === 'indirect') imageControls()
       build(false).catch(fail)
     })
   }

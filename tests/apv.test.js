@@ -5,7 +5,7 @@ import { gunzipSync } from 'node:zlib'
 import { lampKey, decodeAPV } from '../src/3d/apv.js'
 import { sceneLamps, defaultCount, lampColor } from '../src/3d/lamps.js'
 import { models, unpack, voxelize } from '../src/3d/models.js'
-import { assetStem, scenes } from '../src/3d/routes.js'
+import { assetStem, bakedScenes } from '../src/3d/routes.js'
 import { probeLayout } from '../src/3d/probes.js'
 import { buildScene } from '../src/3d/scene.js'
 import { citadelBenchmarks, solvers } from '../src/3d/SolverComparison'
@@ -14,7 +14,7 @@ import { lightingMemory } from './benchmark3d.js'
 const raw = path => Uint8Array.from(gunzipSync(readFileSync(path))).buffer
 const filename = name => 'public/apv/' + assetStem(name) + '.bin'
 
-for (const name of Object.keys(scenes))
+for (const name of bakedScenes)
   test(name + ' APV binary matches the default lights and current layout', () => {
     const lamps = sceneLamps(name).slice(0, defaultCount(name))
     for (const lamp of lamps) lamp.color = lampColor(lamp)

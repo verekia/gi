@@ -1,10 +1,12 @@
+import { solarLighting, SunMap } from './sun.js'
 import { shadowFaces, upload, models, movingLights, driftBounds } from './models.js'
-import { layout } from './mesh-ao.js'
+import { coordinates, layout } from './mesh-ao.js'
 import { lightTypes, maxLights } from './lights.js'
 import { cacheResolution, faceBounds, surfacePoints, writeCharts, writeContacts } from './surface-sampling.js'
 import { orbitRadius } from './citadel.js'
 
 const columns = 96
+const outdoorColumns = 48
 // Use the same cutoff for the CPU caster bounds and GPU light lists.
 // Tiny lanterns still illuminate neighboring terraces on the Fine grid.
 const cityRange = 24
@@ -29,9 +31,7 @@ fn tilted(p:vec2f) -> vec2f {
 fn shadowProject(p:vec2f) -> vec2f {
   return tilted(p)/(1.+tilt);
 }
-fn tile(face:u32) -> vec2u {
-  return vec2u(face%${columns},face/${columns});
-}
+
 fn reach(extent:f32) -> f32 {
   return select(64.,${cityRange}.,extent>32.);
 }
@@ -90,7 +90,8 @@ fn visible(delta:vec3f,n:vec3f,index:u32,contact:vec3f) -> f32 {
   // The first two lamps occupy the top row. Each lower row holds
   // four lamps at half resolution, with all six faces contiguous.
   let smaller=sources.info.y<=32. && index>=${movingLights}u;
-  let width=dims.x/select(select(12.,24.,smaller),${columns}.,sources.info.y>32.);
+  let cols=select(${columns}u,${outdoorColumns}u,sources.sun.y>0.);
+  let width=dims.x/select(select(12.,24.,smaller),f32(cols),sources.info.y>32.);
   let major=max(max(abs(delta.x),abs(delta.y)),abs(delta.z));
   // Move the receiver toward the lit side by roughly one texel to
   // avoid self-shadowing on steep surfaces. Recompute the cube face.
@@ -101,7 +102,7 @@ fn visible(delta:vec3f,n:vec3f,index:u32,contact:vec3f) -> f32 {
   let z=max(abs(q.z),near);
   let face=index*6+axis*2+u32(q.z<0);
   let uv=(shadowProject(q.xy)/z*.5+.5)*width;
-  var origin=vec2f(tile(face))*width;
+  var origin=vec2f(vec2u(face%cols,face/cols))*width;
   if(smaller){
     let f=face-12u;
     origin=vec2f(vec2u(f%24u,2u+f/24u))*width;
@@ -121,7 +122,7 @@ fn visible(delta:vec3f,n:vec3f,index:u32,contact:vec3f) -> f32 {
   let projectionScale=sqrt(1.+tilt*tilt)/(1.+tilt);
   let shadowStep=2.*major/(width*projectionScale);
   let citySpacing=clamp(.8*cacheStep/shadowStep,min(1.,dot(contact,contact)),1.6);
-  let spacing=select(1.4,citySpacing,sources.info.y>32.);
+  let spacing=select(1.4,citySpacing,sources.info.y>32. && sources.sun.y==0.);
   // On a slope, neighboring rays can hit the receiver itself closer
   // to the lamp. Inverse depth is linear on a plane. Transform its
   // gradient by the inverse transpose of the shadow projection and
@@ -220,7 +221,7 @@ fn shade(@builtin(global_invocation_id) id:vec3u){
   textureStore(outMap,xy,vec4f(direct,1));
 }
 `
-const cacheShader =
+const cacheShader = outdoor =>
   lightTypes +
   chartType +
   `
@@ -228,6 +229,7 @@ const cacheShader =
 @group(0) @binding(3) var<uniform> sources:Sources;
 ` +
   directLighting +
+  (outdoor ? solarLighting(8) : '') +
   `
 struct Surface {
   @builtin(position) clip:vec4f,
@@ -247,7 +249,7 @@ struct Surface {
   let contact=i.contact.xyz*(1.-smoothstep(1.,1.5,abs(offset)));
   let n=normalize(i.normal);
   let tangent=contact-n*dot(n,contact);
-  return vec4f(surfaceLight(i.world+tangent*offset*texel,n,contact),1);
+  return vec4f(surfaceLight(i.world+tangent*offset*texel,n,contact),${outdoor ? 'daylight(i.world,n)' : '0.'});
 }
 `
 
@@ -279,6 +281,15 @@ class SurfaceCache {
     const data = new Float32Array(this.charts.getMappedRange())
     writeCharts(data, atlas)
     writeContacts(data, mesh, boxes, extent)
+    // Both atlases use the same contacts. Generate coarse receivers while
+    // the direct-light chart data is mapped, avoiding a second mesh pass.
+    if (sources.volume?.surfaceRays) {
+      if (atlas.width * atlas.height > 2 ** 20) throw RangeError('Direct atlas exceeds 20-bit texel addresses')
+      const coarse = layout(mesh, extent, sources.volume.n)
+      this.bounceSize = [coarse.width, coarse.height]
+      this.receivers = upload(device, surfacePoints(coarse, mesh, extent, data), GPUBufferUsage.STORAGE)
+      this.bounceUV = upload(device, coordinates(coarse), GPUBufferUsage.STORAGE)
+    }
     const inputs = [{ binding: 0, resource: { buffer: this.charts } }]
     if (shared) {
       const points = surfacePoints(atlas, mesh, extent, data)
@@ -316,7 +327,7 @@ class SurfaceCache {
     // Reset on manual edits, first frame, and long pauses.
     const smooth = this.ready && dt > 0 && dt < 100
     const pass = encoder.beginRenderPass({
-      label: 'Citadel surface lighting',
+      label: 'Surface lighting',
       colorAttachments: [
         { view: this.view, loadOp: smooth ? 'load' : 'clear', clearValue: [0, 0, 0, 0], storeOp: 'store' },
       ],
@@ -334,15 +345,17 @@ class SurfaceCache {
     this.texture.destroy()
     this.charts.destroy()
     this.points?.destroy()
+    this.receivers?.destroy()
+    this.bounceUV?.destroy()
   }
 }
 
-export function cachePipeline(device, shared) {
+export function cachePipeline(device, shared, outdoor = false) {
   if (shared) {
     const module = device.createShaderModule({ code: lightTypes + sharedLighting + gatherSurface })
     return device.createComputePipelineAsync({ layout: 'auto', compute: { module, entryPoint: 'shade' } })
   }
-  const cacheModule = device.createShaderModule({ code: cacheShader })
+  const cacheModule = device.createShaderModule({ code: cacheShader(outdoor) })
   return device.createRenderPipelineAsync({
     layout: 'auto',
     vertex: {
@@ -400,10 +413,16 @@ export async function shadowPipelines(device) {
 // Cache conservative face lists for the animated city. Test each mesh
 // quad's bounds against the lamp's range and the six 90-degree frusta.
 // Expand bounds by the motion allowance, never the actual shadow.
-function bounds({ mesh, boxStarts = [] }) {
+function bounds({ mesh, boxStarts = [], motion }) {
   const boxes = faceBounds(mesh)
   const starts = new Uint8Array(boxes.length / 6)
   for (const vertex of boxStarts) starts[vertex / 6] = 1
+  // A moving suffix uses conservative swept bounds in every lamp list.
+  if (motion)
+    for (let i = motion.start / 9; i < boxes.length; i += 6) {
+      boxes[i] -= motion.span + (motion.offset ?? 0)
+      boxes[i + 3] += motion.span - (motion.offset ?? 0)
+    }
   return { boxes, starts }
 }
 
@@ -478,6 +497,7 @@ export class Shadows {
     this.city = scene.extent > 32
     this.shared = !!sources.volume?.shared
     this.linked = !!sources.volume?.links
+    this.sparse = !!sources.volume?.surfaceRays
     this.blocks = device.createBuffer({ size: (16 ** 3 * maxLights) / 8, usage: GPUBufferUsage.STORAGE })
     this.clusterGroup = device.createBindGroup({
       layout: pipelines.cluster.getBindGroupLayout(0),
@@ -509,16 +529,17 @@ export class Shadows {
       return
     }
     if (this.city) this.casters = bounds(scene)
-    this.capacity = this.city ? maxLights : this.model ? models[this.model.name].lamps.length : 2
+    this.columns = scene.sun ? outdoorColumns : columns
+    this.capacity = scene.sun ? 24 : this.city ? maxLights : this.model ? models[this.model.name].lamps.length : 2
     // Model levels share one atlas. Preserve stationary shadow maps
     // between frames, including when their intensity or RGB changes.
     this.lastPositions = this.model ? [] : null
     const rows = this.city
-      ? Math.ceil((6 * maxLights) / columns)
+      ? Math.ceil((6 * this.capacity) / this.columns)
       : 1 + Math.ceil((this.capacity - movingLights) / 4) * 0.5
-    this.width = this.city ? 64 : 640
+    this.width = scene.sun ? 160 : this.city ? 64 : 640
     this.texture = device.createTexture({
-      size: [this.width * (this.city ? columns : 12), this.width * rows],
+      size: [this.width * (this.city ? this.columns : 12), this.width * rows],
       format: 'depth24plus',
       usage: GPUTextureUsage.RENDER_ATTACHMENT | GPUTextureUsage.TEXTURE_BINDING,
     })
@@ -532,18 +553,28 @@ export class Shadows {
       device.createSampler({ compare: 'less-equal', magFilter: 'linear', minFilter: 'linear' }),
       { buffer: this.blocks },
     ]
-    if (this.city || this.linked)
+    if (scene.sun) this.environment = new SunMap(device, pipelines.sun, sources.lights)
+    if (this.city || this.linked || this.sparse)
       this.cache = new SurfaceCache(
         device,
-        pipelines.cache,
+        this.environment ? pipelines.outdoor : pipelines.cache,
         scene,
-        this.casters?.boxes ?? faceBounds(scene.mesh),
+        scene.motion ? faceBounds(scene.mesh) : (this.casters?.boxes ?? faceBounds(scene.mesh)),
         sources,
-        this.resources,
+        this.environment ? [...this.resources, this.environment.view] : this.resources,
       )
   }
 
   encode(encoder, mesh, lights, dt = 0, timestampWrites) {
+    const volume = this.sources.volume
+    if (volume?.surface)
+      volume.surface.frame = {
+        lights,
+        mask: this.sources.mask,
+        period: volume.period ?? 1,
+        reset: !dt,
+        sun: this.sources.scene.sun,
+      }
     if (lights.length > this.capacity) throw RangeError('Shadow atlas capacity exceeded')
     const compute = encoder.beginComputePass({ label: 'Cluster direct lamps', timestampWrites })
     compute.setPipeline(this.pipelines.cluster)
@@ -573,8 +604,8 @@ export class Shadows {
       let list = this.lists[i]
       const small = this.model && i >= movingLights
       const width = small ? this.width / 2 : this.width
-      let left = ((i * 6) % columns) * width,
-        top = Math.floor((i * 6) / columns) * width
+      let left = ((i * 6) % this.columns) * width,
+        top = Math.floor((i * 6) / this.columns) * width
       if (this.model) {
         const last = this.lastPositions[i]
         if (last && lamp.position.every((x, k) => last[k] === x)) continue
@@ -601,7 +632,7 @@ export class Shadows {
       if (this.city) {
         // A horizontal orbit can move by at most a diameter. A height
         // edit rebuilds only that lamp's lists.
-        const span = 2 * orbitRadius(i) + 0.01
+        const span = this.environment ? 0.01 : 2 * orbitRadius(i) + 0.01
         const margin = [span, 0.01, span]
         if (!list || lamp.position.some((p, k) => Math.abs(p - list.center[k]) > margin[k])) {
           list?.buffer.destroy()
@@ -622,10 +653,12 @@ export class Shadows {
       }
     }
     pass.end()
-    this.cache?.encode(encoder, mesh, dt)
+    this.environment?.encode(encoder, mesh)
+    this.cache?.encode(encoder, mesh, this.environment ? 0 : dt)
   }
 
   dispose() {
+    this.environment?.texture.destroy()
     this.cache?.dispose()
     for (const list of this.lists) list?.buffer.destroy()
     this.texture.destroy()

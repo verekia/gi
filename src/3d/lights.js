@@ -27,8 +27,26 @@ export function minimumRadiusSquared(extent) {
   return (integratedCoverage(0) * (extent / fine) ** 2) / 3
 }
 
+// Estimate the fraction of the lamp's influence in the camera frustum.
+// The receiver could be visible even when the emitter itself is offscreen.
+export function adaptiveScore(lamp, view, extent, retained) {
+  const v = view.data,
+    p = lamp.position
+  const x = p[0] - v[0],
+    y = p[1] - v[1],
+    z = p[2] - v[2]
+  const along = i => x * v[i] + y * v[i + 1] + z * v[i + 2]
+  const depth = along(12)
+  const reach = extent > 32 ? 24 : 64
+  const outside = (i, f) => Math.max(0, Math.abs(along(i)) * f - depth) / Math.hypot(f, 1)
+  const miss = Math.max(-depth, outside(4, v[7]), outside(8, v[11]))
+  const coverage = Math.max(0, 1 - miss / reach)
+  const power = Math.max(...lamp.color) * Math.max(lamp.radius ** 2, minimumRadiusSquared(extent))
+  return (power * (0.02 + 0.98 * coverage ** 2) * (retained ? 1.25 : 1)) / (x * x + y * y + z * z + (0.4 * reach) ** 2)
+}
+
 // The mask keeps light IDs (including the edited lamp and its orbit)
-// stable. Camera movement never changes which lights cast mesh shadows.
+// stable. In fixed mode, camera movement never changes the mask.
 export function shadowMask(scores, budget, mask = new Uint32Array(maxLights / 32)) {
   if (scores.length <= budget) return mask.fill(0xffffffff)
   mask.fill(0)
@@ -42,7 +60,7 @@ export function shadowMask(scores, budget, mask = new Uint32Array(maxLights / 32
 
 export const lightTypes = `
 struct Light { sphere:vec4f, color:vec4f }
-struct Sources { info:vec4f, shadows:array<vec4u,${maxLights / 128}>, items:array<Light,${maxLights}> }
+struct Sources { info:vec4f, shadows:array<vec4u,${maxLights / 128}>, sun:vec4f, items:array<Light,${maxLights}> }
 `
 const shader =
   lightTypes +
@@ -125,7 +143,7 @@ export class LightPass {
   constructor(device, pipelines) {
     this.device = device
     this.pipelines = pipelines
-    this.header = 4 + maxLights / 32
+    this.header = 8 + maxLights / 32
     this.data = new Float32Array(this.header + 8 * maxLights)
     this.mask = new Uint32Array(this.data.buffer, 16, maxLights / 32)
     this.scores = []
@@ -136,12 +154,15 @@ export class LightPass {
   }
 
   setScene(scene, volume) {
+    this.ranked = false
+    this.budget = undefined
     this.volume = volume
     this.pipeline = this.pipelines[volume.split ? 1 : 0]
+    this.scene = scene
     this.extent = scene.extent
     this.n = volume.n
     this.solids?.destroy()
-    if (scene.columns || volume.links || volume.probes) {
+    if (scene.columns || volume.links || volume.probes || volume.surfaceOnly) {
       this.solids = null
       this.group = null
       return
@@ -162,19 +183,25 @@ export class LightPass {
     this.groups = volume.n / 4
   }
 
-  upload(lights) {
+  upload(lights, view) {
     if (lights.length > maxLights) throw RangeError('Too many lights')
+    this.data.set(this.scene?.sun ?? [0, 0, 0, 0], this.header - 4)
     this.data[0] = lights.length
     this.data[1] = this.extent
     this.data[2] = minimumRadiusSquared(this.extent)
     const budget = this.volume?.split ? this.volume.shadowBudget : maxLights
     if (this.volume?.split) this.volume.hasFill = budget < lights.length
-    let update = budget !== this.budget || lights.length !== this.scores.length
+    const adaptive = !!(view && this.volume?.adaptive && budget < lights.length)
+    const retain = adaptive && this.ranked && this.budget === budget && this.scores.length === lights.length
+    let update = budget !== this.budget || lights.length !== this.scores.length || this.ranked !== adaptive
+    this.ranked = adaptive
     this.scores.length = lights.length
     for (let i = 0; i < lights.length; i++) {
       const l = lights[i]
       if (budget < lights.length) {
-        const score = Math.max(...l.color) * l.radius * l.radius
+        const score = adaptive
+          ? adaptiveScore(l, view, this.extent, retain && this.mask[i >> 5] & (1 << (i & 31)))
+          : Math.max(...l.color) * l.radius * l.radius
         if (this.scores[i] !== score) update = true
         this.scores[i] = score
       }
@@ -190,8 +217,8 @@ export class LightPass {
     this.device.queue.writeBuffer(this.lights, 0, this.data, 0, this.header + 8 * lights.length)
   }
 
-  encode(encoder, lights, timestampWrites) {
-    this.upload(lights)
+  encode(encoder, lights, timestampWrites, view) {
+    this.upload(lights, view)
     if (!this.group) return
     const pass = encoder.beginComputePass({ label: 'Inject moving lights', timestampWrites })
     pass.setPipeline(this.pipeline)

@@ -1,7 +1,7 @@
 // Node 25+, Chrome and playwright-core. The browser reads only local assets.
 import { mkdir, writeFile } from 'node:fs/promises'
 import { gzipSync } from 'node:zlib'
-import { assetStem, scenes } from '../src/3d/routes.js'
+import { assetStem, bakedScenes } from '../src/3d/routes.js'
 import { apvMagic, apvVersion, decodeAPV } from '../src/3d/apv.js'
 
 function encode({ key, count, owners, coefficients }) {
@@ -88,13 +88,13 @@ async function bake(name) {
   }
 }
 
-const names = process.argv.length > 2 ? process.argv.slice(2) : Object.keys(scenes)
+const names = process.argv.length > 2 ? process.argv.slice(2) : bakedScenes
 const { chromium } = await import(process.env.PLAYWRIGHT_CORE ?? 'playwright-core')
 const browser = await chromium.launch({ channel: 'chrome' })
 try {
   await mkdir('public/apv', { recursive: true })
   for (const name of names) {
-    if (!Object.hasOwn(scenes, name)) throw Error('Unknown scene')
+    if (!bakedScenes.includes(name)) throw Error('Unknown scene')
     const page = await browser.newPage()
     try {
       await page.route('**/*', route => {

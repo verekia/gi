@@ -65,6 +65,16 @@ export default function Lab({ initialScene = 'citadel' }: { initialScene?: strin
               <i data-icon="undo" />
               Reset
             </button>
+            <div id="dayControls" hidden>
+              <label className="range">
+                Time of day<output htmlFor="hour"></output>
+                <input id="hour" type="range" min="6" max="18" step="0.1" defaultValue="16" />
+              </label>
+              <label className="range">
+                Sun strength<output htmlFor="sun"></output>
+                <input id="sun" type="range" min="0" max="300" defaultValue="200" />
+              </label>
+            </div>
             <p id="modelNote" hidden>
               Textured mesh · Split, Hybrid and probe modes give direct shadows and specular highlights. Surface links,
               Image sweep and baked AO require the procedural scenes.
@@ -116,6 +126,37 @@ export default function Lab({ initialScene = 'citadel' }: { initialScene?: strin
                   <option value="64">Top 64 lights</option>
                   <option value="128">Top 128 lights</option>
                   <option value="256">All lights</option>
+                </select>
+                <i data-icon="down" />
+              </div>
+            </div>
+            <div className="row" id="priorityRow" hidden>
+              <label htmlFor="priority">Shadow priority</label>
+              <div className="picker small">
+                <select id="priority" defaultValue="fixed">
+                  <option value="fixed">Lamp power</option>
+                  <option value="adaptive">Camera aware</option>
+                </select>
+                <i data-icon="down" />
+              </div>
+            </div>
+            <div className="row" id="indirectRow" hidden>
+              <label htmlFor="indirect">Bounce method</label>
+              <div className="picker small">
+                <select id="indirect" defaultValue="cones">
+                  <option value="cones">Voxel cones</option>
+                  <option value="surface">Surface cache</option>
+                </select>
+                <i data-icon="down" />
+              </div>
+            </div>
+            <div className="row" id="periodRow" hidden>
+              <label htmlFor="period">Cache refresh</label>
+              <div className="picker small">
+                <select id="period" defaultValue="1">
+                  <option value="1">Every frame</option>
+                  <option value="2">Half per frame</option>
+                  <option value="4">Quarter per frame</option>
                 </select>
                 <i data-icon="down" />
               </div>
@@ -293,8 +334,19 @@ export default function Lab({ initialScene = 'citadel' }: { initialScene?: strin
         <p>
           Give the strongest lamps detailed shadows and let voxel cones handle the rest. In the Citadel, change
           <strong> Mesh shadows</strong> to choose how many lamps get depth maps. Larger, brighter lamps get priority.
-          The camera can move freely without changing the selection. Every lamp still contributes to diffuse bounce.
-          Choose <strong>All lights</strong> to compare cone bounce against Hybrid sweep with identical direct shadows.
+          By default the selection stays fixed as you move. <strong>Camera aware</strong> favors lights near your view
+          and gives the current picks a small bonus so they switch less often.
+        </p>
+        <p>
+          Voxel cones gather bounce from all lamps. Try <strong>Surface cache</strong> on a procedural scene to save
+          paths between walls instead. The walls pick up changes from shadowed lamps over one, two or four frames. Other
+          lamps still light the scene directly. Slower refresh can leave a short trail behind fast lights.
+        </p>
+        <h3>Sunlit harbor</h3>
+        <p>
+          Drag the time slider to move the sun. Watch the ferry cast a shadow across the water. The sun and 24 lamps
+          cast shadows at each visible pixel. Split lighting updates the shadows as it moves. The surface cache traces
+          paths through the fixed buildings, so the ferry can receive bounce but cannot block those paths.
         </p>
         <h3>Live SH probes</h3>
         <p>
@@ -306,9 +358,9 @@ export default function Lab({ initialScene = 'citadel' }: { initialScene?: strin
         <h3>Baked APV</h3>
         <p>
           Adaptive Probe Volumes put probes close together near walls and farther apart in open air. Lamps start at
-          fixed spots in each scene. Game with a Fine grid loads the saved bounce for the default lights. Other settings
-          and light edits bake on your device. Moving the camera reuses the result. Switch to Live SH probes to animate
-          the lamps.
+          fixed spots in each static scene. Game with a Fine grid loads the saved bounce for the default lights. Other
+          settings and light edits bake on your device. Moving the camera reuses the result. Switch to Live SH probes to
+          animate the lamps.
         </p>
         <h3>Path reference</h3>
         <p>
@@ -453,7 +505,7 @@ export default function Lab({ initialScene = 'citadel' }: { initialScene?: strin
           <p>
             <strong>Strength</strong> scales all lamps together. Each lamp keeps its own power setting. In{' '}
             <strong>Lantern citadel</strong>, choose a lamp under <strong>Edit light</strong> to change its color,
-            height or power. In the other scenes you can also drag a lamp directly.
+            height or power. In the smaller rooms you can also drag a lamp directly.
           </p>
         </details>
         <p className="source">
