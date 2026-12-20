@@ -55,10 +55,10 @@ fn lower(q:vec3f)->vec3u {return min(vec3u(q),vec3u(p.n-2));}
 fn classify(i:u32,scatter:bool) {
   if(i>=p.width*p.height){return;}
   let xy=coords(i);
-  // The two low bits select bounce and contact shading. The remaining
+  // The low bits select bounce, contact shading and separate lamp lighting. The remaining
   // bits hold the guard band in light-image pixels. Only the offscreen
   // ring shares samples. Keep one complete receiver per 2x2 block.
-  let border=p.flags>>2;
+  let border=p.flags>>3;
   if(any(xy-border>=vec2u(p.width,p.height)-2*border) && ((xy.x|xy.y)&1)!=0){return;}
   let s=textureLoad(surf,xy,0);
   if(s.w==0){return;}
@@ -195,7 +195,7 @@ fn direct(i:u32)->vec3f {
 fn resolve(@builtin(global_invocation_id) id:vec3u) {
   let size=textureDimensions(result);
   if(any(id.xy>=size)){return;}
-  let border=p.flags>>2;
+  let border=p.flags>>3;
   let origin=id.xy+border;
   let s=textureLoad(surf,origin,0);
   if(s.w==0){textureStore(result,id.xy,vec4f(0));return;}
@@ -211,7 +211,7 @@ fn resolve(@builtin(global_invocation_id) id:vec3u) {
   // diagonal offsets to the same pixels as the unit circle directions.
   const spokes=array(vec2i(1,0),vec2i(1,1),vec2i(0,1),vec2i(-1,1),
                       vec2i(-1,0),vec2i(-1,-1),vec2i(0,-1),vec2i(1,-1));
-  for(var a=0u;a<8 && p.flags!=0;a++){
+  for(var a=0u;a<8 && (p.flags&3)!=0;a++){
     let dir=spokes[a];
     let diagonal=(a&1)!=0;
     var horizon=0.0;
@@ -242,7 +242,11 @@ fn resolve(@builtin(global_invocation_id) id:vec3u) {
     }
   }
   let visibility=select(1.0,max(.42,1-covered*.19),(p.flags&2)!=0);
-  textureStore(result,id.xy,vec4f(direct(origin.x+origin.y*p.width)+indirect*select(.25,.35,wide),visibility));
+  // Keep lamp energy for the bounce, but publish only the indirect
+  // part when the material pass evaluates individual lamps.
+  var lit=indirect*select(.25,.35,wide);
+  if((p.flags&4)==0){lit+=direct(origin.x+origin.y*p.width);}
+  textureStore(result,id.xy,vec4f(lit,visibility));
 }
 `
 
@@ -252,7 +256,7 @@ export const imageLighting =
   surfaces +
   `
 @group(0) @binding(1) var lit:texture_2d<f32>;
-@group(0) @binding(5) var surfaces:texture_2d<f32>;
+@group(0) @binding(13) var surfaces:texture_2d<f32>;
 fn imageSample(p:vec3f,n:vec3f,screen:vec2f)->vec4f {
   let size=textureDimensions(lit);
   let inset=vec2i((textureDimensions(surfaces)-size)/2);
@@ -471,7 +475,12 @@ export class ImageSweep {
     this.device.queue.writeBuffer(
       this.params,
       0,
-      new Uint32Array([this.n, this.paddedWidth, this.paddedHeight, +bounce + 2 * contacts + this.margin * 4]),
+      new Uint32Array([
+        this.n,
+        this.paddedWidth,
+        this.paddedHeight,
+        +bounce + 2 * contacts + 4 * Number(!!this.hybrid) + this.margin * 8,
+      ]),
     )
     const raster = encoder.beginRenderPass({
       timestampWrites: frameStart,
@@ -491,10 +500,15 @@ export class ImageSweep {
       raster.drawIndexed(this.model.indices.length)
     } else raster.draw(mesh.size / 36)
     raster.end()
-    encoder.clearBuffer(this.bins)
-    encoder.clearBuffer(this.energy)
+    const trace = bounce || !this.hybrid
+    if (trace) {
+      encoder.clearBuffer(this.bins)
+      encoder.clearBuffer(this.energy)
+    }
     const pass = encoder.beginComputePass({ label: 'Image sweep', timestampWrites })
-    for (const step of this.steps) step(pass)
+    if (trace) {
+      for (const step of this.steps) step(pass)
+    } else this.steps.at(-1)(pass)
     pass.end()
   }
   dispose() {

@@ -57,7 +57,7 @@ export function buildScene(name, n, stream = false, blockerSize = 0) {
   const scale = n / extent
   // The shared visibility experiment needs only a byte of occupancy
   // at the finer scale. Avoid building a second mesh or lighting field.
-  const blockers = blockerSize ? new Uint8Array(blockerSize ** 3) : null
+  const blockers = blockerSize > 1 ? new Uint8Array(blockerSize ** 3) : null
   const model = mesh()
   // Only closed boxes can safely omit their far faces in lamp views.
   const boxStarts = []
@@ -96,7 +96,7 @@ export function buildScene(name, n, stream = false, blockerSize = 0) {
         }
   }
   function box(x, y, z, w, h, d, color = stone) {
-    if (!stream && extent > 32) boxStarts.push(model.vertices.length / 9)
+    if (extent > 32) boxStarts.push(model.vertices.length / 9)
     model.box(x, y, z, w, h, d, color)
     solid(x, y, z, w, h, d, color)
   }
@@ -220,7 +220,14 @@ export function buildScene(name, n, stream = false, blockerSize = 0) {
     box(9, 3, 12, 6, 10, 6, marble)
     box(18, 3, 18, 6, 5, 6, marble)
   }
-  if (columns) return { extent, mesh: new Float32Array(model.vertices), columns: columns.pack() }
+  if (columns)
+    return {
+      extent,
+      mesh: new Float32Array(model.vertices),
+      columns: columns.pack(),
+      ...(blockerSize ? { blockers, blockerSize } : {}),
+      ...(outdoor || name === 'citadel' ? { boxStarts } : {}),
+    }
   const voxels = mesh()
   for (let z = 0; z < n; z++)
     for (let y = 0; y < n; y++)

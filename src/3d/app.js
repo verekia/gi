@@ -1,6 +1,7 @@
 import { sunlight, daylightPresets, rayPresets } from './sun.js'
 import { sceneFromURL, sceneURL, scenes } from './routes.js'
 import { models, loadModel, moveModelLight } from './models.js'
+import { lampShadows } from './lamp-shadows.js'
 import { lampKey, loadAPV } from './apv.js'
 import { defaultCount, lampColor, sceneLamps } from './lamps.js'
 import { orbitRadius } from './citadel.js'
@@ -23,6 +24,7 @@ const algorithm = $('#solver')
 const budget = $('#budget')
 const reflections = $('#reflections')
 const visibility = $('#visibility')
+const shadowPlan = () => lampShadows(algorithm.value, $('#scene').value, visibility.value)
 const presets = [
   reflections,
   visibility,
@@ -66,7 +68,7 @@ const rays = $('#rays'),
   scattering = $('#scattering')
 function updateAtmosphere() {
   const name = $('#scene').value
-  rayLamps.disabled = !models[name] || !surfaceLighting()
+  rayLamps.disabled = !models[name] || shadowPlan().method !== 'mesh'
   rayLamps.parentElement.hidden = !rays.checked || rayLamps.disabled
   for (const bar of [density, scattering]) {
     bar.parentElement.hidden = !rays.checked
@@ -177,7 +179,7 @@ function imageControls() {
   if (!image && $('#ao').value === 'horizon') $('#ao').value = $('#ao option[value="mesh"]').disabled ? 'ssao' : 'mesh'
   $('#view option[value="2"]').disabled = image || harbor()
   if ((image || harbor()) && $('#view').value === '2') $('#view').value = '0'
-  $('#imageRow').hidden = preview.hidden = !image
+  $('#imageRow').hidden = !image
   $('#memory').hidden = !image && !isProbe() && !sparse()
   $('#bounceLabel').textContent = image ? 'Screen bounce' : 'Diffuse bounce'
   for (const option of $('#grid').options)
@@ -434,9 +436,22 @@ function frame(time) {
   if (dirty && scene.sun) scene.sun = currentSun(scene.name)
   const cameraOnly = solver.baked && !dirty
   if (cameraOnly) stamp = timer?.start(time)
+  const imageCameraOnly = image && solver.hybrid && !dirty
   if (image) {
-    if (dirty) solver.upload(lights)
     stamp = timer?.start(time)
+    if (dirty) {
+      solver.upload(lights)
+      if (solver.hybrid) {
+        renderer.staticSun?.encode(encoder, renderer.mesh, scene.sun)
+        renderer.shadows.encode(
+          encoder,
+          renderer.mesh,
+          lights,
+          historyMs,
+          stamp && { querySet: stamp.querySet, beginningOfPassWriteIndex: 0 },
+        )
+      }
+    }
     dirty = false
   } else if (dirty) {
     stamp = timer?.start(time)
@@ -475,11 +490,11 @@ function frame(time) {
           contacts: !capture && $('#ao').value === 'horizon' && $('#view').value === '0',
           limit: +$('#size').value,
           margin: bounceMargin.checked ? 16 : 0,
-          stamp,
+          stamp: solver.hybrid ? undefined : stamp,
         }
       : null,
     stamp && solver.hybrid ? { querySet: stamp.querySet, endOfPassWriteIndex: 1 } : undefined,
-    stamp && cameraOnly ? { querySet: stamp.querySet, beginningOfPassWriteIndex: 0 } : undefined,
+    stamp && (cameraOnly || imageCameraOnly) ? { querySet: stamp.querySet, beginningOfPassWriteIndex: 0 } : undefined,
   )
   if (image) {
     const info = solver.width + ' × ' + solver.height + ' · ~' + (solver.bytes / 1048576).toFixed(1) + ' MiB solver'
@@ -562,35 +577,45 @@ function setCount() {
 function isProbe() {
   return algorithm.value === 'sh' || algorithm.value === 'apv'
 }
-function surfaceLighting() {
-  return isProbe() || ['hybrid', 'split', 'links'].includes(algorithm.value)
-}
-async function prepareSolver() {
-  if (harbor()) return renderer.prepareHarbor()
+async function prepareSolver({ hybrid, shared }) {
+  if (shared) await renderer.prepareGrid()
+  else if (hybrid) await renderer.prepareHybrid()
+  if (harbor()) return renderer.prepareHarbor(shared)
   if (sparse()) return renderer.prepareSurface()
-  if (algorithm.value === 'image')
-    [imageReady] = await Promise.all([imageReady ?? imageKernels(device), renderer.prepareImage(!!model)])
+  if (algorithm.value === 'image') {
+    ;[imageReady] = await Promise.all([
+      imageReady ?? imageKernels(device),
+      renderer.prepareImage(!!model, hybrid, shared),
+    ])
+    return
+  }
+  if (model && shared) await renderer.materials.prepareGrid()
   if (isProbe()) await renderer.prepareProbes()
   else if (algorithm.value === 'links') await renderer.prepareLinks(!!model)
-  else if (surfaceLighting()) await renderer.prepareHybrid()
 }
 
 function samplingControls() {
   updateAtmosphere()
-  const hybrid = surfaceLighting()
+  const { hybrid, budgeted } = shadowPlan()
   const split = algorithm.value === 'split'
-  $('#marginRow').hidden = algorithm.value !== 'image' || !$('#bounce').checked
-  $('#reflectionsRow').hidden = algorithm.value !== 'links' || !$('#bounce').checked
-  $('#visibilityRow').hidden = !!model || (algorithm.value !== 'links' && !(algorithm.value === 'sh' && isCity()))
-  $('#budgetRow').hidden = !split || !isCity()
-  const fill = split && isCity() && +$('#count').value > +budget.value
+  const image = algorithm.value === 'image'
+  const bounce = $('#bounce').checked
+  $('#marginRow').hidden = !image || !bounce
+  preview.hidden = !image || (hybrid && !bounce)
+  $('#imageRow label').textContent = hybrid ? 'Bounce image' : 'Light image'
+  $('#reflectionsRow').hidden = algorithm.value !== 'links' || !bounce
+  const auto = lampShadows(algorithm.value, $('#scene').value)
+  const names = { native: 'Soft', grid: 'Grid', budget: 'Split', mesh: 'Mesh' }
+  visibility.options[0].textContent = 'Auto · ' + names[auto.method]
+  $('#budgetRow').hidden = !budgeted
+  const fill = budgeted && +$('#count').value > +budget.value
   $('#priorityRow').hidden = !fill
-  $('#indirectRow').hidden = !split || harbor() || !!model || !$('#bounce').checked
-  $('#periodRow').hidden = !sparse() || !$('#bounce').checked
-  const directOnly = hybrid && !fill && !$('#bounce').checked && !harbor()
+  $('#indirectRow').hidden = !split || harbor() || !!model || !bounce
+  $('#periodRow').hidden = !sparse() || !bounce
+  const directOnly = hybrid && !fill && !bounce && !harbor()
   $('#modeLabel').textContent = split || algorithm.value === 'cones' ? 'Cones' : hybrid ? 'Bounce rays' : 'Ray sampling'
   $('#gridLabel').textContent =
-    hybrid && !fill ? 'Bounce grid' : algorithm.value === 'image' ? 'Sweep slices' : 'Light grid'
+    algorithm.value === 'image' ? 'Sweep slices' : hybrid && !fill ? 'Bounce grid' : 'Light grid'
   if (isProbe()) {
     $('#modeLabel').textContent = 'Probe rays'
     $('#gridLabel').textContent = 'Probe grid'
@@ -703,16 +728,22 @@ async function changeScene(initial = false, restoring = false) {
 
 async function build(reset) {
   const id = ++buildId
-  const hybrid = surfaceLighting()
+  const plan = shadowPlan()
+  const { hybrid, shared, budgeted, blockerSize } = plan
   const image = algorithm.value === 'image'
   const linked = algorithm.value === 'links'
   if (
-    (harbor() && !renderer.shadowPipelines?.sun) ||
+    (shared && !renderer.shadowPipelines?.gridCache) ||
+    (shared && model && !image && !renderer.materials.grid) ||
+    (harbor() && (!renderer.shadowPipelines?.sun || (shared && !renderer.outdoorGridDraw))) ||
     (sparse() && !renderer.surfacePipelines) ||
     (isProbe() && !renderer.probePipelines) ||
     (linked && (!renderer.linkPipelines || (model && !renderer.linkPipelines.model))) ||
     (hybrid && !renderer.hybridDraw) ||
-    (image && (!imageReady?.trace || (model && !renderer.materials.image)))
+    (image &&
+      (!imageReady?.trace ||
+        (hybrid && !renderer.imageMeshDraw) ||
+        (model && !renderer.materials[shared ? 'imageGrid' : hybrid ? 'imageMesh' : 'image'])))
   ) {
     $('main').inert = true
     message.hidden = false
@@ -721,9 +752,9 @@ async function build(reset) {
       : linked
         ? 'Preparing surface links…'
         : hybrid
-          ? 'Preparing hybrid shadows…'
+          ? 'Preparing lamp shadows…'
           : 'Preparing image sweep…'
-    await prepareSolver()
+    await prepareSolver(plan)
     if (id !== buildId) return
     message.hidden = true
     $('main').inert = false
@@ -792,7 +823,8 @@ async function build(reset) {
     }
   }
   const config = sampling(mode.value, n, method)
-  config.surfaceOnly = sparse() && (!isCity() || +budget.value === 256)
+  config.hybrid = hybrid
+  config.surfaceOnly = sparse() && (!budgeted || +budget.value === 256)
   for (const option of mode.options) {
     const level = option.value[0].toUpperCase() + option.value.slice(1)
     const { order, cones, links, probes } = sampling(option.value, n, method)
@@ -802,8 +834,7 @@ async function build(reset) {
         ? level + ' · ' + (links || probes ? order : cones ? coneDirections(order).length : 24 * order ** 2)
         : level
   }
-  const shared = !model && (linked || (method === 'sh' && isCity())) && visibility.value === 'grid'
-  const resize = solver?.n !== n || image !== solver instanceof ImageSweep || Boolean(solver?.shared) !== shared
+  const resize = solver?.n !== n || image !== solver instanceof ImageSweep || (scene?.blockerSize ?? 0) !== blockerSize
   if (
     resize ||
     !!solver.surfaceOnly !== config.surfaceOnly ||
@@ -825,17 +856,19 @@ async function build(reset) {
         : image
           ? new ImageSweep(device, imageReady, n, config.order)
           : new Volume(device, kernels, n, config)
+    solver.hybrid = hybrid
+    solver.shared = shared
     $('#cost').value = n + (image ? ' slices' : '³ grid')
   }
   if (linked) solver.reflections = +reflections.value
   if (solver.split) {
-    solver.shadowBudget = isCity() ? +budget.value : 256
-    solver.adaptive = isCity() && $('#priority').value === 'adaptive'
+    solver.shadowBudget = budgeted ? +budget.value : 256
+    solver.adaptive = budgeted && $('#priority').value === 'adaptive'
     solver.surfaceRays = sparse() ? surfaceRays[mode.value] : 0
     solver.period = +$('#period').value
   }
   if (reset || resize) {
-    scene = model ? model.scene(n, image) : buildScene(name, n, image, shared ? 192 : 0)
+    scene = model ? model.scene(n, image, blockerSize) : buildScene(name, n, image, blockerSize)
     scene.name = name
     if (+sun.value || harbor()) scene.sun = currentSun(name)
   }

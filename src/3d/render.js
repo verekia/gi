@@ -5,7 +5,7 @@ import { probePipelines } from './probes.js'
 import { materialPipelines } from './pbr.js'
 import { modelLinkPipelines } from './model-links.js'
 import { linkPipelines } from './links.js'
-import { cachePipeline, cachedLighting, directLighting, shadowPipelines, Shadows } from './shadows.js'
+import { cachePipeline, cachedLighting, directLighting, sharedLighting, shadowPipelines, Shadows } from './shadows.js'
 import { receiverOffset } from './sweep.js'
 import { imageLighting } from './image-sweep.js'
 import { sphere } from './scene.js'
@@ -37,7 +37,9 @@ fn lighting(p:vec3f, n:vec3f) -> vec3f {
          sq.z*sampleFace(uv,select(5,4,n.z>0));
 }
 `
-const geometry = (image, hybrid = false, cached = false, sparse = false) =>
+const lampTerm = (hybrid, cached) =>
+  cached ? ' + textureSampleLevel(directMap,linearSampler,i.chart,0).rgb' : hybrid ? ' + direct(i.world,n)' : ''
+const geometry = (image, hybrid = false, cached = false, sparse = false, shared = false) =>
   lightTypes +
   `
 struct View {
@@ -85,7 +87,7 @@ fn project(pos:vec3f, normal:vec3f, m:vec3f, index:u32) -> Vertex {
   return Vertex(clip,p,normal,color,vec2f(0)${cached ? ',vec2f(0)' : ''}${sparse ? ',vec2f(0)' : ''});
 }
 ${image ? imageLighting : volumeLighting}
-${cached ? cachedLighting : hybrid ? directLighting : ''}
+${cached ? cachedLighting : shared ? sharedLighting : hybrid ? directLighting : ''}
 ${sparse ? '@group(0) @binding(' + (cached ? 7 : 9) + ') var bounceMap:texture_2d<f32>; @group(0) @binding(8) var<storage,read> receiverUV:array<vec2f>;' : ''}
 ${sunMaterial}
 fn hash(p:vec3f) -> f32 {
@@ -116,10 +118,10 @@ fn shade(i:Vertex, ambient:f32) -> vec4f {
   ${
     image
       ? `let sample = imageSample(i.world,n,i.clip.xy);
-  let illumination = sample.rgb;
+  let illumination = sample.rgb${lampTerm(hybrid, cached)};
   let contact = ambient*sample.a;`
       : `${sparse ? 'let bounce=textureSampleLevel(bounceMap,linearSampler,i.bounceUV,0);' : ''}
-  let illumination = lighting(i.world,n)/3.14159265${cached ? ' + textureSampleLevel(directMap,linearSampler,i.chart,0).rgb' : hybrid ? ' + direct(i.world,n)' : ''}${sparse ? ' + bounce.rgb' : ''};
+  let illumination = lighting(i.world,n)/3.14159265${lampTerm(hybrid, cached)}${sparse ? ' + bounce.rgb' : ''};
   let contact = ambient;`
   }
   let lit=illumination+sunlightColor(sources.sun.y)*daylight(i.world,n);
@@ -399,8 +401,12 @@ export class Renderer {
       renderer.surfaceMapped = mapped
       renderer.surfacePipelines = pipes
     }
-    renderer.prepareHarbor = async () => {
+    renderer.prepareHarbor = async (shared = false) => {
       await renderer.prepareSurface()
+      if (shared && !renderer.outdoorGridDraw) {
+        const grid = device.createShaderModule({ code: geometry(false, true, false, true, true) })
+        renderer.outdoorGridDraw = await pipeline('vertex', 'material', meshBuffers, grid)
+      }
       if (renderer.shadowPipelines.sun) return
       // Forward shade every outdoor receiver, including moving meshes. Only
       // indirect light reads the low-density cache in this scene.
@@ -438,8 +444,19 @@ export class Renderer {
       }
       if (imported) renderer.linkPipelines.model ??= await modelLinkPipelines(device)
     }
-    renderer.prepareImage = async (imported = false) => {
-      if (imported) await renderer.materials.prepareImage(imageLighting)
+    renderer.prepareImage = async (imported = false, hybrid = false, shared = false) => {
+      if (imported) await renderer.materials.prepareImage(imageLighting, hybrid, shared)
+      if (hybrid && !renderer.imageMeshDraw) {
+        const mesh = device.createShaderModule({ code: geometry(true, true) })
+        const cached = device.createShaderModule({ code: geometry(true, true, true) })
+        ;[renderer.imageMeshDraw, renderer.imageMeshMapped, renderer.imageCacheDraw, renderer.imageCacheMapped] =
+          await Promise.all([
+            pipeline('vertex', 'material', meshBuffers, mesh),
+            pipeline('mapped', 'mappedMaterial', uvBuffers, mesh),
+            pipeline('vertex', 'material', meshBuffers, cached),
+            pipeline('mapped', 'mappedMaterial', uvBuffers, cached),
+          ])
+      }
       if (renderer.imageDraw) return
       const image = device.createShaderModule({ code: geometry(true) })
       const [draw, mapped, preview] = await Promise.all([
@@ -473,6 +490,7 @@ export class Renderer {
   bindScene(pipeline, ...resources) {
     resources[11] = this.shadows?.environment?.view ?? this.sources.sunView
     resources[12] = this.sunSampler
+    if (this.image) resources[13] = this.image.receivers
     return this.bind(pipeline, ...resources)
   }
   bind(pipeline, ...resources) {
@@ -547,6 +565,25 @@ export class Renderer {
     this.receiverOffset = volume.hybrid ? 0.6 : receiverOffset
     if (volume.cones) this.receiverOffset = volume.order === 2 ? 0.4 : 0.6
     this.image = scene.columns ? volume : null
+    // Model shadow maps must be drawable before the first Image sweep
+    // frame, whose display bindings are created lazily on resize.
+    if (scene.model && this.shadows && !this.shadows.shared) {
+      const [base, , sampler] = scene.model.maps
+      this.shadows.materialGroup = this.bind(
+        this.materials.depth,
+        null,
+        null,
+        null,
+        { buffer: sources.lights },
+        null,
+        null,
+        null,
+        null,
+        base,
+        null,
+        sampler,
+      )
+    }
     this.sources = sources
     if (this.image) {
       this.image.setScene(scene, sources, this.options, this.materials?.imageSurface)
@@ -557,36 +594,40 @@ export class Renderer {
 
   bindLighting(view) {
     this.resources = [{ buffer: this.options }, view, this.sampler, { buffer: this.sources.lights }]
-    this.activeDraw = this.image ? this.imageDraw : this.shadows && !this.shadows.shared ? this.hybridDraw : this.draw
-    this.extras = this.shadows?.resources ?? [this.image?.receivers]
+    const mappedLamps = this.shadows && !this.shadows.shared
+    this.activeDraw = this.image
+      ? mappedLamps
+        ? this.imageMeshDraw
+        : this.imageDraw
+      : mappedLamps
+        ? this.hybridDraw
+        : this.draw
+    this.extras = mappedLamps ? this.shadows.resources : []
     this.group = this.bindScene(this.activeDraw, ...this.resources, null, ...this.extras)
     if (this.scene.model) {
       const maps = this.scene.model.maps
-      this.modelDraw = this.image ? this.materials.image : this.shadows ? this.materials.shadowed : this.materials.draw
+      const material = this.image
+        ? this.shadows?.shared
+          ? 'imageGrid'
+          : this.shadows
+            ? 'imageMesh'
+            : 'image'
+        : this.shadows?.shared
+          ? 'grid'
+          : this.shadows
+            ? 'shadowed'
+            : 'draw'
+      this.modelDraw = this.materials[material]
+      const visibility = this.shadows?.resources ?? []
       this.modelGroup = this.bindScene(
         this.modelDraw,
         ...this.resources,
         null,
-        this.extras[0],
-        this.extras[1],
+        visibility[0],
+        visibility[1],
         null,
         ...maps,
       )
-      if (this.shadows)
-        this.shadows.materialGroup = this.bind(
-          this.materials.depth,
-          null,
-          null,
-          null,
-          this.resources[3],
-          null,
-          null,
-          null,
-          null,
-          maps[0],
-          null,
-          maps[2],
-        )
     } else this.modelDraw = this.modelGroup = null
     if (this.shadows?.cache)
       this.shadows.cache.drawGroup = this.bindScene(
@@ -616,19 +657,20 @@ export class Renderer {
   }
 
   get cacheDraw() {
-    if (this.shadows.environment) return this.outdoorDraw
+    if (this.image) return this.imageCacheDraw
+    if (this.shadows.environment) return this.shadows.shared ? this.outdoorGridDraw : this.outdoorDraw
     return this.shadows.sparse ? this.surfaceDraw : this.cityDraw
   }
   get activeMapped() {
-    return this.image
-      ? this.imageMapped
-      : this.shadows?.cache
-        ? this.shadows.sparse
-          ? this.surfaceMapped
-          : this.cityMapped
-        : this.shadows
-          ? this.hybridMapped
-          : this.mapped
+    if (this.image)
+      return this.shadows?.cache ? this.imageCacheMapped : this.shadows ? this.imageMeshMapped : this.imageMapped
+    return this.shadows?.cache
+      ? this.shadows.sparse
+        ? this.surfaceMapped
+        : this.cityMapped
+      : this.shadows
+        ? this.hybridMapped
+        : this.mapped
   }
 
   mapGroup(texture) {

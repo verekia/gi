@@ -453,7 +453,7 @@ export function lightingMemory(scene, volume, renderer, emit) {
     (volume.surface?.bytes ?? 0) + volume.bytes + emit.lights.size + (emit.solids?.size ?? 0) + (voxels?.size ?? 0)
   if (shadows) {
     const { cache, texture, blocks, casters, lists, shared } = shadows
-    if (shared) ram += scene.blockers.byteLength
+    if (shared) ram += scene.blockers?.byteLength ?? 0
     if (casters) ram += casters.boxes.byteLength + casters.starts.byteLength
     // R8 shared visibility or depth24plus estimated at 4 bytes per texel.
     vram += blocks.size + texture.width * texture.height * texture.depthOrArrayLayers * (shared ? 1 : 4)

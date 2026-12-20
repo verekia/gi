@@ -3,6 +3,7 @@
 Interactive experiments in real-time global illumination with WebGPU. Choose **Compare methods** in the [3D lab](https://gi.verekia.com/) to compare GPU time, lighting memory, baked downloads and trade-offs for nine methods. [Reproduce the measurements](src/3d/README.md#comparing-methods) or [regenerate the APV files](src/3d/README.md#what-the-apv-file-saves).
 
 - [3D lighting lab](https://gi.verekia.com/) · Compare RHRC and [Sweep RC](https://gi.verekia.com/?solver=sweep&mode=quality) in a custom WebGPU renderer with up to 256 moving lights. Try [baked mesh occlusion](https://gi.verekia.com/?ao=mesh) for contact shadows. See the [3D implementation and benchmarks](src/3d/README.md).
+- [Lamp shadows](src/3d/README.md#lamp-shadows) · Keep one shadow method as you switch GI solvers. Auto restores each solver’s original preset.
 - [Sunlight](src/3d/README.md#sunlight) · Move the sun across [Sponza](https://gi.verekia.com/sponza/), [Bistro](https://gi.verekia.com/bistro/) or [Lantern citadel](https://gi.verekia.com/citadel/). Set **Sun strength** to zero to isolate lamps.
 - [Hybrid sweep](https://gi.verekia.com/?solver=hybrid) · Cast sharp shadows from moving lamps using mesh depth maps. Sweep RC handles the bounced light.
 - [Split lighting](https://gi.verekia.com/?solver=split&budget=64) · Give the strongest lamps mesh shadows and use voxel cones for the rest. Try 32, 64 and 128 under **Mesh shadows**. See the [speed and image comparisons](src/3d/README.md#voxel-cones-and-split-lighting).

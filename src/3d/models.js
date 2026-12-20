@@ -102,10 +102,7 @@ export function unpack(bytes) {
 
 // Subdivide long edges for coverage. These are thin surface voxels, so
 // leave partial transmission through alpha-cut foliage and cloth.
-export function voxelize({ vertices, indices, colors }, n, stream = false) {
-  const columns = stream ? new Columns(n, true) : null
-  const cells = stream ? null : new Float32Array(4 * n ** 3),
-    albedo = stream ? null : new Float32Array(cells.length)
+function sampleTriangles({ vertices, indices, colors }, n, sample) {
   const pos = new Float32Array(vertices.length / 2)
   for (let i = 0; i < vertices.length; i += 6) {
     pos[i / 2] = ((vertices[i] & 65535) * n) / 65535
@@ -139,15 +136,32 @@ export function voxelize({ vertices, indices, colors }, n, stream = false) {
         const ix = Math.min(n - 1, Math.floor(x + u * f + r * g))
         const iy = Math.min(n - 1, Math.floor(y + v * f + s * g))
         const iz = Math.min(n - 1, Math.floor(z + w * f + h * g))
-        if (columns) {
-          columns.sample(ix, iy, iz, weight)
-          continue
-        }
-        const i = 4 * (ix + n * (iy + n * iz))
-        for (let d = 0; d < 3; d++) albedo[i + d] += colors[m + d] * weight
-        cells[i + 3] += weight
+        sample(ix, iy, iz, weight, m)
       }
   }
+}
+
+// Shadow occupancy is independent of the GI resolution. Keep just one
+// coverage byte per cell, without building a debug mesh at this scale.
+export function modelBlockers(model, n) {
+  const data = new Uint8ClampedArray(n ** 3)
+  sampleTriangles(model, n, (x, y, z, weight) => {
+    const i = x + n * (y + n * z)
+    data[i] += weight * 255
+  })
+  return data
+}
+export function voxelize(model, n, stream = false) {
+  const { colors } = model
+  const columns = stream ? new Columns(n, true) : null
+  const cells = stream ? null : new Float32Array(4 * n ** 3),
+    albedo = stream ? null : new Float32Array(cells.length)
+  sampleTriangles(model, n, (ix, iy, iz, weight, m) => {
+    if (columns) return columns.sample(ix, iy, iz, weight)
+    const i = 4 * (ix + n * (iy + n * iz))
+    for (let d = 0; d < 3; d++) albedo[i + d] += colors[m + d] * weight
+    cells[i + 3] += weight
+  })
   if (columns) return { extent: 32, columns: columns.pack() }
   const voxels = mesh(),
     scale = 32 / n
@@ -279,8 +293,9 @@ export async function loadModel(device, name, status, directory = '/scenes/') {
         maxAnisotropy: 4,
       }),
     ],
-    scene(n, stream = false) {
-      return { ...voxelize(this, n, stream), model: this }
+    scene(n, stream = false, blockerSize = 0) {
+      const blockers = blockerSize > 1 ? modelBlockers(this, blockerSize) : null
+      return { ...voxelize(this, n, stream), model: this, blockers, blockerSize }
     },
     dispose() {
       this.vertex.destroy()

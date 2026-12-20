@@ -1,7 +1,7 @@
 import { surfaces } from './normals.js'
 import { solarFlux, sunMaterial } from './sun.js'
 import { lightTypes } from './lights.js'
-import { mappedVisibility } from './shadows.js'
+import { mappedVisibility, gridVisibility } from './shadows.js'
 
 const buffers = [
   {
@@ -141,11 +141,11 @@ export async function materialPipelines(device, volumeLighting) {
     color+=lamp.color.rgb*(cosine*attenuation*visible(-delta,normal,j,vec3f(0)))*brdf(s,eye,l);
   }
  `
-  const code = (hybrid, imageLighting) =>
+  const code = (hybrid, imageLighting, shared = false) =>
     cameraView +
     sunMaterial +
-    (imageLighting ||
-      mappedVisibility + volumeLighting + depthPass + '@group(0) @binding(1) var light:texture_3d<f32>;') +
+    (shared ? gridVisibility : mappedVisibility) +
+    (imageLighting || volumeLighting + depthPass + '@group(0) @binding(1) var light:texture_3d<f32>;') +
     `
 @group(0) @binding(2) var linearSampler:sampler;
 fn shade(i:V)->vec4f{
@@ -208,9 +208,13 @@ ${hybrid ? direct : ''}
     shadowed,
     depth,
     sun,
-    async prepareImage(lighting) {
-      if (this.image) return
-      ;[this.image, this.imageSurface] = await Promise.all([make(code(false, lighting)), make(imageSurface)])
+    async prepareGrid() {
+      this.grid ??= await make(code(true, null, true))
+    },
+    async prepareImage(lighting, hybrid, shared) {
+      this.imageSurface ??= await make(imageSurface)
+      const key = !hybrid ? 'image' : shared ? 'imageGrid' : 'imageMesh'
+      this[key] ??= await make(code(hybrid, lighting, shared))
     },
   }
 }

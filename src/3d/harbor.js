@@ -103,6 +103,56 @@ export function ferry(mesh, start) {
     start,
     span: 29,
     vertices: mesh.subarray(start),
+    // Only upload the strip occupied by the moving boxes, restoring
+    // static occupancy as the ferry leaves. Hull boxes are 36 vertices.
+    grid(device, texture, staticCells, extent) {
+      const n = texture.width
+      const scale = n / extent
+      const boxes = []
+      for (let base = 0; base < rest.length; base += 36 * 9) {
+        const lo = [Infinity, Infinity, Infinity],
+          hi = [-Infinity, -Infinity, -Infinity]
+        for (let i = base; i < base + 36 * 9; i += 9)
+          for (let k = 0; k < 3; k++) {
+            lo[k] = Math.min(lo[k], rest[i + k])
+            hi[k] = Math.max(hi[k], rest[i + k])
+          }
+        boxes.push({ lo, hi })
+      }
+      const row = v => Math.max(0, Math.min(n, Math.ceil(v * scale - 0.5)))
+      const low = axis => row(Math.min(...boxes.map(b => b.lo[axis])))
+      const high = axis => row(Math.max(...boxes.map(b => b.hi[axis])))
+      const y0 = low(1),
+        z0 = low(2),
+        height = high(1) - y0,
+        depth = high(2) - z0
+      const strip = new Uint8Array(n * height * depth)
+      const offset = (y, z) => n * (y - y0 + height * (z - z0))
+      let previous
+      return () => {
+        const shift = this.offset ?? 0
+        if (previous === shift) return
+        previous = shift
+        for (let z = z0; z < z0 + depth; z++) {
+          const i = n * (y0 + z * n)
+          strip.set(staticCells.subarray(i, i + height * n), offset(y0, z))
+        }
+        for (const { lo, hi } of boxes) {
+          const from = row(lo[0] + shift),
+            to = row(hi[0] + shift)
+          for (let z = row(lo[2]); z < row(hi[2]); z++)
+            for (let y = row(lo[1]); y < row(hi[1]); y++) {
+              const i = offset(y, z)
+              strip.fill(255, i + from, i + to)
+            }
+        }
+        device.queue.writeTexture({ texture, origin: [0, y0, z0] }, strip, { bytesPerRow: n, rowsPerImage: height }, [
+          n,
+          height,
+          depth,
+        ])
+      }
+    },
     move(time) {
       const x = this.span * Math.sin(time * 0.16)
       if (x === this.offset) return false

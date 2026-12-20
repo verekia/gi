@@ -1,3 +1,4 @@
+import { checkLampShadows } from './lamp-shadows.js'
 import { checkHarbor } from './harbor.js'
 import { checkProbes } from './probes.js'
 import { checkReference } from './reference-check.js'
@@ -30,6 +31,7 @@ export async function checkVolume(check) {
     await checkLanterns(device, kernels, check)
     await checkImage(device, kernels, check)
     await checkHybrid(device, kernels, check)
+    await checkLampShadows(device, kernels, check)
     await checkLinks(device, check)
     await checkProbes(device, check)
     await checkReference(device, check)

@@ -270,8 +270,8 @@ export function SolverComparison() {
         <strong>Fidelity</strong> compares three still views with path tracing. Higher is closer. Treat a one-point
         difference as a tie.
         <br />
-        All methods cast sun shadows. A check under <strong>Direct shadows</strong> means the solver tests lamps
-        individually. An X means it relies on softer voxel shadows.
+        This table uses <strong>Auto</strong> lamp shadows. A check means lamps are tested individually. An X means
+        softer voxel shadows. You can override either in Rendering. All methods cast sun shadows.
       </p>
       <table aria-labelledby="comparison-title">
         <caption>
@@ -388,8 +388,8 @@ export function SolverComparison() {
           bounce for fixed lamps.
         </p>
         <p>
-          Mesh uses a shadow map for each lamp. Grid tests the light path against a shared 3D grid. Live SH and Surface
-          links can also use mesh maps. Split uses mesh maps for 64 of 128 lamps here. You can change that budget in
+          Mesh uses a shadow map for each lamp. Grid tests the light path against a shared 3D grid. All solvers can use
+          mesh maps or the shared grid. Split uses mesh maps for 64 of 128 lamps here. You can change that budget in
           Citadel. Only Split supports the moving ferry in Harbor.
         </p>
         <p>The number colors show cost for this test. Results will vary by device.</p>

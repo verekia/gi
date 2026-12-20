@@ -3,6 +3,7 @@ import { shadowFaces, upload, models, movingLights, driftBounds } from './models
 import { coordinates, layout } from './mesh-ao.js'
 import { cityRange, lightTypes, maxLights } from './lights.js'
 import { cacheResolution, faceBounds, surfacePoints, writeCharts, writeContacts } from './surface-sampling.js'
+import { modelShadowSize } from './lamp-shadows.js'
 import { orbitRadius } from './citadel.js'
 
 const columns = 96
@@ -139,7 +140,7 @@ fn visible(delta:vec3f,n:vec3f,index:u32,contact:vec3f) -> f32 {
 }
 
 `
-const gridVisibility =
+export const gridVisibility =
   shadowProjection +
   `
 @group(0) @binding(5) var density:texture_3d<f32>;
@@ -149,9 +150,13 @@ const gridVisibility =
 // Sample every lamp against one static occupancy field. Interpolate
 // coverage to keep the result continuous as emitters cross cell edges.
 fn visible(delta:vec3f,n:vec3f,index:u32,contact:vec3f)->f32{
+  let resolution=textureDimensions(density).x;
+  if(resolution==1u){return 1.;}
   let lamp=sources.items[index].sphere.xyz;
-  let size=sources.info.y/f32(textureDimensions(density).x);
-  let start=lamp+delta+n*(.5*size);
+  let size=sources.info.y/f32(resolution);
+  // Sampled triangle coverage can extend almost a cell outside the
+  // original surface. Clear that shell on imported meshes.
+  let start=lamp+delta+n*(select(.5,1.25,resolution==${modelShadowSize}u)*size);
   var occlusion=0.;
   for(var k=0;k<8;k++){
     let x=mix(start,lamp,(f32(k)+.5)/8.);
@@ -261,7 +266,7 @@ export const cachedLighting =
 `
 
 class SurfaceCache {
-  constructor(device, pipeline, { mesh, extent }, boxes, sources, resources) {
+  constructor(device, pipeline, { mesh, extent }, boxes, sources, resources, sunView = sources.sunView) {
     this.pipeline = pipeline
     const shared = !!sources.volume?.shared
     const atlas = layout(mesh, extent, cacheResolution)
@@ -303,7 +308,7 @@ class SurfaceCache {
       inputs[0].resource.buffer = this.points
       inputs.push({ binding: 1, resource: this.view })
     }
-    if (!sources.scene?.motion) inputs.push({ binding: 14, resource: sources.sunView })
+    if (shared || !sources.scene?.motion) inputs.push({ binding: 14, resource: sunView })
     this.charts.unmap()
     this.resources = [this.view, { buffer: this.charts }]
     this.group = device.createBindGroup({
@@ -507,6 +512,7 @@ export class Shadows {
         { binding: 1, resource: { buffer: this.blocks } },
       ],
     })
+    if (scene.motion) this.environment = new SunMap(device, pipelines.sun, sources.lights)
     if (this.shared) {
       const { blockerSize: size, blockers } = scene
       this.texture = device.createTexture({
@@ -515,18 +521,31 @@ export class Shadows {
         format: 'r8unorm',
         usage: GPUTextureUsage.TEXTURE_BINDING | GPUTextureUsage.COPY_DST,
       })
-      device.queue.writeTexture({ texture: this.texture }, blockers, { bytesPerRow: size, rowsPerImage: size }, [
-        size,
-        size,
-        size,
-      ])
+      if (blockers)
+        device.queue.writeTexture({ texture: this.texture }, blockers, { bytesPerRow: size, rowsPerImage: size }, [
+          size,
+          size,
+          size,
+        ])
       const resources = [
         this.texture.createView(),
         device.createSampler({ minFilter: 'linear', magFilter: 'linear' }),
         { buffer: this.blocks },
       ]
       this.gridResources = resources
-      this.cache = new SurfaceCache(device, pipelines.gridCache, scene, faceBounds(scene.mesh), sources, resources)
+      if (this.model || scene.motion) this.resources = resources
+      if (this.environment && blockers)
+        this.updateMotion = scene.motion.grid(device, this.texture, blockers, scene.extent)
+      if (!this.model)
+        this.cache = new SurfaceCache(
+          device,
+          pipelines.gridCache,
+          scene,
+          faceBounds(scene.mesh),
+          sources,
+          resources,
+          this.environment?.view,
+        )
       return
     }
     if (this.city) this.casters = bounds(scene)
@@ -554,7 +573,6 @@ export class Shadows {
       device.createSampler({ compare: 'less-equal', magFilter: 'linear', minFilter: 'linear' }),
       { buffer: this.blocks },
     ]
-    if (scene.motion) this.environment = new SunMap(device, pipelines.sun, sources.lights)
     if (this.city || (this.linked && !this.model) || this.sparse)
       this.cache = new SurfaceCache(
         device,
@@ -577,14 +595,16 @@ export class Shadows {
         sun: this.sources.scene.sun,
         moving: !!this.environment,
       }
-    if (lights.length > this.capacity) throw RangeError('Shadow atlas capacity exceeded')
+    if (!this.shared && lights.length > this.capacity) throw RangeError('Shadow atlas capacity exceeded')
     const compute = encoder.beginComputePass({ label: 'Cluster direct lamps', timestampWrites })
     compute.setPipeline(this.pipelines.cluster)
     compute.setBindGroup(0, this.clusterGroup)
     compute.dispatchWorkgroups(4, 4, 4)
     compute.end()
     if (this.shared) {
-      this.cache.encode(encoder, mesh, dt)
+      this.updateMotion?.()
+      this.environment?.encode(encoder, mesh)
+      this.cache?.encode(encoder, mesh, dt)
       return
     }
     const pass = encoder.beginRenderPass({

@@ -1,0 +1,82 @@
+import { lampShadows } from '../src/3d/lamp-shadows.js'
+import { Renderer, camera } from '../src/3d/render.js'
+import { buildScene } from '../src/3d/scene.js'
+import { LightPass } from '../src/3d/lights.js'
+import { Volume, sampling } from '../src/3d/volume.js'
+import { SurfaceLinks } from '../src/3d/links.js'
+import { ProbeVolume } from '../src/3d/probes.js'
+import { ImageSweep, imageKernels } from '../src/3d/image-sweep.js'
+
+// With bounce, sky, AO and sunlight off, changing GI solver should leave
+// the same direct lamp image. Surface links rasterizes its direct light
+// to an atlas in mesh mode, so allow for its different filtering there.
+export async function checkLampShadows(device, kernels, check) {
+  const canvas = document.createElement('canvas')
+  canvas.style.cssText = 'position:absolute;left:-9999px;top:0;width:128px;height:96px'
+  document.body.append(canvas)
+  try {
+    const renderer = await Renderer.create(device, canvas)
+    await renderer.prepareLinks()
+    await renderer.prepareProbes()
+    await renderer.prepareImage(false, true)
+    const imageK = await imageKernels(device)
+    renderer.resize(128)
+    renderer.skyFill = 0
+    const { width, height } = canvas
+    const ctx = new OffscreenCanvas(width, height).getContext('2d', { willReadFrequently: true })
+    const view = camera(0.3, 0.44, 44, width / height)
+    const emit = await LightPass.create(device)
+    const lights = [{ position: [7, 10, 16], radius: 1.1, color: [24, 15, 10] }]
+    const n = 16
+    const delta = (a, b) => a.reduce((s, v, i) => s + Math.abs(v - b[i]), 0) / (width * height * 3)
+    const samples = {}
+    for (const choice of ['mesh', 'grid', 'off']) {
+      for (const method of ['sweep', 'hybrid', 'cones', 'split', 'sh', 'apv', 'image', 'rhrc', 'links']) {
+        const { hybrid, shared, blockerSize } = lampShadows(method, 'room', choice)
+        const image = method === 'image'
+        const scene = buildScene('room', n, image, blockerSize)
+        const config = { ...sampling('game', n, image ? 'sweep' : method), hybrid }
+        const solver = image
+          ? new ImageSweep(device, imageK, n, config.order)
+          : config.links
+            ? new SurfaceLinks(device, renderer.linkPipelines, n, config.order, shared)
+            : config.probes
+              ? new ProbeVolume(device, renderer.probePipelines, n, config, shared)
+              : new Volume(device, kernels, n, config)
+        solver.shared = shared
+        solver.hybrid = hybrid
+        emit.setScene(scene, solver)
+        renderer.setScene(scene, solver, emit)
+        const frame = bounce => {
+          const encoder = device.createCommandEncoder()
+          if (image) solver.upload(lights)
+          else emit.encode(encoder, lights)
+          renderer.shadows.encode(encoder, renderer.mesh, lights)
+          if (!image) solver.encodeGPU(encoder, bounce)
+          renderer.encode(encoder, view, [], [n, 1, 1, 0], false, false, 0, { bounce, contacts: false })
+          device.queue.submit([encoder.finish()])
+          ctx.drawImage(canvas, 0, 0)
+          return ctx.getImageData(0, 0, width, height).data
+        }
+        const direct = frame(false)
+        samples[choice] ??= direct
+        const error = delta(direct, samples[choice])
+        const tolerance = method === 'links' && choice === 'mesh' ? 1 : 0.02
+        check(method + ' keeps ' + choice + ' direct lighting (error ' + error.toFixed(2) + ')', error < tolerance)
+        if (choice === 'mesh') {
+          const bounced = frame(true)
+          check(
+            method + ' still reflects lamp light',
+            bounced.some((x, i) => x > direct[i] + 2),
+          )
+        }
+        solver.dispose()
+      }
+    }
+    for (const mode of ['mesh', 'grid']) check(mode + ' blocks the room lamp', delta(samples.off, samples[mode]) > 1)
+    renderer.shadows.dispose()
+    emit.dispose()
+  } finally {
+    canvas.remove()
+  }
+}

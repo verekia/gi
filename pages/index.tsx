@@ -99,8 +99,8 @@ export default function Lab({ initialScene = 'citadel' }: { initialScene?: strin
               </label>
             </div>
             <p id="modelNote" hidden>
-              Textured mesh · Split, Hybrid, Surface links and probe modes give direct lamp shadows and specular
-              highlights. Choose SSAO for extra contact shadows.
+              Textured mesh · Choose Mesh maps for detailed lamp shadows and highlights. Use SSAO for extra contact
+              shadows.
             </p>
           </section>
           <section>
@@ -118,6 +118,18 @@ export default function Lab({ initialScene = 'citadel' }: { initialScene?: strin
                 <i data-icon="down" />
               </div>
             </div>
+            <div className="row" id="visibilityRow">
+              <label htmlFor="visibility">Lamp shadows</label>
+              <div className="picker small">
+                <select id="visibility" defaultValue="auto">
+                  <option value="auto">Auto</option>
+                  <option value="mesh">Mesh maps</option>
+                  <option value="grid">Shared grid</option>
+                  <option value="off">Unshadowed</option>
+                </select>
+                <i data-icon="down" />
+              </div>
+            </div>
             <div className="row" id="reflectionsRow" hidden>
               <label htmlFor="reflections">Reflections</label>
               <div className="picker small">
@@ -125,16 +137,6 @@ export default function Lab({ initialScene = 'citadel' }: { initialScene?: strin
                   <option value="1">1 bounce</option>
                   <option value="2">2 bounces</option>
                   <option value="4">4 bounces</option>
-                </select>
-                <i data-icon="down" />
-              </div>
-            </div>
-            <div className="row" id="visibilityRow" hidden>
-              <label htmlFor="visibility">Shadows</label>
-              <div className="picker small">
-                <select id="visibility" defaultValue="grid">
-                  <option value="grid">Shared grid</option>
-                  <option value="mesh">Mesh maps</option>
                 </select>
                 <i data-icon="down" />
               </div>
@@ -337,6 +339,25 @@ export default function Lab({ initialScene = 'citadel' }: { initialScene?: strin
           Look at the floor under an arch. Which lamps can reach it? How much light comes from the walls around it? The{' '}
           <strong>Solver</strong> menu lets you compare the answers.
         </p>
+        <h3>Lamp shadows</h3>
+        <p>
+          Pick a shadow method, pause the lights and switch solvers. This keeps the same shadow method while you compare
+          how each solver bounces light. Sun shadows have their own settings.
+        </p>
+        <p>
+          <strong>Auto</strong> uses each solver’s original setup. Soft means walls block light as it travels through
+          voxels. Split gives mesh shadows to the strongest lamps in the Citadel and lets cones handle the rest.
+        </p>
+        <p>
+          <strong>Mesh maps</strong> gives each lamp its own depth map. Thin objects cast clearer shadows, but moving
+          lots of lamps costs more. <strong>Shared grid</strong> checks each lamp against one grid of solid cells. A
+          thin railing can slip between samples. <strong>Unshadowed</strong> lets lamps shine through walls, which helps
+          isolate their contribution.
+        </p>
+        <p>
+          The following descriptions use Auto. Sweep RC with Mesh maps gives you Hybrid sweep. With a fixed shadow
+          method, the two use the same bounce calculation.
+        </p>
         <h3>Sweep RC</h3>
         <p>
           Imagine cutting the scene into thin slices. For each direction, light passes from one slice to the next. Lamps
@@ -443,7 +464,7 @@ export default function Lab({ initialScene = 'citadel' }: { initialScene?: strin
         <p>
           <strong>Shared grid</strong> checks all lamps against the same small boxes of solid space. It can miss thin
           obstacles. Try <strong>Mesh maps</strong> for finer shadows, or raise <strong>Bounce rays</strong> if
-          reflected light looks patchy. More rays take longer to set up. Sponza and Bistro always use mesh maps and
+          reflected light looks patchy. More rays take longer to set up. Sponza and Bistro use mesh maps by default and
           trace the textured triangles when building links.
         </p>
         <p>
@@ -478,9 +499,10 @@ export default function Lab({ initialScene = 'citadel' }: { initialScene?: strin
           </p>
           <p>
             In Image sweep, <strong>Sweep slices</strong> sets the grid detail. <strong>Light image</strong> sets the
-            longest side of the picture that stores the lighting. The preview shows the light reaching each surface
-            before the renderer adds the surface color, sky light and bloom. Lower the resolution to save memory at the
-            cost of softer edges.
+            longest side of the picture that stores the lighting. With separate lamp shadows, the{' '}
+            <strong>Bounce image</strong> preview shows only reflected light. In Auto, the preview shows the light
+            reaching each surface before the renderer adds the surface color, sky light and bloom. Lower the resolution
+            to save memory at the cost of softer edges.
           </p>
           <p>
             <strong>Shaded</strong> shows the finished scene. <strong>Lighting only</strong> keeps light from lamps and
@@ -500,10 +522,10 @@ export default function Lab({ initialScene = 'citadel' }: { initialScene?: strin
           </p>
           <p>
             <strong>ms solve</strong> measures the lighting calculation, excluding drawing. <strong>FPS</strong> counts
-            how many frames the app sends to the GPU each second. Hybrid sweep, Split lighting, Live SH probes and
-            Surface links show <strong>ms frame</strong>, including shadow maps and drawing. Baked APV times the
-            lighting update and draw together. Move the camera after baking to see the draw time alone. In Hybrid sweep,
-            Bounce rays and Bounce grid only affect reflected light.
+            how many frames the app sends to the GPU each second. With separate lamp lighting, <strong>ms frame</strong>{' '}
+            includes the shadow work and drawing. Baked APV times the lighting update and draw together. Move the camera
+            after baking to see the draw time alone. In Hybrid sweep, Bounce rays and Bounce grid only affect reflected
+            light.
           </p>
         </details>
         <details>

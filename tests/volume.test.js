@@ -1,3 +1,4 @@
+import { lampShadows } from '../src/3d/lamp-shadows.js'
 import { lanterns } from '../src/3d/citadel.js'
 import { coneDirections } from '../src/3d/cones.js'
 import { maxLights, shadowMask } from '../src/3d/lights.js'
@@ -9,13 +10,66 @@ import { solidAngles } from '../src/3d/weights.js'
 import { buildScene } from '../src/3d/scene.js'
 import { camera } from '../src/3d/render.js'
 
+test('Lamp shadow overrides survive solver changes and Auto restores benchmark presets', () => {
+  const presets = {
+    sweep: 'native',
+    cones: 'native',
+    image: 'native',
+    rhrc: 'native',
+    hybrid: 'mesh',
+    apv: 'mesh',
+    sh: 'grid',
+    links: 'grid',
+    split: 'budget',
+  }
+  for (const [solver, method] of Object.entries(presets)) {
+    assert.equal(lampShadows(solver, 'citadel').method, method)
+    for (const choice of ['mesh', 'grid', 'off']) {
+      const plan = lampShadows(solver, 'citadel', choice)
+      assert.equal(plan.method, choice)
+      assert.ok(plan.hybrid && !plan.budgeted)
+      assert.equal(plan.shared, choice !== 'mesh')
+    }
+  }
+  for (const scene of ['bistro', 'sponza']) {
+    assert.equal(lampShadows('links', scene).method, 'mesh')
+    assert.equal(lampShadows('image', scene, 'grid').blockerSize, 96)
+  }
+})
+
+test('The shadow grid restores water behind the moving ferry', () => {
+  const n = 192
+  const scene = buildScene('harbor', 16, false, n)
+  const uploads = []
+  const device = {
+    queue: {
+      writeTexture({ origin }, strip, layout) {
+        const sample = x => strip[2 * x + n * (6 - origin[1] + layout.rowsPerImage * (104 - origin[2]))]
+        uploads.push([sample(48), sample(77)])
+      },
+    },
+  }
+  const update = scene.motion.grid(device, { width: n }, scene.blockers, scene.extent)
+  update()
+  update()
+  scene.motion.move(Math.PI / 0.32)
+  update()
+  assert.deepEqual(uploads, [
+    [255, 0],
+    [0, 255],
+  ])
+})
+
 for (const n of [16, 32]) {
   test('Image sweep masks match solid cells in every scene at ' + n, () => {
     for (const name of ['room', 'arcade', 'wells', 'citadel']) {
       const world = buildScene(name, n)
       const image = buildScene(name, n, true)
       assert.deepEqual(image.mesh, world.mesh)
-      assert.deepEqual(Object.keys(image).toSorted(), ['columns', 'extent', 'mesh'])
+      assert.deepEqual(
+        Object.keys(image).toSorted(),
+        name === 'citadel' ? ['boxStarts', 'columns', 'extent', 'mesh'] : ['columns', 'extent', 'mesh'],
+      )
       assert.equal(image.columns.byteLength, 12 * n * n)
       const solid = new Uint8Array(n ** 3)
       for (let z = 0; z < n; z++)

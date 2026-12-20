@@ -4,7 +4,7 @@ import { imported, traversal } from './mesh-trace.js'
 import { upload } from './models.js'
 import { surfaces } from './normals.js'
 import { materialCode } from './pbr.js'
-import { directLighting } from './shadows.js'
+import { directLighting, sharedLighting } from './shadows.js'
 import { solarFlux } from './sun.js'
 
 // Imported models have overlapping material UVs and no lightmap UVs.
@@ -107,9 +107,9 @@ fn modelNeighbors(@builtin(global_invocation_id) id:vec3u){
   links[n*n*n*params.count+i]=mask;
 }
 `
-const relight =
+const relight = shared =>
   lightTypes +
-  directLighting +
+  (shared ? sharedLighting : directLighting) +
   solarFlux +
   surfaces +
   points +
@@ -144,11 +144,12 @@ export async function modelLinkPipelines(device) {
       ),
     )
   }
-  const [[trace, neighbors], [shade]] = await Promise.all([
+  const [[trace, neighbors], [shade], [shadeGrid]] = await Promise.all([
     build(setup, ['traceModel', 'modelNeighbors']),
-    build(relight, ['relightModel']),
+    build(relight(false), ['relightModel']),
+    build(relight(true), ['relightModel']),
   ])
-  return { trace, neighbors, shade }
+  return { trace, neighbors, shade, shadeGrid }
 }
 
 export class ModelLinkCache {
@@ -190,7 +191,7 @@ export class ModelLinkCache {
     ids.destroy()
     const { sources, resources } = this.shadows
     this.relight = bind(
-      pipelines.shade,
+      this.shadows.shared ? pipelines.shadeGrid : pipelines.shade,
       {
         ...cache,
         0: this.view,
