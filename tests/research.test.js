@@ -4,7 +4,8 @@ import { buildScene } from '../src/3d/scene.js'
 import { adaptiveScore, shadowMask } from '../src/3d/lights.js'
 import { camera } from '../src/3d/render.js'
 import { DirtyRegions } from '../src/3d/surface-bounce.js'
-import { sunlight, harborLamps } from '../src/3d/harbor.js'
+import { sunlight } from '../src/3d/sun.js'
+import { harborLamps } from '../src/3d/harbor.js'
 import { bakedScenes } from '../src/3d/routes.js'
 
 const gray = x => new Uint8ClampedArray([x, x, x, 255])

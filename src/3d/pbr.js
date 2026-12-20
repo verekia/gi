@@ -1,3 +1,4 @@
+import { sunMaterial } from './sun.js'
 import { lightTypes } from './lights.js'
 import { mappedVisibility } from './shadows.js'
 
@@ -84,6 +85,7 @@ export async function materialPipelines(device, volumeLighting) {
   const code = hybrid =>
     lightTypes +
     materialCode +
+    sunMaterial +
     input +
     mappedVisibility +
     volumeLighting +
@@ -96,6 +98,11 @@ struct View {
 @group(0) @binding(2) var linearSampler:sampler;
 @group(0) @binding(3) var<uniform> sources:Sources;
 
+@vertex fn sunVertex(i:Input)->V{
+ var o=vertex(i);
+ o.clip=vec4f(solar(o.world,sources.sun.xyz,sources.info.y),1);
+ return o;
+}
 @vertex fn depthVertex(i:Input,@builtin(instance_index) face:u32)->V{
  var o=vertex(i);
  let d=local(o.world-sources.items[face/6].sphere.xyz,(face%6)/2);
@@ -129,17 +136,26 @@ fn shade(i:V)->vec4f{
  let f=fresnel(s,dot(n,eye));
  color+=f*(sky+indirect)*(.5-.3*s.rough);
 ${hybrid ? direct : ''}
+ let sun=sources.sun;
+ if(sun.w>0.&&dot(n,sun.xyz)>0.){
+   // Bias with the geometric normal. Evaluate the BRDF with the normal map.
+   let cosSurface=dot(normal,sun.xyz);
+   if(cosSurface>0.){
+     let visibility=daylight(i.world,normal)/cosSurface;
+     color+=sunlightColor(sun.y)*(visibility*dot(n,sun.xyz))*brdf(s,eye,sun.xyz);
+   }
+ }
  return vec4f(color*v.params.y,1);
 }
 @fragment fn material(i:V)->@location(0) vec4f{return shade(i);}
 `
-  const make = async (source, depth = false) => {
+  const make = async (source, depth = '') => {
     const module = device.createShaderModule({ code: source })
     const errors = (await module.getCompilationInfo()).messages.filter(m => m.type === 'error')
     if (errors.length) throw Error(errors.map(m => m.lineNum + ' ' + m.message).join('\n'))
     return device.createRenderPipelineAsync({
       layout: 'auto',
-      vertex: { module, entryPoint: depth ? 'depthVertex' : 'draw', buffers },
+      vertex: { module, entryPoint: depth || 'draw', buffers },
       fragment: {
         module,
         entryPoint: depth ? 'depthFragment' : 'material',
@@ -154,6 +170,11 @@ ${hybrid ? direct : ''}
       multisample: { count: depth ? 1 : 4 },
     })
   }
-  const [draw, shadowed, depth] = await Promise.all([make(code(false)), make(code(true)), make(code(true), true)])
-  return { draw, shadowed, depth }
+  const [draw, shadowed, depth, sun] = await Promise.all([
+    make(code(false)),
+    make(code(true)),
+    make(code(true), 'depthVertex'),
+    make(code(false), 'sunVertex'),
+  ])
+  return { draw, shadowed, depth, sun }
 }

@@ -10,15 +10,6 @@ const iron = [0.055, 0.069, 0.088],
   jade = [0.05, 0.32, 0.25]
 const tint = (c, s) => c.map(x => x * s)
 
-export function sunlight(hour, strength) {
-  const angle = ((hour - 6) * Math.PI) / 12
-  const y = Math.max(0.06, Math.sin(angle)),
-    x = Math.cos(angle),
-    z = 0.42
-  const k = 1 / Math.hypot(x, y, z)
-  return [k * x, k * y, k * z, strength * Math.min(1, 2 * y)]
-}
-
 export function harbor({ box, arch, model }) {
   box(0, 0, 0, 96, 2, 96, water)
   for (const [z, d] of [

@@ -157,7 +157,7 @@ fn samplePath(@builtin(global_invocation_id) tid:vec3u){
   if(hit.id==0xffffffffu){
    if(j==0){
     var bg=vec3f(.009,.011,.017)*exp(-dot(q,q));
-    if(lights.sun.y>0.){bg=outdoorSky(d,lights.sun.y,view.settings.z,lights.sun.w);}
+    if(lights.sun.y>0.){bg=outdoorSky(d,lights.sun.y,view.forward.w,lights.sun.w);}
     result=bg/view.settings.y;
    }
    break;
@@ -170,7 +170,7 @@ fn samplePath(@builtin(global_invocation_id) tid:vec3u){
   var s=hitSurface(ids,vec3f(1.-hit.uv.x-hit.uv.y,hit.uv),-d);
   if(view.settings.w>0. && j==0){s.color=vec3f(1);s.metal=0.;s.rough=1.;}
   var sky=skyLight(s.normal,view.settings.z);
-  if(lights.sun.y>0.&&view.settings.z>0.){
+  if(lights.info.w>0.&&lights.sun.y>0.&&view.settings.z>0.){
     let skyRay=cosineSample(s.normal);
     if(skyRay.y<=0.||intersect(p,skyRay,.0003,200.,true).id!=0xffffffffu){sky=vec3f(0);}
   }
@@ -260,6 +260,7 @@ export function createReference(device, canvas, scene, sources, { compute, show,
         if (disposed) return
         const data = view.data.slice()
         data[3] = y
+        data[15] = sky // Background uses the unscaled ambient slider, even on textured levels.
         device.queue.writeBuffer(
           config,
           0,
@@ -269,7 +270,7 @@ export function createReference(device, canvas, scene, sources, { compute, show,
             height,
             step,
             bounces,
-            scene.model ? 0.07 : 4,
+            scene.model ? 0.07 : scene.extent / 8,
             exposure,
             lighting ? 0 : sky * (scene.model ? 2.5 : 1),
             Number(lighting),

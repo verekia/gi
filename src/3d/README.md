@@ -4,6 +4,14 @@ Open [the 3D lab](https://gi.verekia.com/) or follow the [local setup](../../REA
 
 The 3D lab opens on Lantern citadel with Sweep RC and Solver + Mesh AO selected. Shared links set the starting controls. Choosing a scene updates the path and adds a history entry. Back and Forward switch scenes on the same canvas. Other controls leave the URL alone. Every scene starts animating on load and reset except when using Baked APV. Press Space or use **Pause lights** to freeze the scene. Drag to orbit. Pan with the middle or right mouse button, Shift-drag or slide two fingers. Pinch or scroll to zoom. With the lights paused, camera-aware Split updates its ranking. Other volume solvers reuse the cached illumination as you move the camera. [Image sweep](#image-sweep) recomputes visible lighting. In the three smaller scenes, drag either orb to move it horizontally. **Voxels** displays the actual solid cells. Toggle **Diffuse bounce** to compare lighting with and without reflections.
 
+## Sunlight
+
+Use **Time of day** and **Sun strength** in any scene. Sponza starts in morning light. Bistro, the Citadel and Harbor start in the afternoon. The three small scenes start with the sun off. Switch scenes to compare them without losing your settings. For a repeatable lamp-only view use `?sun=0`. Try `/sponza/?hour=10.5&sun=150&intensity=0` to isolate the sun. The path is chosen for each level's architecture. Times are illustrative.
+
+[The sun](sun.js) casts a separate 2048² directional shadow map, about 16 MiB at four bytes per depth texel. Starting with sunlight off in a static level skips the allocation until you enable it. The map stays resident when you turn the sun down. Static geometry needs a new map only when the sun direction changes or the scene is rebuilt. Harbor refreshes it for the moving ferry. Imported levels use their indexed triangles and the same alpha cutouts as the main pass. Visible surfaces receive filtered shadows per pixel. Textured materials use their normal, roughness and metalness for the sun highlight.
+
+With bounce enabled, volume methods sample sunlight on exposed voxel faces. Live SH samples the faces seen by probes. Surface links and the surface cache keep sunlight in the lightmap's alpha channel so it can bounce without adding the direct term twice. Image sweep uses the visible surface buffer. These estimates share each method's spatial limitations. Baked APV keeps its fixed lamp bounce and only adds direct sunlight. **Trace frame** follows indirect sun paths using the actual triangles. Existing solver benchmarks and comparison figures use the sun off.
+
 ## Textured levels
 
 | Package                        | Triangles | Materials | Map size | GPU texture arrays including mipmaps |

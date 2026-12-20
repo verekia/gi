@@ -1,3 +1,4 @@
+import { solarFlux, sunColor } from './sun.js'
 import { directions } from './sweep.js'
 import { lightTypes, maxLights } from './lights.js'
 
@@ -21,10 +22,13 @@ fn decodeNormal(code:f32)->vec3f {
 `
 
 const surfaceShader =
+  lightTypes +
+  solarFlux +
   surfaces +
   `
 struct View { eye:vec4f, right:vec4f, up:vec4f, forward:vec4f, params:vec4f, contact:vec4f }
 @group(0) @binding(0) var<uniform> view:View;
+@group(0) @binding(1) var<uniform> sources:Sources;
 struct V { @builtin(position) clip:vec4f, @location(0) p:vec3f, @location(1) n:vec3f, @location(2) color:vec3f }
 @vertex fn vertex(@location(0) pos:vec3f,@location(1) n:vec3f,@location(2) color:vec3f)->V {
   let d=(pos-view.eye.xyz)*(32/view.contact.y);
@@ -33,12 +37,13 @@ struct V { @builtin(position) clip:vec4f, @location(0) p:vec3f, @location(1) n:v
 }
 struct Out { @location(0) surface:vec4f, @location(1) color:vec4f }
 @fragment fn surface(i:V)->Out {
-  return Out(vec4f(i.p,encodeNormal(i.n)),vec4f(i.color,1));
+  return Out(vec4f(i.p,encodeNormal(i.n)),vec4f(i.color,incidentSun(i.p,normalize(i.n))/3.));
 }
 `
 
 const compute =
   lightTypes +
+  sunColor +
   surfaces +
   `
 struct Params { n:u32, width:u32, height:u32, flags:u32 }
@@ -219,7 +224,9 @@ fn resolve(@builtin(global_invocation_id) id:vec3u) {
       covered+=gain*(1-smoothstep(0.0,radius,r));
       if((p.flags&1)!=0 && gain>0){
         let facing=max(0.0,dot(decodeNormal(other.w),-d)/r);
-        indirect+=direct(u32(q.x)+u32(q.y)*p.width)*textureLoad(albedo,q,0).rgb*
+        let material=textureLoad(albedo,q,0);
+        let incoming=direct(u32(q.x)+u32(q.y)*p.width)+sunlightColor(lights.sun.y)*(3.*material.a);
+        indirect+=incoming*material.rgb*
           (gain*facing*(1-smoothstep(0.0,2*radius,r)));
       }
     }
@@ -321,7 +328,11 @@ export class ImageSweep {
     this.device.queue.writeBuffer(this.solids, 0, scene.columns)
     this.surfaceGroup = this.device.createBindGroup({
       layout: this.kernels.surface.getBindGroupLayout(0),
-      entries: [{ binding: 0, resource: { buffer: options } }],
+      entries: [
+        { binding: 0, resource: { buffer: options } },
+        { binding: 1, resource: { buffer: sources.lights } },
+        { binding: 14, resource: sources.sunView },
+      ],
     })
   }
   resize(w, h, limit = 512) {

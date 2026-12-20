@@ -1,9 +1,38 @@
+import { solarFlux, sunColor } from './sun.js'
+import { lightTypes } from './lights.js'
 import { solidAngles } from './weights.js'
 import { sweep, directions, scheduleSweep } from './sweep.js'
 import { coneShader, scheduleCones } from './cones.js'
 import { transport } from './transport.js'
 
-const resolve = `
+// Emit light only from exposed faces of solid cells. The direction is
+// preserved until the existing isotropic voxel bounce combines the faces.
+const solarCells =
+  lightTypes +
+  solarFlux +
+  sunColor +
+  `
+@group(0) @binding(5) var<uniform> sources:Sources;
+fn solarReflection(i:u32)->vec3f{
+  if(sources.sun.w<=0.){return vec3f(0);}
+  let n=1u<<(firstLeadingBit(arrayLength(&cells))/3u);
+  let cell=vec3u(i%n,(i/n)%n,i/(n*n));
+  let scale=sources.info.y/f32(n);
+  var power=0.;
+  for(var k=0u;k<3u;k++){
+    var normal=vec3i(0);
+    normal[k]=select(-1,1,sources.sun[k]>0.);
+    let next=vec3u(vec3i(cell)+normal);
+    if(any(next>=vec3u(n))||cells[dot(next,vec3u(1,n,n*n))].a>=.5){continue;}
+    let p=(vec3f(cell)+.5+.6*vec3f(normal))*scale;
+    power+=incidentSun(p,vec3f(normal));
+  }
+  return sunlightColor(sources.sun.y)*(.5*power);
+}
+`
+const resolve = solar =>
+  (solar ? solarCells : '') +
+  `
 struct Irradiance { faces:array<vec4f,6> }
 @group(0) @binding(0) var<storage,read> field:array<Irradiance>;
 @group(0) @binding(1) var<storage,read> cells:array<vec4f>;
@@ -36,7 +65,7 @@ fn reflectCells(i:u32, secondaryOnly:bool) {
   if (c.a==1 && all(c.rgb==vec3f(0))) {
     let f = field[i];
     let phi = vec3f(f.faces[0].w,f.faces[1].w,f.faces[2].w);
-    reflected[i] = vec4f(albedo[i].rgb*phi/6.2831853,1);
+    reflected[i] = vec4f(albedo[i].rgb*(phi/6.2831853${solar ? ' + solarReflection(i)' : ''}),1);
   } else { reflected[i] = select(c,vec4f(0),secondaryOnly); }
 }
 
@@ -79,7 +108,8 @@ export async function createKernels(device) {
     ])),
     ...(await pipelines(device, coneShader, ['seed', 'reduce', 'integrate', 'integrateAligned'])),
     ...(await pipelines(device, sweep, ['trace', 'gather'])),
-    ...(await pipelines(device, resolve, ['bounce', 'bounceOnly', 'bounceSplit', 'publish'])),
+    sun: await pipelines(device, resolve(true), ['bounce', 'bounceOnly', 'bounceSplit']),
+    ...(await pipelines(device, resolve(false), ['bounce', 'bounceOnly', 'bounceSplit', 'publish'])),
   }
 }
 
@@ -179,11 +209,11 @@ export class Volume {
       usage: GPUTextureUsage.TEXTURE_BINDING | GPUTextureUsage.STORAGE_BINDING,
     })
     this.view = this.atlas.createView()
-    const step = (name, buffers, groups) => {
-      const pipeline = kernels[name]
+    const step = (name, buffers, groups, solar = false) => {
+      const pipeline = (solar ? kernels.sun : kernels)[name]
       const entries = Object.entries(buffers).map(([key, b]) => ({
         binding: +key,
-        resource: b === this.view ? b : { buffer: b },
+        resource: b.size ? { buffer: b } : b,
       }))
       const bindings = device.createBindGroup({ layout: pipeline.getBindGroupLayout(0), entries })
       return pass => {
@@ -195,11 +225,17 @@ export class Volume {
     if (cones) scheduleCones(this, kernels, order, reflected, alloc)
     else if (order) scheduleSweep(this, order, reflected, alloc, step)
     else this.scheduleHierarchy(reflected, alloc, step)
-    this.bounce = step(
-      this.split ? 'bounceSplit' : hybrid ? 'bounceOnly' : 'bounce',
-      { 0: this.field, 1: this.cells, 2: this.albedo, 4: reflected },
-      [n ** 3 / 64],
-    )
+    const entry = this.split ? 'bounceSplit' : hybrid ? 'bounceOnly' : 'bounce'
+    const inputs = { 0: this.field, 1: this.cells, 2: this.albedo, 4: reflected }
+    const groups = [n ** 3 / 64]
+    const lamps = step(entry, inputs, groups)
+    this.bounce = lamps
+    this.bindSun = sources => {
+      this.bounce =
+        sources.sunMap && !this.surfaceRays
+          ? step(entry, { ...inputs, 5: sources.lights, 14: sources.sunView }, groups, true)
+          : lamps
+    }
     this.publish = step('publish', { 0: this.field, 3: this.view }, [n / 4, n / 4, n / 4])
     this.bytes = this.buffers.reduce((acc, b) => acc + b.size, 0) + n ** 3 * 6 * 8
     if (cones) {

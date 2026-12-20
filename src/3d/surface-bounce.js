@@ -207,14 +207,16 @@ export class SurfaceBounce {
     )
   }
   encode(encoder, bounce) {
-    const { lights, mask, period, reset, sun } = this.frame
+    const { lights, mask, period, reset, sun, moving } = this.frame
     if (![1, 2, 4].includes(period)) throw RangeError('Use a one, two or four frame refresh period')
-    const full = reset || this.period !== period || this.enabled !== bounce
+    const sunChanged = sun?.some((v, i) => v !== this.previousSun?.[i])
+    this.previousSun = sun
+    const full = reset || sunChanged || this.period !== period || this.enabled !== bounce
     this.period = period
     this.enabled = bounce
     const { first, stride, bits } = this.tracker.step(lights, mask, period, full)
     if (sun) {
-      bits.fill(0xffffffff)
+      if (moving) bits.fill(0xffffffff)
       new Float32Array(this.config.buffer, 80).set(sun)
     }
     if (!full && (!bounce || !bits.some(Boolean))) return

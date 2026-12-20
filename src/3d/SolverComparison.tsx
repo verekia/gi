@@ -212,9 +212,10 @@ export function SolverComparison() {
           except APV. CPU setup and display time are excluded.
         </p>
         <p>
-          One bounce, Smooth bloom, AO off. Download sizes cover the default baked lighting for this scene. APV file
-          transfer and decoding are excluded from GPU times. Split uses 64 mesh shadows ranked by lamp power and voxel
-          cones for bounce. Live SH and Surface links use the shared grid. Image sweep uses a 512 × 288 light image.
+          One bounce, Smooth bloom, AO and sun off. Daylight adds a shared shadow map of about 16 MiB. Download sizes
+          cover the default baked lighting for this scene. APV file transfer and decoding are excluded from GPU times.
+          Split uses 64 mesh shadows ranked by lamp power and voxel cones for bounce. Live SH and Surface links use the
+          shared grid. Image sweep uses a 512 × 288 light image.
         </p>
         <p>
           RAM counts the lighting data held in CPU typed arrays. VRAM estimates GPU lighting buffers and textures. Both

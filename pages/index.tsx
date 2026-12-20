@@ -342,6 +342,16 @@ export default function Lab({ initialScene = 'citadel' }: { initialScene?: strin
           paths between walls instead. The walls pick up changes from shadowed lamps over one, two or four frames. Other
           lamps still light the scene directly. Slower refresh can leave a short trail behind fast lights.
         </p>
+        <h3>Sunlight</h3>
+        <p>
+          Move <strong>Time of day</strong> to sweep shadows across a scene. Set <strong>Sun strength</strong> to zero
+          for lamps alone, or turn down the lamps to see sunlight bounce off the walls. Each scene remembers your
+          settings until you reload.
+        </p>
+        <p>
+          The sun casts detailed shadows in every method. Live methods also reflect sunlight when bounce is on. Baked
+          APV keeps its saved lamp bounce as the sun moves.
+        </p>
         <h3>Sunlit harbor</h3>
         <p>
           Drag the time slider to move the sun. Watch the ferry cast a shadow across the water. The sun and 24 lamps

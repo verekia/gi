@@ -1,3 +1,4 @@
+import { sunlight } from '../src/3d/sun.js'
 import { Renderer, camera } from '../src/3d/render.js'
 import { LightPass } from '../src/3d/lights.js'
 import { Volume, sampling } from '../src/3d/volume.js'
@@ -58,7 +59,47 @@ export async function checkHarbor(device, kernels, check) {
     scene.sun[3] = 0
     const night = draw(true)
     check('Removing the sun clears direct and cached light', !night.some((v, i) => i % 4 !== 3 && v > 2))
-    renderer.shadows.dispose()
+    // A static level shares one depth map across frames. Confirm that a
+    // strength change reuses it and a different direction replaces it.
+    const city = buildScene('citadel', 16)
+    const sweep = new Volume(device, kernels, 16, sampling('game', 16, 'sweep'))
+    city.sun = sunlight(10, 1)
+    emit.setScene(city, sweep)
+    renderer.setScene(city, sweep, emit)
+    const overview = camera(0.32, 0.55, 158, width / height, [48, 17, 48])
+    function renderCity(bounce) {
+      const encoder = device.createCommandEncoder()
+      emit.encode(encoder, [])
+      sweep.encodeGPU(encoder, bounce)
+      renderer.encode(encoder, overview, [], [16, 0.44, 1, 0])
+      device.queue.submit([encoder.finish()])
+      copy.drawImage(canvas, 0, 0)
+      return copy.getImageData(0, 0, width, height).data
+    }
+    const morning = renderCity(false)
+    const direction = renderer.staticSun.lastDirection
+    const reflected = renderCity(true)
+    check(
+      'Citadel reflects the sun without lamp light',
+      reflected.some((v, i) => i % 4 === 0 && v > morning[i] + 5),
+    )
+    city.sun = sunlight(10, 2)
+    renderCity(false)
+    check('Sun intensity reuses static depth', direction === renderer.staticSun.lastDirection)
+    city.sun = sunlight(16, 1)
+    const evening = renderCity(false)
+    check(
+      'Changing time moves sun shadows',
+      direction !== renderer.staticSun.lastDirection && morning.some((v, i) => v > evening[i] + 60),
+    )
+    city.sun = [0, 0, 0, 0]
+    const off = renderCity(true)
+    check(
+      'Citadel clears solar bounce at zero strength',
+      off.every((v, i) => i % 4 === 3 || v < 45),
+    )
+    sweep.dispose()
+    renderer.staticSun.texture.destroy()
   } finally {
     volume.dispose()
     canvas.remove()

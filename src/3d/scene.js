@@ -1,4 +1,5 @@
-import { harbor, ferry, sunlight } from './harbor.js'
+import { sunlight } from './sun.js'
+import { harbor, ferry } from './harbor.js'
 import { Columns } from './columns.js'
 import { coverageScale } from './lights.js'
 import { citadel } from './citadel.js'

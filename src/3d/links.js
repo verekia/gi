@@ -1,3 +1,4 @@
+import { sunColor } from './sun.js'
 // Store a hit on the surface lightmap instead of storing a ray's color.
 // Geometry is static. Lighting, including visibility from lamps, can change.
 export function triangleBins(mesh, extent, n) {
@@ -48,7 +49,7 @@ export function linkDirections(count, phase) {
 }
 
 export const linkTrace = `
-struct Params { n:u32, count:u32, scale:f32, stride:u32, recycle:u32 }
+struct Params { n:u32, count:u32, scale:f32, stride:u32, recycle:u32, sunHeight:f32 }
 @group(0) @binding(0) var<uniform> params:Params;
 @group(0) @binding(1) var<storage,read> dirs:array<vec4f>;
 @group(0) @binding(2) var<storage,read> bins:array<u32>;
@@ -125,6 +126,7 @@ fn castLink(p:vec3f,d:vec3f,edge:bool,link:u32)->vec2u{
 }
 `
 const shader =
+  sunColor +
   linkTrace +
   `
 fn hitTest(p:vec3f,d:vec3f,edge:bool,link:u32)->u32{
@@ -188,6 +190,7 @@ fn reflectAgain(@builtin(global_invocation_id) id:vec3u){project(id,true);}
 fn project(id:vec3u,recycle:bool){
   let n=params.n;
   let i=dot(id,vec3u(1,n,n*n));
+  let tint=select(vec3f(0),sunlightColor(params.sunHeight),params.sunHeight>0.);
   var sum:array<vec3f,6>;
   for(var j=0u;j<params.count;j++){
     let hit=links[i*params.count+j];
@@ -196,7 +199,8 @@ fn project(id:vec3u,recycle:bool){
     let coord=vec2u(pixel%params.stride,pixel/params.stride);
     let albedo=vec3f(vec3u(hit>>28,hit>>24,hit>>20)&vec3u(15))/15.;
     let ray=dirs[rayIndex(id,j)];
-    var incoming=textureLoad(directMap,coord,0).rgb;
+    let direct=textureLoad(directMap,coord,0);
+    var incoming=direct.rgb+tint*direct.a;
     if(recycle){
       // Replace the field with T(direct + previous / pi). Adding the
       // previous field to the output would count the first bounce twice.
@@ -275,7 +279,10 @@ export class SurfaceLinks {
     // adds a parallel table of probe addresses after the masks.
     const settings = new Uint32Array([n, count, 0, width, Number(this.canRecycle), 0, 0, 0])
     new Float32Array(settings.buffer)[2] = scene.extent / n
-    const params = buffer(settings, GPUBufferUsage.UNIFORM)
+    const params = buffer(settings, GPUBufferUsage.UNIFORM | GPUBufferUsage.COPY_DST)
+    this.solarParams = params
+    this.scene = scene
+    this.sunHeight = 0
     const records = new Float32Array(8 * count * 4)
     for (let j = 0; j < 8; j++) records.set(linkDirections(count, this.filtered ? j : undefined), 4 * count * j)
     const rays = buffer(records)
@@ -330,6 +337,11 @@ export class SurfaceLinks {
   }
   encodeGPU(encoder, bounce) {
     if (bounce) {
+      const height = this.scene.sun?.[1] ?? 0
+      if (height !== this.sunHeight) {
+        this.device.queue.writeBuffer(this.solarParams, 20, new Float32Array([height]))
+        this.sunHeight = height
+      }
       if (this.reflections > 1 && !this.canRecycle) throw Error('Rebuild the links before adding reflections')
       this.gather(encoder)
       if (this.filtered) this.filter(encoder)

@@ -1,4 +1,4 @@
-import { sunPipeline, sunColor, solarLighting, skyBackground } from './sun.js'
+import { SunMap, sunPipeline, sunMaterial, skyBackground } from './sun.js'
 import { SurfaceBounce, surfacePipelines } from './surface-bounce.js'
 import { probePipelines } from './probes.js'
 import { materialPipelines } from './pbr.js'
@@ -79,8 +79,8 @@ fn project(pos:vec3f, normal:vec3f, m:vec3f, index:u32) -> Vertex {
 }
 ${image ? imageLighting : volumeLighting}
 ${cached ? cachedLighting : hybrid ? directLighting : ''}
-${sparse ? '@group(0) @binding(' + (cached ? 7 : 10) + ') var bounceMap:texture_2d<f32>; @group(0) @binding(8) var<storage,read> receiverUV:array<vec2f>;' : ''}
-${sparse && !cached ? sunColor + solarLighting(9) : ''}
+${sparse ? '@group(0) @binding(' + (cached ? 7 : 9) + ') var bounceMap:texture_2d<f32>; @group(0) @binding(8) var<storage,read> receiverUV:array<vec2f>;' : ''}
+${sunMaterial}
 fn hash(p:vec3f) -> f32 {
   var q = fract(p*.1031);
   q += dot(q,q.yzx+33.33);
@@ -112,17 +112,18 @@ fn shade(i:Vertex, ambient:f32) -> vec4f {
   let illumination = sample.rgb;
   let contact = ambient*sample.a;`
       : `${sparse ? 'let bounce=textureSampleLevel(bounceMap,linearSampler,i.bounceUV,0);' : ''}
-  let illumination = lighting(i.world,n)/3.14159265${cached ? ' + textureSampleLevel(directMap,linearSampler,i.chart,0).rgb' : hybrid ? ' + direct(i.world,n)' : ''}${sparse ? ' + bounce.rgb' : ''}${sparse && !cached ? ' + sunlightColor(sources.sun.y)*daylight(i.world,n)' : ''};
+  let illumination = lighting(i.world,n)/3.14159265${cached ? ' + textureSampleLevel(directMap,linearSampler,i.chart,0).rgb' : hybrid ? ' + direct(i.world,n)' : ''}${sparse ? ' + bounce.rgb' : ''};
   let contact = ambient;`
   }
+  let lit=illumination+sunlightColor(sources.sun.y)*daylight(i.world,n);
   let sky = 0.15+0.68*max(0.0,dot(n,normalize(vec3f(-.4,1,.3))))+0.15*n.y;
   let base = vec3f(.17,.21,.3)*sky*v.skyFill${sparse && !cached ? '*bounce.a' : ''};
   let grain = 0.94+0.12*hash(floor(i.world*15));
   let surface = i.material*grain;
   // The field combines direct and bounced radiance. Limit additional
   // attenuation there and apply the full occlusion to the unshadowed sky.
-  var rgb = surface*(illumination*mix(1.0,contact,.8)+base*contact);
-  if (v.params.z==1) { rgb = illumination; }
+  var rgb = surface*(lit*mix(1.0,contact,.8)+base*contact);
+  if (v.params.z==1) { rgb = lit; }
   return vec4f(rgb*v.params.y,1);
 }
 `
@@ -348,6 +349,8 @@ export class Renderer {
         multisample: { count: 4 },
       })
     renderer.draw = await pipeline('vertex', 'material', meshBuffers)
+    renderer.sunDepth = await sunPipeline(device, lightTypes)
+    renderer.sunSampler = device.createSampler({ compare: 'less-equal', magFilter: 'linear', minFilter: 'linear' })
     const uvBuffers = [
       ...meshBuffers,
       { arrayStride: 8, attributes: [{ shaderLocation: 3, offset: 0, format: 'float32x2' }] },
@@ -389,13 +392,12 @@ export class Renderer {
       // Forward shade every outdoor receiver, including moving meshes. Only
       // indirect light reads the low-density cache in this scene.
       const harborShader = device.createShaderModule({ code: geometry(false, true, false, true) })
-      const [sun, outdoor, draw] = await Promise.all([
-        sunPipeline(device, lightTypes),
+      const [outdoor, draw] = await Promise.all([
         cachePipeline(device, false, true),
         pipeline('vertex', 'material', meshBuffers, harborShader),
       ])
       renderer.outdoorDraw = draw
-      Object.assign(renderer.shadowPipelines, { sun, outdoor })
+      Object.assign(renderer.shadowPipelines, { sun: renderer.sunDepth, outdoor })
     }
     renderer.prepareModels = async () => {
       if (renderer.materials) return
@@ -444,6 +446,11 @@ export class Renderer {
     return renderer
   }
 
+  bindScene(pipeline, ...resources) {
+    resources[11] = this.shadows?.environment?.view ?? this.sources.sunView
+    resources[12] = this.sunSampler
+    return this.bind(pipeline, ...resources)
+  }
   bind(pipeline, ...resources) {
     const entries = resources.map((resource, binding) => ({ binding, resource })).filter(e => e.resource)
     return this.device.createBindGroup({ layout: pipeline.getBindGroupLayout(0), entries })
@@ -470,6 +477,15 @@ export class Renderer {
       this.shadows?.dispose()
       this.shadows = null
     }
+    if (this.scene !== scene || this.sources !== sources) {
+      this.staticSun?.texture.destroy()
+      this.staticSun =
+        scene.sun && !scene.motion
+          ? new SunMap(this.device, scene.model ? this.materials.sun : this.sunDepth, sources.lights, scene.model)
+          : null
+    }
+    sources.sunMap = this.staticSun
+    volume.bindSun?.(sources)
     if (volume.hybrid) this.shadows ??= new Shadows(this.device, this.shadowPipelines, scene, sources)
     if (volume.surfaceRays) {
       if (volume.surface?.cache !== this.shadows.cache || volume.surface.rays !== volume.surfaceRays) {
@@ -483,7 +499,7 @@ export class Renderer {
         ))
         bounce.cache = this.shadows.cache
         this.shadows.cache.resources = this.shadows.environment
-          ? [...this.shadows.resources, { buffer: bounce.uv }, this.shadows.environment.view, bounce.view]
+          ? [...this.shadows.resources, { buffer: bounce.uv }, bounce.view]
           : [this.shadows.cache.view, { buffer: this.shadows.cache.charts }, bounce.view, { buffer: bounce.uv }]
       }
     }
@@ -492,6 +508,7 @@ export class Renderer {
     this.mesh?.destroy()
     this.voxels?.destroy()
     this.mesh = scene.model ? null : this.upload(scene.mesh)
+    if (this.staticSun) this.staticSun.mesh = this.mesh
     this.voxels = scene.voxels ? this.upload(scene.voxels) : null
     if (this.scene !== scene) {
       this.map?.uv.destroy()
@@ -509,11 +526,11 @@ export class Renderer {
     this.resources = [{ buffer: this.options }, view, this.sampler, { buffer: this.sources.lights }]
     this.activeDraw = this.image ? this.imageDraw : this.shadows && !this.shadows.shared ? this.hybridDraw : this.draw
     this.extras = this.shadows?.resources ?? [this.image?.surface]
-    this.group = this.bind(this.activeDraw, ...this.resources, null, ...this.extras)
+    this.group = this.bindScene(this.activeDraw, ...this.resources, null, ...this.extras)
     if (this.scene.model) {
       const maps = this.scene.model.maps
       this.modelDraw = this.shadows ? this.materials.shadowed : this.materials.draw
-      this.modelGroup = this.bind(
+      this.modelGroup = this.bindScene(
         this.modelDraw,
         ...this.resources,
         null,
@@ -539,7 +556,12 @@ export class Renderer {
         )
     } else this.modelDraw = this.modelGroup = null
     if (this.shadows?.cache)
-      this.shadows.cache.drawGroup = this.bind(this.cacheDraw, ...this.resources, null, ...this.shadows.cache.resources)
+      this.shadows.cache.drawGroup = this.bindScene(
+        this.cacheDraw,
+        ...this.resources,
+        null,
+        ...this.shadows.cache.resources,
+      )
     if (this.map) this.map.group = this.mapGroup(this.map.texture)
     if (this.image && this.previewCanvas) {
       const canvas = this.previewCanvas
@@ -577,7 +599,7 @@ export class Renderer {
   }
 
   mapGroup(texture) {
-    return this.bind(
+    return this.bindScene(
       this.activeMapped,
       ...this.resources,
       texture.createView(),
@@ -685,6 +707,7 @@ export class Renderer {
     uniforms[15] = Number(smoothBloom)
     this.device.queue.writeBuffer(this.options, 0, new Float32Array(uniforms))
     if (this.image) {
+      this.staticSun?.encode(encoder, this.mesh, this.scene.sun)
       const { bounce, contacts, stamp, limit } = imageOptions
       if (this.image.resize(this.canvas.width, this.canvas.height, limit) || this.resources?.[1] !== this.image.view)
         this.bindLighting(this.image.view)

@@ -143,6 +143,9 @@ export class LightPass {
   constructor(device, pipelines) {
     this.device = device
     this.pipelines = pipelines
+    this.noSun = device
+      .createTexture({ size: [1, 1], format: 'depth24plus', usage: GPUTextureUsage.TEXTURE_BINDING })
+      .createView()
     this.header = 8 + maxLights / 32
     this.data = new Float32Array(this.header + 8 * maxLights)
     this.mask = new Uint32Array(this.data.buffer, 16, maxLights / 32)
@@ -154,6 +157,7 @@ export class LightPass {
   }
 
   setScene(scene, volume) {
+    this.sunMap = null
     this.ranked = false
     this.budget = undefined
     this.volume = volume
@@ -183,12 +187,17 @@ export class LightPass {
     this.groups = volume.n / 4
   }
 
+  get sunView() {
+    return this.sunMap?.view ?? this.noSun
+  }
+
   upload(lights, view) {
     if (lights.length > maxLights) throw RangeError('Too many lights')
     this.data.set(this.scene?.sun ?? [0, 0, 0, 0], this.header - 4)
     this.data[0] = lights.length
     this.data[1] = this.extent
     this.data[2] = minimumRadiusSquared(this.extent)
+    this.data[3] = Number(!!this.scene?.motion)
     const budget = this.volume?.split ? this.volume.shadowBudget : maxLights
     if (this.volume?.split) this.volume.hasFill = budget < lights.length
     const adaptive = !!(view && this.volume?.adaptive && budget < lights.length)
@@ -219,6 +228,7 @@ export class LightPass {
 
   encode(encoder, lights, timestampWrites, view) {
     this.upload(lights, view)
+    this.sunMap?.encode(encoder, this.sunMap.mesh, this.scene.sun)
     if (!this.group) return
     const pass = encoder.beginComputePass({ label: 'Inject moving lights', timestampWrites })
     pass.setPipeline(this.pipeline)

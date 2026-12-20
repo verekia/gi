@@ -1,4 +1,4 @@
-import { sunlight } from './harbor.js'
+import { sunlight, daylightPresets } from './sun.js'
 import { sceneFromURL, sceneURL, scenes } from './routes.js'
 import { models, loadModel, moveModelLight } from './models.js'
 import { lampKey, loadAPV } from './apv.js'
@@ -41,7 +41,7 @@ const presets = [
 if (params.get('bounce') === 'off') $('#bounce').checked = false
 // Presets only initialize the controls. Only switching scenes changes the URL.
 $('#scene').value = sceneFromURL(new URL(location.href))
-for (const key of ['strength', 'sky', 'intensity', 'sun', 'hour']) {
+for (const key of ['strength', 'sky', 'intensity']) {
   if (params.get(key)) $('#' + key).value = params.get(key)
 }
 const isCity = () => $('#scene').value === 'citadel'
@@ -52,6 +52,37 @@ const sparse = () =>
 const surfaceRays = { game: 16, quality: 32, full: 64 }
 const hasLightPicker = () => large() || !!model
 const lightCounts = new Map()
+const days = new Map()
+const sun = $('#sun'),
+  hour = $('#hour')
+function updateDay(event) {
+  updatePercent(sun)
+  const minutes = Math.round(+hour.value * 60)
+  hour.previousElementSibling.value = Math.floor(minutes / 60) + ':' + String(minutes % 60).padStart(2, '0')
+  hour.style.setProperty('--fill', (100 * (+hour.value - 6)) / 12 + '%')
+  days.set($('#scene').value, [hour.value, sun.value])
+  // Lamp-only starts need no 2048² depth map. Rebind on first enable,
+  // then keep the map for the rest of this visit, including A/B toggles.
+  if (event && +sun.value && !scene.sun) {
+    scene = { ...scene, sun: currentSun(scene.name) }
+    return build(false).catch(fail)
+  }
+  redraw(true)
+}
+function selectDay(name) {
+  const defaults = daylightPresets[name]
+  $('#dayControls').hidden = !defaults
+  if (!defaults) return
+  const [time, power] = days.get(name) ?? [params.get('hour') ?? defaults[0], params.get('sun') ?? defaults[1]]
+  hour.value = time
+  sun.value = power
+  updateDay()
+}
+function currentSun(name) {
+  if (!daylightPresets[name]) return undefined
+  if (!+sun.value) return [0, 0, 0, 0]
+  return sunlight(+hour.value, +sun.value / 100, name)
+}
 for (const control of presets) {
   const value = params.get(control.id)
   if ([...control.options].some(o => o.value === value)) control.value = value
@@ -314,8 +345,8 @@ function frame(time) {
   if (scene.motion) {
     if (running && scene.motion.move(elapsed))
       device.queue.writeBuffer(renderer.mesh, scene.motion.start * 4, scene.motion.vertices)
-    scene.sun = sunlight(+$('#hour').value, +$('#sun').value / 100)
   }
+  if (dirty && scene.sun) scene.sun = currentSun(scene.name)
   const cameraOnly = solver.baked && !dirty
   if (cameraOnly) stamp = timer?.start(time)
   if (image) {
@@ -481,7 +512,7 @@ function restrictControls(imported) {
     comparison.querySelector('[data-solver="' + value + '"]').disabled = option.disabled
   }
   if (algorithm.selectedOptions[0].disabled) algorithm.value = 'split'
-  $('#dayControls').hidden = !harbor()
+  selectDay($('#scene').value)
   const ao = $('#ao')
   ao.querySelector('[value="mesh"]').disabled = imported || harbor()
   if ((imported || harbor()) && ['mesh', 'horizon'].includes(ao.value)) ao.value = 'ssao'
@@ -707,6 +738,7 @@ async function build(reset) {
   if (reset || resize) {
     scene = model ? model.scene(n) : buildScene(name, n, image, shared ? 192 : 0)
     scene.name = name
+    if (+sun.value || harbor()) scene.sun = currentSun(name)
   }
   sources.setScene(scene, solver)
   renderer.setScene(scene, solver, sources, preset)
@@ -952,18 +984,8 @@ function interaction() {
   })
   $('#pick').addEventListener('change', () => controls(+$('#pick').value))
   $('#count').addEventListener('input', setCount)
-  const sun = $('#sun'),
-    hour = $('#hour')
-  function updateDay() {
-    updatePercent(sun)
-    const minutes = Math.round(+hour.value * 60)
-    hour.previousElementSibling.value = Math.floor(minutes / 60) + ':' + String(minutes % 60).padStart(2, '0')
-    hour.style.setProperty('--fill', (100 * (+hour.value - 6)) / 12 + '%')
-    redraw(true)
-  }
   sun.addEventListener('input', updateDay)
   hour.addEventListener('input', updateDay)
-  updateDay()
   budget.addEventListener('change', () => {
     if (sparse() && solver.surfaceOnly !== (+budget.value === 256)) return build(false).catch(fail)
     solver.shadowBudget = +budget.value

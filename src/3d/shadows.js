@@ -1,4 +1,4 @@
-import { solarLighting, SunMap } from './sun.js'
+import { solarFlux, solarLighting, SunMap } from './sun.js'
 import { shadowFaces, upload, models, movingLights, driftBounds } from './models.js'
 import { coordinates, layout } from './mesh-ao.js'
 import { lightTypes, maxLights } from './lights.js'
@@ -90,7 +90,7 @@ fn visible(delta:vec3f,n:vec3f,index:u32,contact:vec3f) -> f32 {
   // The first two lamps occupy the top row. Each lower row holds
   // four lamps at half resolution, with all six faces contiguous.
   let smaller=sources.info.y<=32. && index>=${movingLights}u;
-  let cols=select(${columns}u,${outdoorColumns}u,sources.sun.y>0.);
+  let cols=select(${columns}u,${outdoorColumns}u,sources.info.w>0.);
   let width=dims.x/select(select(12.,24.,smaller),f32(cols),sources.info.y>32.);
   let major=max(max(abs(delta.x),abs(delta.y)),abs(delta.z));
   // Move the receiver toward the lit side by roughly one texel to
@@ -122,7 +122,7 @@ fn visible(delta:vec3f,n:vec3f,index:u32,contact:vec3f) -> f32 {
   let projectionScale=sqrt(1.+tilt*tilt)/(1.+tilt);
   let shadowStep=2.*major/(width*projectionScale);
   let citySpacing=clamp(.8*cacheStep/shadowStep,min(1.,dot(contact,contact)),1.6);
-  let spacing=select(1.4,citySpacing,sources.info.y>32. && sources.sun.y==0.);
+  let spacing=select(1.4,citySpacing,sources.info.y>32. && sources.info.w==0.);
   // On a slope, neighboring rays can hit the receiver itself closer
   // to the lamp. Inverse depth is linear on a plane. Transform its
   // gradient by the inverse transpose of the shadow projection and
@@ -218,7 +218,7 @@ fn shade(@builtin(global_invocation_id) id:vec3u){
   let width=textureDimensions(outMap).x;
   let xy=vec2u(pixel%width,pixel/width);
   let direct=surfaceLight(p,n,vec3f(0));
-  textureStore(outMap,xy,vec4f(direct,1));
+  textureStore(outMap,xy,vec4f(direct,incidentSun(p,n)));
 }
 `
 const cacheShader = outdoor =>
@@ -229,7 +229,7 @@ const cacheShader = outdoor =>
 @group(0) @binding(3) var<uniform> sources:Sources;
 ` +
   directLighting +
-  (outdoor ? solarLighting(8) : '') +
+  (outdoor ? solarLighting(8, 'comparison') : solarFlux) +
   `
 struct Surface {
   @builtin(position) clip:vec4f,
@@ -249,7 +249,7 @@ struct Surface {
   let contact=i.contact.xyz*(1.-smoothstep(1.,1.5,abs(offset)));
   let n=normalize(i.normal);
   let tangent=contact-n*dot(n,contact);
-  return vec4f(surfaceLight(i.world+tangent*offset*texel,n,contact),${outdoor ? 'daylight(i.world,n)' : '0.'});
+  return vec4f(surfaceLight(i.world+tangent*offset*texel,n,contact),${outdoor ? 'daylight(i.world,n)' : 'incidentSun(i.world,n)'});
 }
 `
 
@@ -303,6 +303,7 @@ class SurfaceCache {
       inputs[0].resource.buffer = this.points
       inputs.push({ binding: 1, resource: this.view })
     }
+    if (!sources.scene?.motion) inputs.push({ binding: 14, resource: sources.sunView })
     this.charts.unmap()
     this.resources = [this.view, { buffer: this.charts }]
     this.group = device.createBindGroup({
@@ -352,7 +353,7 @@ class SurfaceCache {
 
 export function cachePipeline(device, shared, outdoor = false) {
   if (shared) {
-    const module = device.createShaderModule({ code: lightTypes + sharedLighting + gatherSurface })
+    const module = device.createShaderModule({ code: lightTypes + sharedLighting + solarFlux + gatherSurface })
     return device.createComputePipelineAsync({ layout: 'auto', compute: { module, entryPoint: 'shade' } })
   }
   const cacheModule = device.createShaderModule({ code: cacheShader(outdoor) })
@@ -529,15 +530,15 @@ export class Shadows {
       return
     }
     if (this.city) this.casters = bounds(scene)
-    this.columns = scene.sun ? outdoorColumns : columns
-    this.capacity = scene.sun ? 24 : this.city ? maxLights : this.model ? models[this.model.name].lamps.length : 2
+    this.columns = scene.motion ? outdoorColumns : columns
+    this.capacity = scene.motion ? 24 : this.city ? maxLights : this.model ? models[this.model.name].lamps.length : 2
     // Model levels share one atlas. Preserve stationary shadow maps
     // between frames, including when their intensity or RGB changes.
     this.lastPositions = this.model ? [] : null
     const rows = this.city
       ? Math.ceil((6 * this.capacity) / this.columns)
       : 1 + Math.ceil((this.capacity - movingLights) / 4) * 0.5
-    this.width = scene.sun ? 160 : this.city ? 64 : 640
+    this.width = scene.motion ? 160 : this.city ? 64 : 640
     this.texture = device.createTexture({
       size: [this.width * (this.city ? this.columns : 12), this.width * rows],
       format: 'depth24plus',
@@ -553,7 +554,7 @@ export class Shadows {
       device.createSampler({ compare: 'less-equal', magFilter: 'linear', minFilter: 'linear' }),
       { buffer: this.blocks },
     ]
-    if (scene.sun) this.environment = new SunMap(device, pipelines.sun, sources.lights)
+    if (scene.motion) this.environment = new SunMap(device, pipelines.sun, sources.lights)
     if (this.city || this.linked || this.sparse)
       this.cache = new SurfaceCache(
         device,
@@ -574,6 +575,7 @@ export class Shadows {
         period: volume.period ?? 1,
         reset: !dt,
         sun: this.sources.scene.sun,
+        moving: !!this.environment,
       }
     if (lights.length > this.capacity) throw RangeError('Shadow atlas capacity exceeded')
     const compute = encoder.beginComputePass({ label: 'Cluster direct lamps', timestampWrites })

@@ -1,3 +1,4 @@
+import { sunColor, solarFlux } from './sun.js'
 import { lightTypes } from './lights.js'
 import { linkDirections } from './links.js'
 import { directLighting, sharedLighting } from './shadows.js'
@@ -129,7 +130,9 @@ fn relightFaces(@builtin(global_invocation_id) id:vec3u){
   var normal=vec3f(0);
   normal[(key%6)/2]=select(1.,-1.,key%2==1);
   let p=vec3f(vec3u(cell%n,(cell/n)%n,cell/(n*n)))+.5+.6*normal;
-  radiance[i]=vec4f(surface.rgb*direct(p*(sources.info.y/f32(n)),normal),0.);
+  let world=p*(sources.info.y/f32(n));
+  let solar=sunlightColor(sources.sun.y)*incidentSun(world,normal);
+  radiance[i]=vec4f(surface.rgb*(direct(world,normal)+solar),0.);
 }
 
 @compute @workgroup_size(64)
@@ -195,7 +198,9 @@ fn clearSH(@builtin(global_invocation_id) id:vec3u){
 `
 
 export async function probePipelines(device, shared = false) {
-  const module = device.createShaderModule({ code: lightTypes + (shared ? sharedLighting : directLighting) + shader })
+  const module = device.createShaderModule({
+    code: lightTypes + solarFlux + sunColor + (shared ? sharedLighting : directLighting) + shader,
+  })
   const errors = (await module.getCompilationInfo()).messages.filter(m => m.type === 'error')
   if (errors.length) throw Error(errors.map(m => m.lineNum + ' ' + m.message).join('\n'))
   const names = shared ? ['relightFaces'] : ['traceProbes', 'relightFaces', 'projectSH', 'resolveSH', 'clearSH']
@@ -291,7 +296,16 @@ export class ProbeVolume {
     const [depth, sampler, blocks] = shadows.gridResources ?? shadows.resources
     this.relight = bind(
       this.shared ? 'relightGrid' : 'relightFaces',
-      { 0: cfg, 1: alloc(faces), 2: light, 3: { buffer: shadows.sources.lights }, 5: depth, 6: sampler, 7: blocks },
+      {
+        0: cfg,
+        1: alloc(faces),
+        2: light,
+        3: { buffer: shadows.sources.lights },
+        5: depth,
+        6: sampler,
+        7: blocks,
+        14: this.baked ? shadows.sources.noSun : shadows.sources.sunView,
+      },
       [Math.ceil((faces.length / 4 - 1) / 64)],
     )
     this.project = bind('projectSH', { ...paths, 2: light, 11: sh }, [Math.ceil(count / 64)])
