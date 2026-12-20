@@ -141,7 +141,7 @@ export class LightPass {
     this.extent = scene.extent
     this.n = volume.n
     this.solids?.destroy()
-    if (scene.columns) {
+    if (scene.columns || volume.links) {
       this.solids = null
       this.group = null
       return
@@ -192,6 +192,7 @@ export class LightPass {
 
   encode(encoder, lights, timestampWrites) {
     this.upload(lights)
+    if (this.volume.links) return
     const pass = encoder.beginComputePass({ label: 'Inject moving lights', timestampWrites })
     pass.setPipeline(this.pipeline)
     pass.setBindGroup(0, this.group)

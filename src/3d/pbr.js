@@ -1,0 +1,159 @@
+import { lightTypes } from './lights.js'
+import { mappedVisibility } from './shadows.js'
+
+const buffers = [
+  {
+    arrayStride: 24,
+    attributes: ['uint16x4', 'snorm8x4', 'snorm8x4', 'float32x2'].map((format, shaderLocation) => ({
+      format,
+      shaderLocation,
+      offset: [0, 8, 12, 16][shaderLocation],
+    })),
+  },
+]
+
+export const materialCode = `
+struct Surface { color:vec3f,normal:vec3f,metal:f32,rough:f32 }
+fn surface(base:vec4f,packed:vec4f,normal:vec3f,tangent:vec4f)->Surface{
+  let n=normalize(normal);
+  // A missing tangent or a collapsed UV seam has no usable basis.
+  // Keep the vertex normal instead of normalizing a zero-length vector.
+  let axis=tangent.xyz-n*dot(tangent.xyz,n);
+  if(!(dot(axis,axis)>1e-6) || abs(tangent.w)<.01){
+    return Surface(pow(base.rgb,vec3f(2.2)),n,packed.b,max(.12,packed.a));
+  }
+  let t=normalize(axis);
+  let b=cross(n,t)*sign(tangent.w);
+  let xy=packed.xy*2.-1.;
+  let ns=normalize(mat3x3f(t,b,n)*vec3f(xy,sqrt(max(0.,1.-dot(xy,xy)))));
+  return Surface(pow(base.rgb,vec3f(2.2)),ns,packed.b,max(.12,packed.a));
+}
+fn diffuse(s:Surface)->vec3f{return s.color*(1.-s.metal);}
+fn fresnel(s:Surface,cosine:f32)->vec3f{
+  let f=mix(vec3f(.04),s.color,s.metal);
+  return f+(1.-f)*pow(1.-saturate(cosine),5.);
+}
+// GGX distribution, Smith masking and Schlick Fresnel. The light units
+// include pi, so a white Lambertian returns the incident illumination.
+fn brdf(s:Surface,v:vec3f,l:vec3f)->vec3f{
+  let h=normalize(v+l);
+  let nv=max(.001,dot(s.normal,v));
+  let nl=max(.001,dot(s.normal,l));
+  let nh=saturate(dot(s.normal,h));
+  let a2=pow(s.rough,4.);
+  let d=nh*nh*(a2-1.)+1.;
+  let vis=.5/max(.00001,nl*sqrt(nv*nv*(1.-a2)+a2)+nv*sqrt(nl*nl*(1.-a2)+a2));
+  let f=fresnel(s,dot(v,h));
+  return diffuse(s)*(1.-f)+f*(a2*vis/(d*d));
+}
+fn skyLight(n:vec3f,level:f32)->vec3f{
+  let sky=.15+.68*max(0.,dot(n,normalize(vec3f(-.4,1,.3))))+.15*n.y;
+  return vec3f(.17,.21,.3)*sky*level;
+}
+`
+const input = `
+struct Input {
+ @location(0) pos:vec4u,@location(1) normal:vec4f,@location(2) tangent:vec4f,@location(3) uv:vec2f
+}
+struct V {
+ @builtin(position) clip:vec4f,@location(0) world:vec3f,@location(1) n:vec3f,@location(2) t:vec4f,
+ @location(3) uv:vec2f,@location(4) @interpolate(flat) layer:u32
+}
+fn vertex(i:Input)->V{
+ var o:V;
+ o.world=vec3f(i.pos.xyz)*(32./65535.);
+ o.n=i.normal.xyz;o.t=i.tangent;o.uv=i.uv;o.layer=i.pos.w;
+ return o;
+}
+@group(0) @binding(8) var baseMap:texture_2d_array<f32>;
+@group(0) @binding(9) var detailMap:texture_2d_array<f32>;
+@group(0) @binding(10) var repeatSampler:sampler;
+`
+export async function materialPipelines(device, volumeLighting) {
+  const direct = `
+  for(var j=0u;j<u32(sources.info.x);j++){
+    let lamp=sources.items[j];
+    let delta=lamp.sphere.xyz-i.world;
+    let l=normalize(delta);
+    let cosine=dot(n,l);
+    if(cosine<=0. || dot(normal,l)<=0.){continue;}
+    let attenuation=min(1.,max(lamp.sphere.w*lamp.sphere.w,sources.info.z)/max(.0001,dot(delta,delta)));
+    color+=lamp.color.rgb*(cosine*attenuation*visible(-delta,normal,j,vec3f(0)))*brdf(s,eye,l);
+  }
+ `
+  const code = hybrid =>
+    lightTypes +
+    materialCode +
+    input +
+    mappedVisibility +
+    volumeLighting +
+    `
+struct View {
+ eye:vec4f,right:vec4f,up:vec4f,forward:vec4f,params:vec4f,contact:vec4f,skyFill:f32,clipNear:f32
+}
+@group(0) @binding(0) var<uniform> v:View;
+@group(0) @binding(1) var light:texture_3d<f32>;
+@group(0) @binding(2) var linearSampler:sampler;
+@group(0) @binding(3) var<uniform> sources:Sources;
+
+@vertex fn depthVertex(i:Input,@builtin(instance_index) face:u32)->V{
+ var o=vertex(i);
+ let d=local(o.world-sources.items[face/6].sphere.xyz,(face%6)/2);
+ let z=select(d.z,-d.z,(face&1)!=0);
+ let xy=shadowProject(d.xy);
+ o.clip=vec4f(xy.x,-xy.y,z-near,z);
+ return o;
+}
+@fragment fn depthFragment(i:V){
+ if(textureSample(baseMap,repeatSampler,i.uv,i.layer).a<.5){discard;}
+}
+@vertex fn draw(i:Input)->V{
+ var o=vertex(i);
+ let d=o.world-v.eye.xyz;
+ let z=dot(d,v.forward.xyz);
+ o.clip=vec4f(dot(d,v.right.xyz)*v.right.w,dot(d,v.up.xyz)*v.up.w,(z-v.clipNear)*160./(160.-v.clipNear),z);
+ return o;
+}
+fn shade(i:V)->vec4f{
+ let base=textureSample(baseMap,repeatSampler,i.uv,i.layer);
+ let detail=textureSample(detailMap,repeatSampler,i.uv,i.layer);
+ if(base.a<.5){discard;}
+ let eye=normalize(v.eye.xyz-i.world);
+ let normal=normalize(i.n)*select(-1.,1.,dot(eye,i.n)>0.);
+ var s=surface(base,detail,normal,i.t);
+ if(v.params.z==1.){s=Surface(vec3f(1),normal,0.,1.);}
+ let n=s.normal;
+ let indirect=lighting(i.world,n)/3.14159265;
+ let sky=select(skyLight(n,v.skyFill*2.5),vec3f(0),v.params.z==1.);
+ var color=diffuse(s)*(sky+indirect);
+ let f=fresnel(s,dot(n,eye));
+ color+=f*(sky+indirect)*(.5-.3*s.rough);
+${hybrid ? direct : ''}
+ return vec4f(color*v.params.y,1);
+}
+@fragment fn material(i:V)->@location(0) vec4f{return shade(i);}
+`
+  const make = async (source, depth = false) => {
+    const module = device.createShaderModule({ code: source })
+    const errors = (await module.getCompilationInfo()).messages.filter(m => m.type === 'error')
+    if (errors.length) throw Error(errors.map(m => m.lineNum + ' ' + m.message).join('\n'))
+    return device.createRenderPipelineAsync({
+      layout: 'auto',
+      vertex: { module, entryPoint: depth ? 'depthVertex' : 'draw', buffers },
+      fragment: {
+        module,
+        entryPoint: depth ? 'depthFragment' : 'material',
+        targets: depth ? [] : [{ format: 'rgba16float' }],
+      },
+      depthStencil: {
+        format: 'depth24plus',
+        depthWriteEnabled: true,
+        depthCompare: 'less',
+        depthBiasSlopeScale: depth ? 1.2 : 0,
+      },
+      multisample: { count: depth ? 1 : 4 },
+    })
+  }
+  const [draw, shadowed, depth] = await Promise.all([make(code(false)), make(code(true)), make(code(true), true)])
+  return { draw, shadowed, depth }
+}

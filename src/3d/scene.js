@@ -10,7 +10,7 @@ const slate = [0.21, 0.23, 0.27]
 const bronze = [0.59, 0.34, 0.13]
 const mul = (color, t) => color.map(c => c * t)
 
-function mesh() {
+export function mesh() {
   const vertices = []
   function quad(a, b, c, d, n, color) {
     for (const v of [a, b, c, a, c, d]) vertices.push(...v, ...n, ...color)
@@ -49,9 +49,12 @@ export function sphere(steps = 10) {
   return new Float32Array(vertices)
 }
 
-export function buildScene(name, n, stream = false) {
+export function buildScene(name, n, stream = false, blockerSize = 0) {
   const extent = name === 'citadel' ? 96 : 32
   const scale = n / extent
+  // The shared visibility experiment needs only a byte of occupancy
+  // at the finer scale. Avoid building a second mesh or lighting field.
+  const blockers = blockerSize ? new Uint8Array(blockerSize ** 3) : null
   const model = mesh()
   // Only closed boxes can safely omit their far faces in lamp views.
   const boxStarts = []
@@ -60,6 +63,20 @@ export function buildScene(name, n, stream = false) {
   const albedo = stream ? null : new Float32Array(cells.length)
   const id = (x, y, z) => 4 * (x + n * (y + n * z))
   function solid(x, y, z, w, h, d, color, inside) {
+    if (blockers) {
+      const s = blockerSize / extent
+      const low = [x, y, z].map(a => Math.max(0, Math.ceil(a * s - 0.5)))
+      const high = [x + w, y + h, z + d].map(a => Math.min(blockerSize, Math.ceil(a * s - 0.5)))
+      for (let k = low[2]; k < high[2]; k++)
+        for (let j = low[1]; j < high[1]; j++) {
+          const row = blockerSize * (j + blockerSize * k)
+          if (!inside) blockers.fill(255, row + low[0], row + high[0])
+          else
+            for (let i = low[0]; i < high[0]; i++) {
+              if (inside((i + 0.5) / s, (j + 0.5) / s, (k + 0.5) / s)) blockers[row + i] = 255
+            }
+        }
+    }
     const lo = [x, y, z].map(v => Math.max(0, Math.ceil(v * scale - 0.5)))
     const hi = [x + w, y + h, z + d].map(v => Math.min(n, Math.ceil(v * scale - 0.5)))
     for (let k = lo[2]; k < hi[2]; k++)
@@ -232,6 +249,8 @@ export function buildScene(name, n, stream = false) {
   return {
     extent,
     boxStarts,
+    blockers,
+    blockerSize,
     cells,
     albedo,
     update,

@@ -17,6 +17,15 @@ export default function Lab() {
             aria-label="Drag to orbit, drag with the middle or right button or use two fingers to pan, scroll or pinch to zoom"
             tabIndex={0}
           ></canvas>
+          <div id="referenceOverlay" hidden>
+            <canvas id="referenceCanvas" aria-label="Path-traced reference" />
+            <div id="divider"></div>
+            <div id="wipe">
+              <span>Real time</span>
+              <input id="splitView" aria-label="Comparison position" type="range" defaultValue="50" min="0" max="100" />
+              <span>Path traced</span>
+            </div>
+          </div>
           <div id="stats">
             <b></b>WebGPU<span></span>
             <output id="cost">Starting…</output>
@@ -54,9 +63,15 @@ export default function Lab() {
                 <option value="arcade">Stone arcade</option>
                 <option value="wells">Light wells</option>
                 <option value="room">Cornell room</option>
+                <option value="sponza">Sponza</option>
+                <option value="bistro">Bistro</option>
               </select>
               <i data-icon="down" />
             </div>
+            <p id="modelNote" hidden>
+              Textured mesh · Use Split or Hybrid for direct shadows and specular highlights. Surface links, Image sweep
+              and baked AO require the procedural scenes.
+            </p>
           </section>
           <section>
             <div className="row">
@@ -75,6 +90,27 @@ export default function Lab() {
                       {name}
                     </option>
                   ))}
+                </select>
+                <i data-icon="down" />
+              </div>
+            </div>
+            <div className="row" id="reflectionsRow" hidden>
+              <label htmlFor="reflections">Reflections</label>
+              <div className="picker small">
+                <select id="reflections" defaultValue="1">
+                  <option value="1">1 bounce</option>
+                  <option value="2">2 bounces</option>
+                  <option value="4">4 bounces</option>
+                </select>
+                <i data-icon="down" />
+              </div>
+            </div>
+            <div className="row" id="visibilityRow" hidden>
+              <label htmlFor="visibility">Shadows</label>
+              <div className="picker small">
+                <select id="visibility" defaultValue="grid">
+                  <option value="grid">Shared grid</option>
+                  <option value="mesh">Mesh maps</option>
                 </select>
                 <i data-icon="down" />
               </div>
@@ -106,6 +142,13 @@ export default function Lab() {
                 <i data-icon="down" />
               </div>
             </div>
+            <div className="row">
+              <label htmlFor="reference">Path reference</label>
+              <button id="reference" aria-pressed="false">
+                Trace frame
+              </button>
+            </div>
+            <output id="traceStatus" hidden></output>
             <div className="row">
               <label htmlFor="view">View</label>
               <div className="picker small">
@@ -184,6 +227,10 @@ export default function Lab() {
           </section>
           <section>
             <h2>Lights</h2>
+            <label className="row" id="markersRow" hidden>
+              <span>Show lamps</span>
+              <input type="checkbox" role="switch" id="markers" />
+            </label>
             <label className="range" id="many" hidden>
               Lights<output id="countLabel" htmlFor="count"></output>
               <input type="range" id="count" min="1" max="256" defaultValue="128" />
@@ -229,7 +276,7 @@ export default function Lab() {
       <Guide>
         <p>
           Look at the floor under an arch. Which lamps can reach it? How much light comes from the walls around it? The{' '}
-          <strong>Solver</strong> menu gives you six ways to work that out.
+          <strong>Solver</strong> menu gives you seven ways to work that out.
         </p>
         <h3>Sweep RC</h3>
         <p>
@@ -257,6 +304,37 @@ export default function Lab() {
           <strong> Mesh shadows</strong> to choose how many lamps get depth maps. Larger, brighter lamps get priority.
           The camera can move freely without changing the selection. Every lamp still contributes to diffuse bounce.
           Choose <strong>All lights</strong> to compare cone bounce against Hybrid sweep with identical direct shadows.
+        </p>
+        <h3>Path reference</h3>
+        <p>
+          Choose Trace frame to freeze the lights. Slide the divider to compare your solver on the left with rays traced
+          through the triangles on the right. Both sides hide lamp markers, bloom and extra occlusion. Each pixel
+          averages 32 samples. The reference includes up to four diffuse bounces when Diffuse bounce is on. It can still
+          look grainy, especially with many lights. Move the camera or change a setting to return to the paused scene.
+        </p>
+        <h3>Textured scenes</h3>
+        <p>
+          Sponza and Bistro download separately. Try Split lighting for detailed highlights on metal, fabric and stone.
+          Turn on Show lamps to see and drag the two moving lights. See the{' '}
+          <a href="/scene-credits.txt" target="_blank" rel="noreferrer">
+            scene credits and licenses
+          </a>
+          .
+        </p>
+        <h3>Surface links</h3>
+        <p>
+          Imagine a row of sensors looking at a red wall. Each remembers which spots it can see. When a lamp moves, the
+          sensors read those spots again to find out how much red light bounces back. Moving the wall would require a
+          new set of links.
+        </p>
+        <p>
+          <strong>Shared grid</strong> checks all lamps against the same small boxes of solid space. It can miss thin
+          obstacles. Try <strong>Mesh maps</strong> for finer shadows, or raise <strong>Bounce rays</strong> if
+          reflected light looks patchy. More rays take longer to set up.
+        </p>
+        <p>
+          In the Cornell room, turn ambient lighting down to zero. Change <strong>Reflections</strong> from one bounce
+          to four and look for color spreading into the shadows. Each extra bounce uses the same paths again.
         </p>
         <h3>Image sweep</h3>
         <p>
@@ -306,7 +384,7 @@ export default function Lab() {
           </p>
           <p>
             <strong>ms solve</strong> measures the lighting calculation, excluding drawing. <strong>FPS</strong> counts
-            how many frames the app sends to the GPU each second. Hybrid sweep and Split lighting show{' '}
+            how many frames the app sends to the GPU each second. Hybrid sweep, Split lighting and Surface links show{' '}
             <strong>ms frame</strong>, including shadow maps and drawing. In Hybrid sweep, Bounce rays and Bounce grid
             only affect reflected light.
           </p>

@@ -1,0 +1,48 @@
+# Bundled scene downloads
+
+The app requests `sponza-v1.rcz` (12,560,315 bytes) and `bistro-v1.rcz` (12,589,322 bytes) only on selection. The [scene notices](../../public/scene-credits.txt) travel with the site. Keep those notices available with any separate copies of the assets.
+
+## Hosting
+
+The repository includes both packages in `public/scenes/`. Next copies them into `out/scenes/` during the static export. The Docker build checks for both files and packages them with the rest of the site. Nginx serves them at `/scenes/` and caches them for seven days.
+
+Each file contains a gzip stream that the browser decompresses. Nginx serves the bytes as `application/octet-stream` without HTTP compression. When changing a package, update its URL version in the loader and Docker build checks along with the fingerprints below.
+
+## Rebuilding
+
+These scripts are specific to the named assets and their glTF layouts. Copy `pack.mjs` and `source.mjs` into a temporary directory and run the following there. The app has no dependency on the converter. The reference build used Node 25, meshoptimizer 1.3.0 and sharp 0.35.6.
+
+```sh
+bun add --exact meshoptimizer@1.3.0 sharp@0.35.6
+base=https://raw.githubusercontent.com/pmndrs/gi/main/examples/public/assets/sponza
+curl -fL "$base/sponza-main.glb" -o main.glb
+curl -fL "$base/sponza-curtains.glb" -o curtains.glb
+node pack.mjs sponza
+```
+
+Bistro uses the geometry and scene transforms from Niagara. The AVIF conversion supplies the metallic-roughness materials and images. Its scooter texture failed to decode, so we recover that one from the original BC7 DDS with Pillow.
+
+```sh
+base=https://raw.githubusercontent.com/zeux/niagara_bistro/master
+curl -fL "$base/bistro.gltf" -o niagara.gltf
+curl -fL "$base/bistro.bin" -o niagara.bin
+curl -fL "$base/objects/props/street/paris_vespascooter_01/paris_vespascooter_01_diff.dds" -o vespa.dds
+curl -fL https://media.githubusercontent.com/media/Ludicon/bistro-gltf/main/bistro-avif.glb -o bistro.glb
+uv run --no-project --with pillow python -c "from PIL import Image; open('vespa.rgba','wb').write(Image.open('vespa.dds').convert('RGBA').tobytes())"
+node pack.mjs bistro
+```
+
+The output files use a little-endian header (magic, vertex count, index count, material count, map size), four floats of mean diffuse color and coverage per material, 24-byte packed vertices, 32-bit indices and length-prefixed WebP pairs. Each pair contains base color with coverage, then normal XY with metallic and roughness. The original sources and intermediate files stay outside the repository.
+
+### SHA-256 fingerprints
+
+```text
+dc988d45d9f116126e7db8e6d571c81ff844aecce4390ba4621d7c55defed216  main.glb
+9846763a2f31a437ac9e72b8c106d7e8d8cac2574b7fa5fb8b8aa8389068fff1  curtains.glb
+1d1c8c24bb84f552544108629a117f872c6e0314271f697bb9532caed734b168  bistro.glb
+5fb11a1d61aeb2537197aa97833ff950638c9d42451ee4fafbc9550f03918faa  niagara.bin
+c0972d6cd032c1aecb1ad609291a60d124975cd405097212c29de806851de2bb  niagara.gltf
+e482b5f784b85992bcbe0f2b7d80d392a76fc107fc582e46223c3db9edf5fb43  vespa.dds
+bd201a9f9469e05de06671f56ddfcb8dddbfc223b45c2e21bf182b7be70a344b  bistro-v1.rcz
+4aaa56be4fbe7aca20919ac2062237f07722ebf98924c30bf39dc199a4ed359a  sponza-v1.rcz
+```

@@ -1,6 +1,7 @@
+import { shadowFaces, upload } from './models.js'
 import { layout } from './mesh-ao.js'
 import { lightTypes, maxLights } from './lights.js'
-import { cacheResolution, faceBounds, writeCharts, writeContacts } from './surface-sampling.js'
+import { cacheResolution, faceBounds, surfacePoints, writeCharts, writeContacts } from './surface-sampling.js'
 import { orbitRadius } from './citadel.js'
 
 const columns = 96
@@ -72,7 +73,7 @@ fn cluster(@builtin(global_invocation_id) id:vec3u) {
 }
 `
 
-export const directLighting =
+export const mappedVisibility =
   common +
   `
 @group(0) @binding(5) var shadows:texture_depth_2d;
@@ -127,6 +128,29 @@ fn visible(delta:vec3f,n:vec3f,index:u32,contact:vec3f) -> f32 {
   return sum/9.;
 }
 
+`
+const gridVisibility =
+  common +
+  `
+@group(0) @binding(5) var density:texture_3d<f32>;
+@group(0) @binding(6) var filtering:sampler;
+@group(0) @binding(7) var<storage,read> blocks:array<Block>;
+
+// Sample every lamp against one static occupancy field. Interpolate
+// coverage to keep the result continuous as emitters cross cell edges.
+fn visible(delta:vec3f,n:vec3f,index:u32,contact:vec3f)->f32{
+  let lamp=sources.items[index].sphere.xyz;
+  let size=sources.info.y/f32(textureDimensions(density).x);
+  let start=lamp+delta+n*(.5*size);
+  var occlusion=0.;
+  for(var k=0;k<8;k++){
+    let x=mix(start,lamp,(f32(k)+.5)/8.);
+    occlusion=max(occlusion,textureSampleLevel(density,filtering,x/sources.info.y,0.).r);
+  }
+  return 1.-smoothstep(.1,.9,occlusion);
+}
+`
+const surfaceLighting = `
 fn surfaceLight(p:vec3f,n:vec3f,contact:vec3f) -> vec3f {
   let id=vec3u(clamp(p*(f32(side)/sources.info.y),vec3f(0),vec3f(f32(side-1))));
   let block=id.x+side*(id.y+side*id.z);
@@ -155,10 +179,33 @@ fn direct(p:vec3f,n:vec3f) -> vec3f {
 }
 `
 
+export const directLighting = mappedVisibility + surfaceLighting
+
 // Each static quad owns an independent patch. Rasterize slightly beyond
 // its first and last texel centers to cover both edges. The display pass
 // samples only between the centers, so adjacent charts never bleed.
 const chartType = `struct Chart { uv:vec2f, clip:vec2f, contact:vec4f }
+`
+const gatherSurface = `
+@group(0) @binding(0) var<storage,read> points:array<u32>;
+@group(0) @binding(1) var outMap:texture_storage_2d<rgba16float,write>;
+@group(0) @binding(3) var<uniform> sources:Sources;
+@compute @workgroup_size(64)
+fn shade(@builtin(global_invocation_id) id:vec3u){
+  let index=id.x*3;
+  if(index>=arrayLength(&points)){return;}
+  let a=points[index];
+  let b=points[index+1];
+  let tag=points[index+2];
+  let p=vec3f(unpack2x16unorm(a),unpack2x16unorm(b).x)*sources.info.y;
+  let code=(b>>16u)|((tag>>20u)<<16u);
+  let n=normalize(vec3f(vec3u(code,code>>9u,code>>18u)&vec3u(511))-255.);
+  let pixel=tag&0xfffffu;
+  let width=textureDimensions(outMap).x;
+  let xy=vec2u(pixel%width,pixel/width);
+  let direct=surfaceLight(p,n,vec3f(0));
+  textureStore(outMap,xy,vec4f(direct,1));
+}
 `
 const cacheShader =
   lightTypes +
@@ -201,11 +248,14 @@ export const cachedLighting =
 class SurfaceCache {
   constructor(device, pipeline, { mesh, extent }, boxes, sources, resources) {
     this.pipeline = pipeline
+    const shared = !!sources.volume?.shared
     const atlas = layout(mesh, extent, cacheResolution)
     this.texture = device.createTexture({
       size: [atlas.width, atlas.height],
       format: 'rgba16float',
-      usage: GPUTextureUsage.TEXTURE_BINDING | GPUTextureUsage.RENDER_ATTACHMENT,
+      usage:
+        GPUTextureUsage.TEXTURE_BINDING |
+        (shared ? GPUTextureUsage.STORAGE_BINDING : GPUTextureUsage.RENDER_ATTACHMENT),
     })
     this.view = this.texture.createView()
     this.charts = device.createBuffer({
@@ -216,18 +266,39 @@ class SurfaceCache {
     const data = new Float32Array(this.charts.getMappedRange())
     writeCharts(data, atlas)
     writeContacts(data, mesh, boxes, extent)
+    const inputs = [{ binding: 0, resource: { buffer: this.charts } }]
+    if (shared) {
+      const points = surfacePoints(atlas, mesh, extent, data)
+      this.points = device.createBuffer({
+        size: points.byteLength,
+        usage: GPUBufferUsage.STORAGE,
+        mappedAtCreation: true,
+      })
+      new Uint32Array(this.points.getMappedRange()).set(points)
+      this.points.unmap()
+      inputs[0].resource.buffer = this.points
+      inputs.push({ binding: 1, resource: this.view })
+    }
     this.charts.unmap()
     this.resources = [this.view, { buffer: this.charts }]
     this.group = device.createBindGroup({
       layout: pipeline.getBindGroupLayout(0),
       entries: [
-        { binding: 0, resource: { buffer: this.charts } },
+        ...inputs,
         { binding: 3, resource: { buffer: sources.lights } },
         ...resources.map((resource, i) => ({ binding: i + 5, resource })),
       ],
     })
   }
   encode(encoder, mesh, dt) {
+    if (this.points) {
+      const pass = encoder.beginComputePass({ label: 'Light sorted surface points' })
+      pass.setPipeline(this.pipeline)
+      pass.setBindGroup(0, this.group)
+      pass.dispatchWorkgroups(Math.ceil(this.points.size / 12 / 64))
+      pass.end()
+      return
+    }
     // History belongs to surfaces, so camera motion never smears it.
     // Reset on manual edits, first frame, and long pauses.
     const smooth = this.ready && dt > 0 && dt < 100
@@ -249,42 +320,51 @@ class SurfaceCache {
   dispose() {
     this.texture.destroy()
     this.charts.destroy()
+    this.points?.destroy()
   }
+}
+
+export function cachePipeline(device, shared) {
+  if (shared) {
+    const module = device.createShaderModule({ code: lightTypes + gridVisibility + surfaceLighting + gatherSurface })
+    return device.createComputePipelineAsync({ layout: 'auto', compute: { module, entryPoint: 'shade' } })
+  }
+  const cacheModule = device.createShaderModule({ code: cacheShader })
+  return device.createRenderPipelineAsync({
+    layout: 'auto',
+    vertex: {
+      module: cacheModule,
+      entryPoint: 'surface',
+      buffers: [
+        {
+          arrayStride: 36,
+          attributes: [
+            { shaderLocation: 0, offset: 0, format: 'float32x3' },
+            { shaderLocation: 1, offset: 12, format: 'float32x3' },
+          ],
+        },
+      ],
+    },
+    fragment: {
+      module: cacheModule,
+      entryPoint: 'irradiance',
+      targets: [
+        {
+          format: 'rgba16float',
+          blend: {
+            color: { srcFactor: 'constant', dstFactor: 'one-minus-constant' },
+            alpha: { srcFactor: 'one', dstFactor: 'zero' },
+          },
+        },
+      ],
+    },
+  })
 }
 
 export async function shadowPipelines(device) {
   const module = device.createShaderModule({ code: depth })
-  const cacheModule = device.createShaderModule({ code: cacheShader })
   const [cache, draw, cluster] = await Promise.all([
-    device.createRenderPipelineAsync({
-      layout: 'auto',
-      vertex: {
-        module: cacheModule,
-        entryPoint: 'surface',
-        buffers: [
-          {
-            arrayStride: 36,
-            attributes: [
-              { shaderLocation: 0, offset: 0, format: 'float32x3' },
-              { shaderLocation: 1, offset: 12, format: 'float32x3' },
-            ],
-          },
-        ],
-      },
-      fragment: {
-        module: cacheModule,
-        entryPoint: 'irradiance',
-        targets: [
-          {
-            format: 'rgba16float',
-            blend: {
-              color: { srcFactor: 'constant', dstFactor: 'one-minus-constant' },
-              alpha: { srcFactor: 'one', dstFactor: 'zero' },
-            },
-          },
-        ],
-      },
-    }),
+    cachePipeline(device, false),
     device.createRenderPipelineAsync({
       layout: 'auto',
       vertex: {
@@ -376,7 +456,39 @@ export class Shadows {
     this.pipelines = pipelines
     this.sources = sources
     this.lists = []
+    this.model = scene.model
     this.city = scene.extent > 32
+    this.shared = !!sources.volume?.shared
+    this.linked = !!sources.volume?.links
+    this.blocks = device.createBuffer({ size: (16 ** 3 * maxLights) / 8, usage: GPUBufferUsage.STORAGE })
+    this.clusterGroup = device.createBindGroup({
+      layout: pipelines.cluster.getBindGroupLayout(0),
+      entries: [
+        { binding: 0, resource: { buffer: sources.lights } },
+        { binding: 1, resource: { buffer: this.blocks } },
+      ],
+    })
+    if (this.shared) {
+      const { blockerSize: size, blockers } = scene
+      this.texture = device.createTexture({
+        size: [size, size, size],
+        dimension: '3d',
+        format: 'r8unorm',
+        usage: GPUTextureUsage.TEXTURE_BINDING | GPUTextureUsage.COPY_DST,
+      })
+      device.queue.writeTexture({ texture: this.texture }, blockers, { bytesPerRow: size, rowsPerImage: size }, [
+        size,
+        size,
+        size,
+      ])
+      const resources = [
+        this.texture.createView(),
+        device.createSampler({ minFilter: 'linear', magFilter: 'linear' }),
+        { buffer: this.blocks },
+      ]
+      this.cache = new SurfaceCache(device, pipelines.gridCache, scene, faceBounds(scene.mesh), sources, resources)
+      return
+    }
     if (this.city) this.casters = bounds(scene)
     // Two-lamp scenes shade individual pixels. Twelve 640-wide faces
     // keep even the close-up shadows inside the 8192 texture limit.
@@ -390,30 +502,37 @@ export class Shadows {
       usage: GPUTextureUsage.RENDER_ATTACHMENT | GPUTextureUsage.TEXTURE_BINDING,
     })
     this.view = this.texture.createView()
-    this.blocks = device.createBuffer({ size: (16 ** 3 * maxLights) / 8, usage: GPUBufferUsage.STORAGE })
-    const bind = (pipeline, ...buffers) =>
-      device.createBindGroup({
-        layout: pipeline.getBindGroupLayout(0),
-        entries: buffers.map((buffer, binding) => ({ binding, resource: { buffer } })),
-      })
-    this.drawGroup = bind(pipelines.draw, sources.lights)
-    this.clusterGroup = bind(pipelines.cluster, sources.lights, this.blocks)
+    this.drawGroup = device.createBindGroup({
+      layout: pipelines.draw.getBindGroupLayout(0),
+      entries: [{ binding: 0, resource: { buffer: sources.lights } }],
+    })
     this.resources = [
       this.view,
       device.createSampler({ compare: 'less-equal', magFilter: 'linear', minFilter: 'linear' }),
       { buffer: this.blocks },
     ]
-    if (this.city)
-      this.cache = new SurfaceCache(device, pipelines.cache, scene, this.casters.boxes, sources, this.resources)
+    if (this.city || this.linked)
+      this.cache = new SurfaceCache(
+        device,
+        pipelines.cache,
+        scene,
+        this.casters?.boxes ?? faceBounds(scene.mesh),
+        sources,
+        this.resources,
+      )
   }
 
-  encode(encoder, mesh, lights, dt = 0) {
+  encode(encoder, mesh, lights, dt = 0, timestampWrites) {
     if (!this.city && lights.length > 2) throw RangeError('This shadow atlas supports two lamps')
-    const compute = encoder.beginComputePass({ label: 'Cluster direct lamps' })
+    const compute = encoder.beginComputePass({ label: 'Cluster direct lamps', timestampWrites })
     compute.setPipeline(this.pipelines.cluster)
     compute.setBindGroup(0, this.clusterGroup)
     compute.dispatchWorkgroups(4, 4, 4)
     compute.end()
+    if (this.shared) {
+      this.cache.encode(encoder, mesh, dt)
+      return
+    }
     const pass = encoder.beginRenderPass({
       label: 'Lamp shadow atlas',
       colorAttachments: [],
@@ -424,14 +543,28 @@ export class Shadows {
         depthStoreOp: 'store',
       },
     })
-    pass.setPipeline(this.pipelines.draw)
-    pass.setBindGroup(0, this.drawGroup)
-    pass.setVertexBuffer(0, mesh)
+    pass.setPipeline(this.model ? this.pipelines.materialDepth : this.pipelines.draw)
+    pass.setBindGroup(0, this.materialGroup ?? this.drawGroup)
+    pass.setVertexBuffer(0, this.model?.vertex ?? mesh)
     const width = this.width
     for (const [i, lamp] of lights.entries()) {
       if (!(this.sources.mask[i >> 5] & (1 << (i & 31)))) continue
       if (!lamp.color.some(c => c > 0)) continue
       let list = this.lists[i]
+      if (this.model) {
+        // The two orbit centers are offset from their starting points.
+        // While dragging or changing the height, keep the original list
+        // and use the full geometry outside its guaranteed range.
+        if (!list) {
+          const center = (lamp.origin ?? lamp.position).slice()
+          if (lamp.origin) center[2] -= 1.8
+          const margin = [1.93, 0.5, 1.83]
+          const { sizes, ordered } = shadowFaces(this.model, center, margin)
+          list = this.lists[i] = { sizes, center, margin, buffer: upload(this.device, ordered, GPUBufferUsage.INDEX) }
+        }
+        if (lamp.position.some((v, k) => Math.abs(v - list.center[k]) > list.margin[k])) list = null
+        pass.setIndexBuffer(list?.buffer ?? this.model.index, 'uint32')
+      }
       if (this.city) {
         // A horizontal orbit can move by at most a diameter. A height
         // edit rebuilds only that lamp's lists.
@@ -451,7 +584,8 @@ export class Shadows {
         if (list) {
           pass.drawIndexed(list.sizes[k], 1, start, 0, face)
           start += list.sizes[k]
-        } else pass.draw(mesh.size / 36, 1, 0, face)
+        } else if (this.model) pass.drawIndexed(this.model.indices.length, 1, 0, 0, face)
+        else pass.draw(mesh.size / 36, 1, 0, face)
       }
     }
     pass.end()

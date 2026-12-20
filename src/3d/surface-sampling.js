@@ -128,14 +128,16 @@ export function surfaceContacts(mesh, boxes, extent, texel) {
   return contacts
 }
 
+const chartMargin = 0.08
+
 export function writeCharts(data, atlas) {
   const uv = coordinates(atlas)
   for (let i = 0; i < uv.length; i += 2) {
     const u = uv[i],
       v = uv[i + 1],
       k = (i / 2) % 6
-    const dx = k === 0 || k === 3 || k === 5 ? -0.08 : 0.08
-    const dy = k === 0 || k === 1 || k === 3 ? -0.08 : 0.08
+    const dx = k === 0 || k === 3 || k === 5 ? -chartMargin : chartMargin
+    const dy = k === 0 || k === 1 || k === 3 ? -chartMargin : chartMargin
     data.set([u, v, 2 * (u + dx / atlas.width) - 1, 1 - 2 * (v + dy / atlas.height)], 4 * i)
   }
 }
@@ -155,4 +157,76 @@ export function writeContacts(data, mesh, boxes, extent) {
     }
   }
   return contacts.size
+}
+
+// Assign one work item to each texel in the surface cache. Neighbors in
+// the buffer face similar directions and use the same cluster light list.
+// Records contain xyz (16 bits each), a signed normal (9 bits per axis,
+// biased by 255) and a 20-bit index back into the original surface atlas.
+export function surfacePoints(atlas, mesh, extent, data) {
+  if (atlas.width * atlas.height > 2 ** 20) throw RangeError('Surface cache exceeds 20-bit addressing')
+  const capacity = atlas.islands.reduce((sum, r) => sum + r.w * r.h, 0)
+  const records = new Uint32Array(capacity * 3)
+  const coords = new Uint16Array(records.buffer)
+  const bins = new Uint32Array(7 * 4096)
+  const idx = new Uint16Array(capacity)
+  let count = 0
+  for (const island of atlas.islands) {
+    const { i, x, y, w, h } = island
+    const nx = mesh[i + 3],
+      ny = mesh[i + 4],
+      nz = mesh[i + 5]
+    let face = 6
+    for (let axis = 0; axis < 3; axis++) {
+      const component = mesh[i + 3 + axis]
+      if (Math.abs(component) === 1) face = axis * 2 + Number(component < 0)
+    }
+    const normal =
+      (Math.round(nx * 255) + 255) | ((Math.round(ny * 255) + 255) << 9) | ((Math.round(nz * 255) + 255) << 18)
+    // Invert the slightly expanded chart and interpolate over ABC or ACD.
+    // Match the tangent offset used by the raster cache at buried contacts.
+    for (let j = 0; j < h; j++)
+      for (let k = 0; k < w; k++) {
+        const u = (k + chartMargin) / (w - 1 + 2 * chartMargin),
+          v = (j + chartMargin) / (h - 1 + 2 * chartMargin)
+        const a = i,
+          b = u > v ? i + 9 : i + 45,
+          c = i + 18
+        const s = 1 - Math.max(u, v),
+          t = Math.abs(u - v),
+          l = Math.min(u, v)
+        const da = (a / 9) * 8,
+          db = (b / 9) * 8,
+          dc = (c / 9) * 8
+        const offset = s * data[da + 7] + t * data[db + 7] + l * data[dc + 7]
+        const smooth = Math.max(0, Math.min(1, (1.5 - Math.abs(offset)) * 2))
+        const scale = (smooth * smooth * (3 - 2 * smooth) * offset * extent) / cacheResolution
+        const dot = data[da + 4] * nx + data[da + 5] * ny + data[da + 6] * nz
+        let key = face
+        for (let d = 0; d < 3; d++) {
+          const p =
+            s * mesh[a + d] + t * mesh[b + d] + l * mesh[c + d] + scale * (data[da + 4 + d] - dot * mesh[i + 3 + d])
+          coords[6 * count + d] = Math.max(0, Math.min(65535, Math.round((p * 65535) / extent)))
+          key = 16 * key + Math.max(0, Math.min(15, Math.floor((p * 16) / extent)))
+        }
+        coords[count * 6 + 3] = normal & 65535
+        records[count * 3 + 2] = (x + k + (y + j) * atlas.width) | ((normal >>> 16) << 20)
+        idx[count] = key
+        bins[key]++
+        count++
+      }
+  }
+  // Counting sort by orientation and light cluster.
+  let offset = 0
+  for (let j = 0; j < bins.length; j++) {
+    const n = bins[j]
+    bins[j] = offset
+    offset += n
+  }
+  const out = new Uint32Array(count * 3)
+  for (let j = 0; j < count; j++) {
+    const target = bins[idx[j]]++ * 3
+    for (let d = 0; d < 3; d++) out[target + d] = records[3 * j + d]
+  }
+  return out
 }

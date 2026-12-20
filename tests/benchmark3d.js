@@ -4,6 +4,7 @@ import { cubeDirections, directions, linearDirections } from '../src/3d/sweep.js
 import { layout } from '../src/3d/mesh-ao.js'
 import { cacheResolution, faceBounds, writeCharts, writeContacts } from '../src/3d/surface-sampling.js'
 import { buildScene } from '../src/3d/scene.js'
+import { SurfaceLinks } from '../src/3d/links.js'
 import { Volume, createKernels, sampling } from '../src/3d/volume.js'
 
 function citadelLights(count = 128) {
@@ -392,6 +393,30 @@ function moveLanterns(lights, origins, time) {
   })
 }
 
+async function prepareComparison(renderer, methods, name = 'citadel', n = 32) {
+  if (methods.some(m => m.solver === 'links')) await renderer.prepareLinks()
+  else await renderer.prepareHybrid()
+  return buildScene(name, n, false, methods.some(m => m.solver === 'links' && m.visibility !== 'mesh') ? 192 : 0)
+}
+
+function comparisonVolume(device, kernels, renderer, method, n = 32) {
+  const { solver, mode = 'game', budget = 64, visibility = 'grid', filtered = true, rays } = method
+  const config = sampling(mode, n, solver)
+  if (config.links)
+    return new SurfaceLinks(
+      device,
+      renderer.linkPipelines,
+      n,
+      rays ?? config.order,
+      visibility === 'grid',
+      filtered,
+      method.reflections,
+    )
+  const volume = new Volume(device, kernels, n, config)
+  volume.shadowBudget = budget
+  return volume
+}
+
 // Compare the complete GPU frame, from light injection to tone mapping.
 // Exclude scene construction, initial caster lists and pipeline compilation.
 export async function benchmarkHybrid(
@@ -412,9 +437,8 @@ export async function benchmarkHybrid(
   try {
     const renderer = await Renderer.create(device, canvas)
     renderer.resize(width)
-    await renderer.prepareHybrid()
+    const scene = await prepareComparison(renderer, methods)
     const kernels = await createKernels(device)
-    const scene = buildScene('citadel', 32)
     const emit = await LightPass.create(device)
     const lights = citadelLights(count)
     const origins = lights.map(l => l.position.slice())
@@ -423,9 +447,9 @@ export async function benchmarkHybrid(
     const resolve = device.createBuffer({ size, usage: GPUBufferUsage.QUERY_RESOLVE | GPUBufferUsage.COPY_SRC })
     const copy = device.createBuffer({ size, usage: GPUBufferUsage.COPY_DST | GPUBufferUsage.MAP_READ })
     const rows = []
-    for (const { solver, mode = 'game', budget = 64 } of methods) {
-      const volume = new Volume(device, kernels, 32, sampling(mode, 32, solver))
-      volume.shadowBudget = budget
+    for (const method of methods) {
+      const { solver, mode = 'game', budget = 64, visibility = 'grid' } = method
+      const volume = comparisonVolume(device, kernels, renderer, method)
       emit.setScene(scene, volume)
       renderer.setScene(scene, volume, emit)
       for (let i = -6; i < samples; i++) {
@@ -433,8 +457,9 @@ export async function benchmarkHybrid(
         const view = camera(0.32 + time * 0.15, 0.55, distance, canvas.width / canvas.height, [48, 17, 48])
         moveLanterns(lights, origins, time)
         const encoder = device.createCommandEncoder()
-        emit.encode(encoder, lights, i < 0 ? undefined : { querySet, beginningOfPassWriteIndex: 2 * i })
-        renderer.shadows?.encode(encoder, renderer.mesh, lights, 1000 / 60)
+        const start = i < 0 ? undefined : { querySet, beginningOfPassWriteIndex: 2 * i }
+        emit.encode(encoder, lights, start)
+        renderer.shadows?.encode(encoder, renderer.mesh, lights, 1000 / 60, volume.links ? start : undefined)
         volume.encodeGPU(encoder, true)
         renderer.encode(
           encoder,
@@ -463,6 +488,8 @@ export async function benchmarkHybrid(
         solver,
         mode,
         budget: volume.split ? budget : undefined,
+        visibility: volume.links ? visibility : undefined,
+        reflections: volume.reflections,
         volumeMiB: volume.bytes / 2 ** 20,
         count,
         width: canvas.width,
@@ -595,15 +622,16 @@ export function compareStairMotion(count = 128) {
   return compareSurfaceMotion(count, 'stairs')
 }
 
+const surfaceViews = {
+  stairs: [0.38, 0.46, 18, 4 / 3, [48, 9, 60]],
+  tower: [0.27, 0.21, 18, 4 / 3, [15, 22, 45]],
+  columns: [0.7, 0.31, 21, 4 / 3, [42, 27, 25.5]],
+  pedestal: [0.27, 0.4, 25, 4 / 3, [9, 9, 84]],
+}
+
 export function compareSurfaceMotion(count, region) {
   return shadowScene('citadel', ({ draw, canvas, camera }) => {
-    const views = {
-      stairs: [0.38, 0.46, 18, 4 / 3, [48, 9, 60]],
-      tower: [0.27, 0.21, 18, 4 / 3, [15, 22, 45]],
-      columns: [0.7, 0.31, 21, 4 / 3, [42, 27, 25.5]],
-      pedestal: [0.27, 0.4, 25, 4 / 3, [9, 9, 84]],
-    }
-    const view = camera(...views[region])
+    const view = camera(...surfaceViews[region])
     const lights = citadelLights(count)
     const origins = lights.map(l => l.position.slice())
     const ctx = new OffscreenCanvas(215, 123).getContext('2d', { willReadFrequently: true })
@@ -691,7 +719,16 @@ export const giMethods = [
   { solver: 'split', budget: 32 },
 ]
 
-export async function compareGI(methods = giMethods, frames = 8, count = 128, distance = 49) {
+export async function compareGI(
+  methods = giMethods,
+  frames = 8,
+  count = 128,
+  distance = 49,
+  name = 'citadel',
+  n = 32,
+  region,
+  startTime = 0,
+) {
   const { Renderer, camera } = await import('../src/3d/render.js')
   const device = await (await navigator.gpu.requestAdapter()).requestDevice()
   const canvas = document.createElement('canvas')
@@ -701,20 +738,29 @@ export async function compareGI(methods = giMethods, frames = 8, count = 128, di
     const renderer = await Renderer.create(device, canvas)
     renderer.resize(480)
     renderer.skyFill = 0.2
-    await renderer.prepareHybrid()
+    const scene = await prepareComparison(renderer, methods, name, n)
     const kernels = await createKernels(device)
-    const scene = buildScene('citadel', 32)
     const emit = await LightPass.create(device)
-    const view = camera(0.32, 0.55, distance, 4 / 3, [48, 17, 48])
+    const city = name === 'citadel'
+    const view = region
+      ? camera(...surfaceViews[region])
+      : city
+        ? camera(0.32, 0.55, distance, 4 / 3, [48, 17, 48])
+        : camera(0.35, 0.52, distance, 4 / 3)
     const ctx = new OffscreenCanvas(480, 360).getContext('2d', { willReadFrequently: true })
     const reference = []
     const rows = []
-    for (const { solver, mode = 'game', budget = 64 } of methods) {
-      const volume = new Volume(device, kernels, 32, sampling(mode, 32, solver))
-      volume.shadowBudget = budget
+    for (const method of methods) {
+      const { solver, mode = 'game', budget = 64, visibility = 'grid' } = method
+      const volume = comparisonVolume(device, kernels, renderer, method, n)
       emit.setScene(scene, volume)
       renderer.setScene(scene, volume, emit)
-      const lights = citadelLights(count)
+      const lights = city
+        ? citadelLights(count)
+        : [
+            { position: name === 'room' ? [11, 15, 14] : [11.3, 6.1, 16], radius: 1.15, color: [32, 5, 0.35] },
+            { position: name === 'room' ? [21, 11, 20] : [23, 11.2, 17.7], radius: 1.05, color: [0.25, 9, 32] },
+          ]
       const origins = lights.map(l => l.position.slice())
       let samples = 0,
         squared = 0,
@@ -724,13 +770,13 @@ export async function compareGI(methods = giMethods, frames = 8, count = 128, di
         prev,
         old
       for (let frame = 0; frame < frames; frame++) {
-        moveLanterns(lights, origins, frame / 30)
+        if (city) moveLanterns(lights, origins, startTime + frame / 30)
         const encoder = device.createCommandEncoder()
         emit.encode(encoder, lights)
         renderer.shadows?.encode(encoder, renderer.mesh, lights, frame ? 1000 / 60 : 0)
         volume.encodeGPU(encoder, true)
         // Omit lamp meshes, bloom and AO so they cannot mask errors.
-        renderer.encode(encoder, view, [], [32, 0.44, 0, 0])
+        renderer.encode(encoder, view, [], [n, city ? 0.44 : 1, 0, 0])
         device.queue.submit([encoder.finish()])
         ctx.drawImage(canvas, 0, 0)
         const px = ctx.getImageData(0, 0, 480, 360).data
@@ -754,6 +800,10 @@ export async function compareGI(methods = giMethods, frames = 8, count = 128, di
         solver,
         mode,
         budget: volume.split ? budget : undefined,
+        visibility: volume.links ? visibility : undefined,
+        reflections: volume.reflections,
+        rays: volume.links ? volume.order : undefined,
+        filtered: volume.filtered,
         rms: Math.sqrt(squared / samples),
         over10Percent: (100 * large) / samples,
         abruptPercent: motionSamples ? (100 * abrupt) / motionSamples : null,
@@ -763,6 +813,64 @@ export async function compareGI(methods = giMethods, frames = 8, count = 128, di
     return rows
   } finally {
     canvas.remove()
+    device.destroy()
+  }
+}
+
+export const linkMethods = [
+  { solver: 'hybrid' },
+  { solver: 'split', budget: 64 },
+  { solver: 'links' },
+  { solver: 'links', visibility: 'mesh' },
+]
+
+// Hold direct shading fixed. Change only the bounce ray pattern and
+// neighborhood filter. A high-sample comparison, not a path-traced truth.
+export function compareLinkSampling(scene = 'room') {
+  const methods = [
+    [256, false],
+    [32, false],
+    [32, true],
+    [64, false],
+    [64, true],
+  ].map(([rays, filtered]) => ({ solver: 'links', visibility: 'mesh', rays, filtered }))
+  return compareGI(methods, 1, 128, 49, scene, 16)
+}
+
+// Include binning, sorted surface preparation, transfers and ray setup.
+// Exclude pipeline compilation and the first frame of direct lighting.
+export async function benchmarkLinkSetup(name = 'citadel', n = 32, rays = 32) {
+  const { Renderer } = await import('../src/3d/render.js')
+  const device = await (await navigator.gpu.requestAdapter()).requestDevice()
+  try {
+    const renderer = await Renderer.create(device, document.createElement('canvas'))
+    await renderer.prepareLinks()
+    const emit = await LightPass.create(device)
+    await device.queue.onSubmittedWorkDone()
+    const start = performance.now()
+    const scene = buildScene(name, n, false, 192)
+    const built = performance.now()
+    const volume = new SurfaceLinks(device, renderer.linkPipelines, n, rays)
+    emit.setScene(scene, volume)
+    renderer.setScene(scene, volume, emit)
+    const submitted = performance.now()
+    await device.queue.onSubmittedWorkDone()
+    const done = performance.now()
+    const { cache, blocks } = renderer.shadows
+    const bytes =
+      volume.bytes +
+      cache.charts.size +
+      cache.points.size +
+      cache.texture.width * cache.texture.height * 8 +
+      blocks.size +
+      scene.blockers.byteLength
+    return {
+      sceneMs: built - start,
+      setupCpuMs: submitted - built,
+      setupThroughGpuMs: done - built,
+      lightingMiB: bytes / 2 ** 20,
+    }
+  } finally {
     device.destroy()
   }
 }

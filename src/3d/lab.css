@@ -578,3 +578,65 @@
     }
   }
 }
+
+.lab #modelNote {
+  font-size: 12px;
+  line-height: 1.5;
+  color: #aaaeb9;
+  margin: 0;
+}
+
+.lab {
+  #referenceOverlay,
+  #referenceCanvas,
+  #divider {
+    position: absolute;
+    inset: 0;
+    pointer-events: none;
+  }
+  #referenceOverlay {
+    --wipe: 50%;
+  }
+  #referenceCanvas {
+    clip-path: inset(0 0 0 var(--wipe));
+  }
+  #divider {
+    left: var(--wipe);
+    width: 1px;
+    background: #fffc;
+    box-shadow: 0 0 4px #000;
+  }
+  #wipe {
+    position: absolute;
+    bottom: 82px;
+    left: 50%;
+    transform: translateX(-50%);
+    display: flex;
+    align-items: center;
+    gap: 10px;
+    pointer-events: auto;
+    white-space: nowrap;
+    font-size: 12px;
+    padding: 9px 14px;
+    background: #141518e8;
+    border-radius: 10px;
+  }
+  #splitView {
+    width: clamp(92px, 17vw, 240px);
+    --fill: 50%;
+  }
+  #reference {
+    padding: 6px 10px;
+    background: #282a30;
+    border: 1px solid var(--edge);
+    border-radius: 8px;
+    font-size: 13px;
+  }
+  #reference[aria-pressed='true'] {
+    color: var(--accent);
+  }
+  #traceStatus {
+    font-size: 12px;
+    color: var(--muted);
+  }
+}

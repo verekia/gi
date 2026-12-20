@@ -11,7 +11,7 @@ RUN bun install --frozen-lockfile --ignore-scripts
 
 COPY . .
 
-RUN bun run build
+RUN bun run build && test -s out/scenes/sponza-v1.rcz && test -s out/scenes/bistro-v1.rcz
 
 # Production stage
 

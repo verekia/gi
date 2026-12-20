@@ -1,4 +1,6 @@
-import { cachedLighting, directLighting, shadowPipelines, Shadows } from './shadows.js'
+import { materialPipelines } from './pbr.js'
+import { linkPipelines } from './links.js'
+import { cachePipeline, cachedLighting, directLighting, shadowPipelines, Shadows } from './shadows.js'
 import { imageLighting } from './image-sweep.js'
 import { sphere } from './scene.js'
 import { layout, coordinates, loadVisibility } from './mesh-ao.js'
@@ -21,7 +23,7 @@ const geometry = (image, hybrid = false, cached = false) =>
   `
 struct View {
   eye:vec4f, right:vec4f, up:vec4f, forward:vec4f,
-  params:vec4f, contact:vec4f, skyFill:f32,
+  params:vec4f, contact:vec4f, skyFill:f32, clipNear:f32,
 }
 @group(0) @binding(0) var<uniform> v:View;
 ${image ? '' : '@group(0) @binding(1) var light:texture_3d<f32>;'}
@@ -57,7 +59,7 @@ fn project(pos:vec3f, normal:vec3f, m:vec3f, index:u32) -> Vertex {
   let delta = (p-v.eye.xyz)*(32/sources.info.y);
   let z = dot(delta,v.forward.xyz);
   let clip = vec4f(dot(delta,v.right.xyz)*v.right.w,dot(delta,v.up.xyz)*v.up.w,
-    (z-4.0)*160.0/156.0,z);
+    (z-v.clipNear)*160.0/(160.-v.clipNear),z);
   return Vertex(clip,p,normal,color,vec2f(0)${cached ? ',vec2f(0)' : ''});
 }
 ${image ? imageLighting : volumeLighting}
@@ -115,7 +117,7 @@ struct Screen { @builtin(position) clip:vec4f, @location(0) uv:vec2f }
 @group(0) @binding(0) var tex:texture_2d<f32>;
 @group(0) @binding(1) var linearSampler:sampler;
 @group(0) @binding(2) var depth:texture_depth_multisampled_2d;
-@group(0) @binding(3) var<uniform> options:array<vec4f,5>;
+@group(0) @binding(3) var<uniform> options:array<vec4f,7>;
 
 @fragment fn reduce(i:Screen) -> @location(0) vec4f {
   let d = 0.9/vec2f(textureDimensions(tex));
@@ -156,7 +158,7 @@ fn softLevel(uv:vec2f, level:i32) -> vec3f {
 fn zAt(p:vec2i) -> f32 {
   let size = vec2i(textureDimensions(depth));
   let z = textureLoad(depth,clamp(p,vec2i(0),size-1),0);
-  return 640.0/(160-156*z);
+  let clipNear=options[6].y;return (clipNear*160.)/(160.-(160.-clipNear)*z);
 }
 
 // Reconstruct positions in eye space (positive Z into the scene). Use
@@ -344,6 +346,22 @@ export class Renderer {
       renderer.hybridMapped = mapped
       renderer.shadowPipelines = shadows
     }
+    renderer.prepareModels = async () => {
+      if (renderer.materials) return
+      const [materials] = await Promise.all([materialPipelines(device, volumeLighting), renderer.prepareHybrid()])
+      renderer.materials = materials
+      renderer.shadowPipelines.materialDepth = materials.depth
+    }
+    renderer.prepareLinks = async () => {
+      if (renderer.linkPipelines) return
+      const [links, gridCache] = await Promise.all([
+        linkPipelines(device),
+        cachePipeline(device, true),
+        renderer.prepareHybrid(),
+      ])
+      renderer.shadowPipelines.gridCache = gridCache
+      renderer.linkPipelines = links
+    }
     renderer.prepareImage = async () => {
       if (renderer.imageDraw) return
       const image = device.createShaderModule({ code: geometry(true) })
@@ -382,14 +400,21 @@ export class Renderer {
     return buf
   }
   setScene(scene, volume, sources) {
-    if (!volume.hybrid || this.scene !== scene || this.sources !== sources) {
+    if (
+      !volume.hybrid ||
+      this.scene !== scene ||
+      this.sources !== sources ||
+      this.shadows?.shared !== !!volume.shared ||
+      this.shadows?.linked !== !!volume.links
+    ) {
       this.shadows?.dispose()
       this.shadows = null
     }
     if (volume.hybrid) this.shadows ??= new Shadows(this.device, this.shadowPipelines, scene, sources)
+    if (volume.links) volume.setScene(scene, this.shadows.cache)
     this.mesh?.destroy()
     this.voxels?.destroy()
-    this.mesh = this.upload(scene.mesh)
+    this.mesh = scene.model ? null : this.upload(scene.mesh)
     this.voxels = scene.voxels ? this.upload(scene.voxels) : null
     if (this.scene !== scene) {
       this.map?.uv.destroy()
@@ -405,9 +430,37 @@ export class Renderer {
 
   bindLighting(view) {
     this.resources = [{ buffer: this.options }, view, this.sampler, { buffer: this.sources.lights }]
-    this.activeDraw = this.image ? this.imageDraw : this.shadows ? this.hybridDraw : this.draw
+    this.activeDraw = this.image ? this.imageDraw : this.shadows && !this.shadows.shared ? this.hybridDraw : this.draw
     this.extras = this.shadows?.resources ?? [this.image?.surface]
     this.group = this.bind(this.activeDraw, ...this.resources, null, ...this.extras)
+    if (this.scene.model) {
+      const maps = this.scene.model.maps
+      this.modelDraw = this.shadows ? this.materials.shadowed : this.materials.draw
+      this.modelGroup = this.bind(
+        this.modelDraw,
+        ...this.resources,
+        null,
+        this.extras[0],
+        this.extras[1],
+        null,
+        ...maps,
+      )
+      if (this.shadows)
+        this.shadows.materialGroup = this.bind(
+          this.materials.depth,
+          null,
+          null,
+          null,
+          this.resources[3],
+          null,
+          null,
+          null,
+          null,
+          maps[0],
+          null,
+          maps[2],
+        )
+    } else this.modelDraw = this.modelGroup = null
     if (this.shadows?.cache)
       this.shadows.cache.drawGroup = this.bind(this.cityDraw, ...this.resources, null, ...this.shadows.cache.resources)
     if (this.map) this.map.group = this.mapGroup(this.map.texture)
@@ -530,6 +583,7 @@ export class Renderer {
       this.canvas.width,
       this.canvas.height,
       this.skyFill,
+      this.scene.model?.name ? 0.07 : 4,
     ]
     uniforms[3] = Number(enableAO) // eye.w is unused by geometry
     uniforms[15] = Number(smoothBloom)
@@ -548,19 +602,28 @@ export class Renderer {
       depthStencilAttachment: { view: this.depth, depthClearValue: 1, depthLoadOp: 'clear', depthStoreOp: 'store' },
     })
     const cache = settings[2] !== 2 && this.shadows?.cache
-    main.setPipeline(mapped ? this.activeMapped : cache ? this.cityDraw : draw)
-    main.setBindGroup(0, mapped ? this.map.group : cache ? cache.drawGroup : this.group)
-    if (mapped) main.setVertexBuffer(1, this.map.uv)
-    const buffer = settings[2] === 2 ? this.voxels : this.mesh
-    main.setVertexBuffer(0, buffer)
-    main.draw(buffer.size / 36)
-    if (mapped || cache) {
+    const model = settings[2] !== 2 && this.scene.model
+    if (model) {
+      main.setPipeline(this.modelDraw)
+      main.setBindGroup(0, this.modelGroup)
+      main.setVertexBuffer(0, model.vertex)
+      main.setIndexBuffer(model.index, 'uint32')
+      main.drawIndexed(model.indices.length)
+    } else {
+      main.setPipeline(mapped ? this.activeMapped : cache ? this.cityDraw : draw)
+      main.setBindGroup(0, mapped ? this.map.group : cache ? cache.drawGroup : this.group)
+      if (mapped) main.setVertexBuffer(1, this.map.uv)
+      const buffer = settings[2] === 2 ? this.voxels : this.mesh
+      main.setVertexBuffer(0, buffer)
+      main.draw(buffer.size / 36)
+    }
+    if (mapped || cache || model) {
       main.setPipeline(draw)
       main.setBindGroup(0, this.group)
     }
     const lamps = lights.length > 32 ? this.balls : this.detailed
     main.setVertexBuffer(0, lamps)
-    main.draw(lamps.size / 36, lights.length)
+    if (lights.length) main.draw(lamps.size / 36, lights.length)
     main.end()
     const post = (target, pipeline, group, timestampWrites) => {
       const pass = encoder.beginRenderPass({

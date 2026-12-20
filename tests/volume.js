@@ -1,3 +1,5 @@
+import { checkReference } from './reference-check.js'
+import { checkLinks } from './links.js'
 import { checkHybrid } from './shadows.js'
 import { lanterns } from '../src/3d/citadel.js'
 import { LightPass } from '../src/3d/lights.js'
@@ -26,6 +28,8 @@ export async function checkVolume(check) {
     await checkLanterns(device, kernels, check)
     await checkImage(device, kernels, check)
     await checkHybrid(device, kernels, check)
+    await checkLinks(device, check)
+    await checkReference(device, check)
     check('3D GPU validation', !(await device.popErrorScope()))
   } finally {
     device.destroy()

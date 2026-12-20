@@ -1,8 +1,10 @@
+import { models, loadModel } from './models.js'
 import { lanterns, orbitRadius } from './citadel.js'
 import { ImageSweep, imageKernels } from './image-sweep.js'
 import { icon } from '../icons.js'
 import { Renderer, camera } from './render.js'
 import { buildScene } from './scene.js'
+import { SurfaceLinks } from './links.js'
 import { Volume, createKernels, sampling } from './volume.js'
 import { coneDirections } from './cones.js'
 import { LightPass } from './lights.js'
@@ -14,7 +16,21 @@ const params = new URLSearchParams(location.search)
 const mode = $('#mode')
 const algorithm = $('#solver')
 const budget = $('#budget')
-const presets = [budget, mode, algorithm, $('#view'), $('#grid'), $('#scene'), $('#bloom'), $('#ao'), $('#size')]
+const reflections = $('#reflections')
+const visibility = $('#visibility')
+const presets = [
+  reflections,
+  visibility,
+  budget,
+  mode,
+  algorithm,
+  $('#view'),
+  $('#grid'),
+  $('#scene'),
+  $('#bloom'),
+  $('#ao'),
+  $('#size'),
+]
 if (params.get('bounce') === 'off') $('#bounce').checked = false
 // Shared links set the starting values. Local edits leave the address alone.
 for (const key of ['strength', 'count', 'sky', 'intensity']) {
@@ -46,6 +62,8 @@ const guide = $('#guide-title').closest('dialog')
 const comparison = $('#comparison')
 const message = $('#message')
 const defaults = {
+  sponza: models.sponza.lamps,
+  bistro: models.bistro.lamps,
   arcade: [
     [11.3, 6.1, 16],
     [23, 11.2, 17.7],
@@ -63,7 +81,10 @@ const defaults = {
 let device, kernels, renderer, solver, scene, view, lights, timer, sources
 let imageReady,
   buildId = 0
-let target, allLights
+let target,
+  allLights,
+  model,
+  loading = false
 let frames = 0,
   lastCount = 0
 let selected = 0,
@@ -130,6 +151,112 @@ function gpuTimer() {
   }
 }
 
+const referenceButton = $('#reference')
+const overlay = $('#referenceOverlay')
+const traceStatus = $('#traceStatus')
+const pipelines = new Map()
+let capture = null
+function leaveReference() {
+  capture?.job?.dispose()
+  capture = null
+  overlay.hidden = traceStatus.hidden = true
+  referenceButton.textContent = 'Trace frame'
+  referenceButton.setAttribute('aria-pressed', 'false')
+  redraw()
+}
+function wipe() {
+  const value = $('#splitView').value + '%'
+  overlay.style.setProperty('--wipe', value)
+  $('#splitView').style.setProperty('--fill', value)
+}
+$('#splitView').addEventListener('input', wipe)
+const nextFrame = () => new Promise(resolve => requestAnimationFrame(resolve))
+async function traceFrame() {
+  if (capture) return leaveReference()
+  toggle(false)
+  const current = (capture = {})
+  traceStatus.hidden = false
+  traceStatus.textContent = 'Preparing triangles…'
+  referenceButton.textContent = 'Exit reference'
+  referenceButton.setAttribute('aria-pressed', 'true')
+  try {
+    const { referencePipelines, createReference } = await import('./reference.js')
+    if (current !== capture) return
+    const textured = !!scene.model
+    if (!pipelines.has(textured)) pipelines.set(textured, referencePipelines(device, textured))
+    const pipeline = await pipelines.get(textured)
+    await nextFrame()
+    if (current !== capture) return
+    const output = $('#referenceCanvas')
+    const scale = Math.min(1, (model ? 320 : 480) / Math.max(canvas.width, canvas.height))
+    output.width = Math.max(1, Math.round(canvas.width * scale))
+    output.height = Math.max(1, Math.round(canvas.height * scale))
+    current.job = createReference(device, output, scene, sources, pipeline)
+    const bounces = $('#bounce').checked ? 4 : 0
+    $('#splitView').value = 50
+    wipe()
+    const paused = () => current === capture && (guide.open || comparison.open || document.hidden)
+    for (let step = 0; step < 32; step++) {
+      await nextFrame()
+      while (paused()) await new Promise(resolve => setTimeout(resolve, 200))
+      if (current !== capture) return
+      await current.job.sample(
+        view,
+        step,
+        bounces,
+        isCity() ? 0.44 : 1,
+        renderer.skyFill,
+        $('#view').value === '1',
+        fraction => {
+          traceStatus.textContent = 'Tracing first sample · ' + Math.round(100 * fraction) + '%'
+        },
+      )
+      if (current !== capture) return
+      overlay.hidden = false
+      traceStatus.textContent =
+        step +
+        1 +
+        ' / 32 samples · ' +
+        output.width +
+        ' × ' +
+        output.height +
+        ' · ' +
+        (bounces ? '4 bounces' : 'Direct only')
+    }
+  } catch (error) {
+    if (current !== capture) return
+    leaveReference()
+    traceStatus.hidden = false
+    traceStatus.textContent = error.message
+    console.error(error)
+  }
+}
+referenceButton.addEventListener('click', traceFrame)
+for (const event of ['input', 'change', 'click']) {
+  $('aside').addEventListener(
+    event,
+    e => {
+      if (capture && ![referenceButton, $('#compare')].includes(e.target.closest('button'))) leaveReference()
+    },
+    true,
+  )
+}
+for (const event of ['pointerdown', 'wheel'])
+  canvas.addEventListener(
+    event,
+    () => {
+      if (capture) leaveReference()
+    },
+    { passive: true },
+  )
+for (const btn of [$('#home'), $('#motion'), $('#expand')])
+  btn.addEventListener('click', () => {
+    if (capture) leaveReference()
+  })
+window.addEventListener('resize', () => {
+  if (capture) leaveReference()
+})
+
 function redraw(relight = false) {
   dirty ||= relight
   if (requested || stopped || !renderer) return
@@ -144,7 +271,7 @@ function redraw(relight = false) {
 }
 function frame(time) {
   requested = false
-  if (stopped || guide.open || comparison.open) return
+  if (loading || stopped || guide.open || comparison.open) return
   if (queued >= 2) return redraw()
   const historyMs = running && !dirty ? time - previous : 0
   if (running) {
@@ -177,23 +304,23 @@ function frame(time) {
     stamp = timer?.start(time)
     const start = stamp && solver.hybrid ? { querySet: stamp.querySet, beginningOfPassWriteIndex: 0 } : undefined
     sources.encode(encoder, lights, start)
-    renderer.shadows?.encode(encoder, renderer.mesh, lights, historyMs)
+    renderer.shadows?.encode(encoder, renderer.mesh, lights, historyMs, solver.links ? start : undefined)
     solver.encodeGPU(encoder, $('#bounce').checked, solver.hybrid ? undefined : stamp)
     dirty = false
   }
-  const bloom = $('#bloom').value
+  const bloom = capture ? 'off' : $('#bloom').value
   renderer.encode(
     encoder,
     view,
-    lights,
+    capture || (model && !$('#markers').checked) ? [] : lights,
     [solver.n, isCity() ? 0.44 : 1, +$('#view').value, bloom === 'off' ? 0 : 0.34],
-    $('#ao').value === 'ssao',
+    !capture && $('#ao').value === 'ssao',
     bloom === 'smooth',
-    $('#ao').value === 'mesh' ? +$('#strength').value / 100 : 0,
+    !capture && $('#ao').value === 'mesh' ? +$('#strength').value / 100 : 0,
     image
       ? {
           bounce: $('#bounce').checked,
-          contacts: $('#ao').value === 'horizon' && $('#view').value === '0',
+          contacts: !capture && $('#ao').value === 'horizon' && $('#view').value === '0',
           limit: +$('#size').value,
           stamp,
         }
@@ -221,6 +348,7 @@ function frame(time) {
 }
 
 function toggle(on) {
+  if (on && capture) leaveReference()
   running = on
   previous = performance.now()
   lastCount = previous
@@ -269,17 +397,20 @@ function setCount() {
   controls(Math.min(selected, count - 1))
   redraw(true)
 }
-function meshShadows() {
-  return algorithm.value === 'hybrid' || algorithm.value === 'split'
+function surfaceLighting() {
+  return ['hybrid', 'split', 'links'].includes(algorithm.value)
 }
 async function prepareSolver() {
   if (algorithm.value === 'image') [imageReady] = await Promise.all([imageKernels(device), renderer.prepareImage()])
-  if (meshShadows()) await renderer.prepareHybrid()
+  if (algorithm.value === 'links') await renderer.prepareLinks()
+  else if (surfaceLighting()) await renderer.prepareHybrid()
 }
 
 function samplingControls() {
-  const hybrid = meshShadows()
+  const hybrid = surfaceLighting()
   const split = algorithm.value === 'split'
+  $('#reflectionsRow').hidden = algorithm.value !== 'links' || !$('#bounce').checked
+  $('#visibilityRow').hidden = algorithm.value !== 'links'
   $('#budgetRow').hidden = !split || !isCity()
   const fill = split && isCity() && +$('#count').value > +budget.value
   const directOnly = hybrid && !fill && !$('#bounce').checked
@@ -290,14 +421,85 @@ function samplingControls() {
   $('#grid').disabled = directOnly && $('#view').value !== '2'
 }
 
+function restrictControls(imported) {
+  for (const value of ['links', 'image']) {
+    algorithm.querySelector('[value="' + value + '"]').disabled = imported
+    comparison.querySelector('[data-solver="' + value + '"]').disabled = imported
+  }
+  if (imported && ['links', 'image'].includes(algorithm.value)) algorithm.value = 'split'
+  const ao = $('#ao')
+  ao.querySelector('[value="mesh"]').disabled = imported
+  if (imported && ao.value === 'horizon') ao.value = 'ssao'
+  if (imported && ao.value === 'mesh') ao.value = 'ssao'
+  $('#modelNote').hidden = $('#markersRow').hidden = !imported
+  imageControls()
+}
+async function changeScene(initial = false) {
+  const select = $('#scene'),
+    name = select.value,
+    imported = !!models[name]
+  loading = true
+  const last = scene?.name ?? 'citadel'
+  ++buildId
+  message.hidden = false
+  $('main').inert = true
+  try {
+    if (imported && model?.name !== name) {
+      const label = select.selectedOptions[0].text
+      message.textContent = 'Loading ' + label + '…'
+      const [next] = await Promise.all([
+        loadModel(device, name, x => {
+          message.textContent = 'Preparing ' + label + ' · ' + x + '%'
+        }),
+        renderer.prepareModels(),
+      ])
+      model?.dispose()
+      model = next
+      if ((!initial && algorithm.value === 'sweep') || (initial && !params.has('solver'))) algorithm.value = 'split'
+    }
+    if (!imported && model) {
+      model.dispose()
+      model = null
+      if ($('#ao').value === 'ssao') $('#ao').value = 'mesh'
+    }
+    restrictControls(imported)
+    await prepareSolver()
+    build(true)
+    message.hidden = true
+  } catch (error) {
+    if (!imported) throw error
+    select.value = last
+    if (!scene) {
+      restrictControls(false)
+      await prepareSolver()
+      build(true)
+    }
+    const failure = 'Could not load ' + name + ' · ' + error.message
+    message.textContent = failure
+    setTimeout(() => {
+      if (!loading && !stopped && message.textContent === failure) message.hidden = true
+    }, 6000)
+  } finally {
+    $('main').inert = false
+    loading = false
+    previous = performance.now()
+    redraw(true)
+  }
+}
+
 function build(reset) {
   const id = ++buildId
-  const hybrid = meshShadows()
+  const hybrid = surfaceLighting()
   const image = algorithm.value === 'image'
-  if ((hybrid && !renderer.hybridDraw) || (image && !imageReady?.trace)) {
+  const linked = algorithm.value === 'links'
+  if ((linked && !renderer.linkPipelines) || (hybrid && !renderer.hybridDraw) || (image && !imageReady?.trace)) {
     $('main').inert = true
     message.hidden = false
-    message.textContent = hybrid ? 'Preparing hybrid shadows…' : 'Preparing image sweep…'
+    message.textContent = linked
+      ? 'Preparing surface links…'
+      : hybrid
+        ? 'Preparing hybrid shadows…'
+        : 'Preparing image sweep…'
     prepareSolver()
       .then(() => {
         if (id !== buildId) return
@@ -325,9 +527,9 @@ function build(reset) {
       ? lanterns()
       : defaults[name].map((p, i) => ({
           position: p.slice(),
-          radius: i ? 1.05 : 1.15,
-          power: 32,
-          hex: i ? '#1d90ff' : '#ff6c22',
+          radius: model ? 0.48 : i ? 1.05 : 1.15,
+          power: model ? 48 : 32,
+          hex: model ? (i ? '#97c9ff' : '#ffbd76') : i ? '#1d90ff' : '#ff6c22',
         }))
     allLights.forEach(l => {
       updateLight(l)
@@ -340,23 +542,36 @@ function build(reset) {
   const config = sampling(mode.value, n, method)
   for (const option of mode.options) {
     const level = option.value[0].toUpperCase() + option.value.slice(1)
-    const { order, cones } = sampling(option.value, n, method)
-    option.textContent = order ? level + ' · ' + (cones ? coneDirections(order).length : 24 * order ** 2) : level
+    const { order, cones, links } = sampling(option.value, n, method)
+    option.textContent = order
+      ? level + ' · ' + (links ? order : cones ? coneDirections(order).length : 24 * order ** 2)
+      : level
   }
-  const resize = solver?.n !== n || image !== solver instanceof ImageSweep
+  const shared = linked && visibility.value === 'grid'
+  const resize = solver?.n !== n || image !== solver instanceof ImageSweep || Boolean(solver?.shared) !== shared
   if (
     resize ||
     Boolean(solver.hybrid) !== hybrid ||
+    Boolean(solver.links) !== linked ||
+    (linked && !solver.canRecycle && +reflections.value > 1) ||
     Boolean(solver.cones) !== Boolean(config.cones) ||
     solver.order !== config.order ||
     (!config.order && (solver.cap !== config.cap || solver.firstCap !== config.firstCap))
   ) {
     solver?.dispose()
-    solver = image ? new ImageSweep(device, imageReady, n, config.order) : new Volume(device, kernels, n, config)
+    solver = linked
+      ? new SurfaceLinks(device, renderer.linkPipelines, n, config.order, shared, true, +reflections.value)
+      : image
+        ? new ImageSweep(device, imageReady, n, config.order)
+        : new Volume(device, kernels, n, config)
     $('#cost').value = n + (image ? ' slices' : '³ grid')
   }
+  if (linked) solver.reflections = +reflections.value
   if (solver.split) solver.shadowBudget = +budget.value
-  if (reset || resize) scene = buildScene(name, n, image)
+  if (reset || resize) {
+    scene = model ? model.scene(n) : buildScene(name, n, image, shared ? 192 : 0)
+    scene.name = name
+  }
   sources.setScene(scene, solver)
   renderer.setScene(scene, solver, sources)
   syncOcclusion()
@@ -370,6 +585,7 @@ function updatePercent(bar) {
 
 let aoRequest = 0
 async function syncOcclusion() {
+  referenceButton.disabled = $('#view').value === '2'
   const request = ++aoRequest
   const ao = $('#ao'),
     status = $('#aoStatus'),
@@ -403,6 +619,15 @@ async function syncOcclusion() {
   }
 }
 function home() {
+  if (model) {
+    const [a, b, c, focus] = models[model.name].camera
+    yaw = a
+    pitch = b
+    distance = c
+    target = focus.slice()
+    redraw()
+    return
+  }
   yaw = isCity() ? 0.32 : 0.5
   pitch = isCity() ? 0.55 : 0.5
   distance = isCity() ? 158 : 49
@@ -410,12 +635,12 @@ function home() {
   redraw()
 }
 function zoom(factor) {
-  distance = clamp(distance * factor, isCity() ? 27 : 32, isCity() ? 275 : 95)
+  distance = clamp(distance * factor, model ? 0.6 : isCity() ? 27 : 32, isCity() ? 275 : 95)
   redraw()
 }
 function orbit(dx, dy) {
   yaw += dx
-  pitch = clamp(pitch + dy, 0.08, 1.48)
+  pitch = clamp(pitch + dy, model ? -1.48 : 0.08, 1.48)
   redraw()
 }
 function coords(e) {
@@ -423,13 +648,13 @@ function coords(e) {
   return [((e.clientX - rect.left) * 2) / rect.width - 1, 1 - ((e.clientY - rect.top) * 2) / rect.height]
 }
 function hit(e) {
-  if (isCity()) return -1
+  if (isCity() || (model && !$('#markers').checked)) return -1
   const [x, y] = coords(e)
   let best = -1,
     closest = Infinity
   for (const [i, l] of lights.entries()) {
     const depth = l.position.reduce((sum, v, k) => sum + (v - view.data[k]) * view.data[12 + k], 0)
-    if (depth < scene.extent / 8) continue
+    if (depth < (model?.name ? 0.07 : scene.extent / 8)) continue
     const [a, b] = view.project(l.position)
     const r = Math.max(15, (view.data[7] * l.radius * canvas.clientWidth) / (2 * depth))
     const d = Math.hypot((a - x) * canvas.clientWidth, (b - y) * canvas.clientHeight) * 0.5
@@ -538,6 +763,7 @@ function interaction() {
       ' ': () => toggle(!running),
     }[e.key]
     if (action) {
+      if (capture) leaveReference()
       e.preventDefault()
       action()
     }
@@ -568,14 +794,14 @@ function interaction() {
     samplingControls()
     redraw(true)
   })
-  $('#scene').addEventListener('change', () => build(true))
+  $('#scene').addEventListener('change', () => changeScene().catch(fail))
   $('#reset').addEventListener('click', () => {
     $('#count').value = 128
     build(true)
   })
   $('#motion').addEventListener('click', () => toggle(!running))
   $('#home').addEventListener('click', home)
-  for (const control of [algorithm, mode, $('#grid')]) {
+  for (const control of [algorithm, mode, reflections, visibility, $('#grid')]) {
     control.addEventListener('change', e => {
       if (e.target === algorithm) imageControls()
       build(false)
@@ -594,6 +820,7 @@ function interaction() {
   sky.addEventListener('input', updateSky)
   updateSky()
   $('#ao').addEventListener('change', syncOcclusion)
+  $('#markers').addEventListener('change', () => redraw())
   $('#bloom').addEventListener('change', () => redraw())
   $('#size').addEventListener('change', () => redraw())
   $('#bounce').addEventListener('change', () => {
@@ -626,10 +853,8 @@ async function init() {
   kernels = await createKernels(device)
   sources = await LightPass.create(device)
   renderer = await Renderer.create(device, canvas, preview)
-  await prepareSolver()
-  build(true)
+  await changeScene(true)
   interaction()
-  message.hidden = true
   $('main').inert = false
 }
 // Freeze the scene while reading and resume with the same light positions.
@@ -652,6 +877,7 @@ $('#compare').addEventListener('click', () => {
 })
 for (const choice of choices) {
   choice.addEventListener('click', () => {
+    if (capture) leaveReference()
     comparison.close()
     if (algorithm.value === choice.dataset.solver) return
     algorithm.value = choice.dataset.solver

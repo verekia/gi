@@ -6,6 +6,7 @@ const sources = {
   'Voxel cone tracing (VCT)':
     'https://research.nvidia.com/publication/2011-09_interactive-indirect-illumination-using-voxel-cone-tracing',
   'Reed’s RHRC': 'https://orionreed.github.io/radiance/reciprocal-hrc/',
+  'Illumination composition': 'https://jcgt.org/published/0005/04/02/',
   'HRC paper': 'https://arxiv.org/abs/2505.02041',
 }
 
@@ -37,6 +38,13 @@ export const solvers = [
     strength: 'Caps the cost of sharp shadows.',
     weakness: 'Dim lamps cast softer shadows.',
     sources: ['Shadow maps', 'Voxel cone tracing (VCT)'],
+  },
+  {
+    id: 'links',
+    name: 'Surface links',
+    strength: 'Up to four diffuse bounces.',
+    weakness: 'Moving walls need new links.',
+    sources: ['Illumination composition'],
   },
   {
     id: 'image',
