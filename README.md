@@ -15,7 +15,7 @@ Interactive experiments in real-time global illumination with WebGPU. Choose **C
 
 ## Textured scenes and reference images
 
-Open [Sponza](https://gi.verekia.com/sponza/) or [Bistro](https://gi.verekia.com/bistro/) to load a textured level on demand. Both start with five lights. The first two move through open space. Increase **Lights** to add up to twelve stationary lamps, for fourteen lights in total. Turn on **Show lamps** to drag them. Use **Trace frame** to compare any scene with a progressive triangle path tracer. See [materials and reference limits](src/3d/README.md#textured-levels).
+Open [Sponza](https://gi.verekia.com/sponza/) or [Bistro](https://gi.verekia.com/bistro/) to load a textured level on demand. Every GI method works on both levels. Try [Surface links in Sponza](https://gi.verekia.com/sponza/?solver=links) or [Image sweep in Bistro](https://gi.verekia.com/bistro/?solver=image). Both start with five lights. The first two move through open space. Increase **Lights** to add up to twelve stationary lamps, for fourteen lights in total. Turn on **Show lamps** to drag them. Use **Trace frame** to compare any scene with a progressive triangle path tracer. See [materials and reference limits](src/3d/README.md#textured-levels).
 
 Both [scene packages](scripts/scenes/README.md) ship in the Docker image under `/scenes/`. Sponza is 13.0 MiB and Bistro is 12.6 MiB. The browser downloads a package only when you select that scene, so the default Citadel page loads neither file.
 

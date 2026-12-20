@@ -172,7 +172,7 @@ function imageControls() {
   const image = algorithm.value === 'image'
   const horizon = $('#ao option[value="horizon"]')
   horizon.disabled = horizon.hidden = !image
-  if (!image && $('#ao').value === 'horizon') $('#ao').value = 'mesh'
+  if (!image && $('#ao').value === 'horizon') $('#ao').value = $('#ao option[value="mesh"]').disabled ? 'ssao' : 'mesh'
   $('#view option[value="2"]').disabled = image || harbor()
   if ((image || harbor()) && $('#view').value === '2') $('#view').value = '0'
   $('#imageRow').hidden = preview.hidden = !image
@@ -565,9 +565,10 @@ function surfaceLighting() {
 async function prepareSolver() {
   if (harbor()) return renderer.prepareHarbor()
   if (sparse()) return renderer.prepareSurface()
-  if (algorithm.value === 'image') [imageReady] = await Promise.all([imageKernels(device), renderer.prepareImage()])
+  if (algorithm.value === 'image')
+    [imageReady] = await Promise.all([imageReady ?? imageKernels(device), renderer.prepareImage(!!model)])
   if (isProbe()) await renderer.prepareProbes()
-  else if (algorithm.value === 'links') await renderer.prepareLinks()
+  else if (algorithm.value === 'links') await renderer.prepareLinks(!!model)
   else if (surfaceLighting()) await renderer.prepareHybrid()
 }
 
@@ -576,7 +577,7 @@ function samplingControls() {
   const hybrid = surfaceLighting()
   const split = algorithm.value === 'split'
   $('#reflectionsRow').hidden = algorithm.value !== 'links' || !$('#bounce').checked
-  $('#visibilityRow').hidden = algorithm.value !== 'links' && !(algorithm.value === 'sh' && isCity())
+  $('#visibilityRow').hidden = !!model || (algorithm.value !== 'links' && !(algorithm.value === 'sh' && isCity()))
   $('#budgetRow').hidden = !split || !isCity()
   const fill = split && isCity() && +$('#count').value > +budget.value
   $('#priorityRow').hidden = !fill
@@ -601,14 +602,14 @@ function samplingControls() {
 function restrictControls(imported) {
   for (const option of algorithm.options) {
     const value = option.value
-    option.disabled = harbor() ? value !== 'split' : imported && ['links', 'image'].includes(value)
+    option.disabled = harbor() && value !== 'split'
     comparison.querySelector('[data-solver="' + value + '"]').disabled = option.disabled
   }
   if (algorithm.selectedOptions[0].disabled) algorithm.value = 'split'
   selectDay($('#scene').value)
   const ao = $('#ao')
   ao.querySelector('[value="mesh"]').disabled = imported || harbor()
-  if ((imported || harbor()) && ['mesh', 'horizon'].includes(ao.value)) ao.value = 'ssao'
+  if ((imported || harbor()) && ao.value === 'mesh') ao.value = 'ssao'
   $('#modelNote').hidden = $('#markersRow').hidden = !imported
   imageControls()
 }
@@ -705,9 +706,9 @@ async function build(reset) {
     (harbor() && !renderer.shadowPipelines?.sun) ||
     (sparse() && !renderer.surfacePipelines) ||
     (isProbe() && !renderer.probePipelines) ||
-    (linked && !renderer.linkPipelines) ||
+    (linked && (!renderer.linkPipelines || (model && !renderer.linkPipelines.model))) ||
     (hybrid && !renderer.hybridDraw) ||
-    (image && !imageReady?.trace)
+    (image && (!imageReady?.trace || (model && !renderer.materials.image)))
   ) {
     $('main').inert = true
     message.hidden = false
@@ -797,7 +798,7 @@ async function build(reset) {
         ? level + ' · ' + (links || probes ? order : cones ? coneDirections(order).length : 24 * order ** 2)
         : level
   }
-  const shared = (linked || (method === 'sh' && isCity())) && visibility.value === 'grid'
+  const shared = !model && (linked || (method === 'sh' && isCity())) && visibility.value === 'grid'
   const resize = solver?.n !== n || image !== solver instanceof ImageSweep || Boolean(solver?.shared) !== shared
   if (
     resize ||
@@ -830,7 +831,7 @@ async function build(reset) {
     solver.period = +$('#period').value
   }
   if (reset || resize) {
-    scene = model ? model.scene(n) : buildScene(name, n, image, shared ? 192 : 0)
+    scene = model ? model.scene(n, image) : buildScene(name, n, image, shared ? 192 : 0)
     scene.name = name
     if (+sun.value || harbor()) scene.sun = currentSun(name)
   }

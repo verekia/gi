@@ -793,6 +793,7 @@
       font-size: 11px;
     }
     .feature {
+      grid-column: span 4;
       white-space: normal;
       .metric-label {
         max-width: 6.5em;

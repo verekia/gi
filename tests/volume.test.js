@@ -10,21 +10,17 @@ import { buildScene } from '../src/3d/scene.js'
 import { camera } from '../src/3d/render.js'
 
 for (const n of [16, 32]) {
-  test('Image sweep spans match solid cells in every scene at ' + n, () => {
+  test('Image sweep masks match solid cells in every scene at ' + n, () => {
     for (const name of ['room', 'arcade', 'wells', 'citadel']) {
       const world = buildScene(name, n)
       const image = buildScene(name, n, true)
       assert.deepEqual(image.mesh, world.mesh)
       assert.deepEqual(Object.keys(image).toSorted(), ['columns', 'extent', 'mesh'])
-      assert.equal(image.columns.byteLength, 16 * n * n)
+      assert.equal(image.columns.byteLength, 12 * n * n)
       const solid = new Uint8Array(n ** 3)
       for (let z = 0; z < n; z++)
         for (let x = 0; x < n; x++)
-          for (let k = 0; k < 8; k++) {
-            const word = image.columns[(x + n * z) * 4 + (k >> 1)]
-            const span = (word >>> ((k % 2) * 16)) & 65535
-            for (let y = span & 255; y < span >> 8; y++) solid[x + n * (y + n * z)] = 1
-          }
+          for (let y = 0; y < n; y++) solid[x + n * (y + n * z)] = (image.columns[(x + n * z) * 3] >>> y) & 1
       assert.ok(
         solid.every((v, i) => v === world.cells[4 * i + 3]),
         name,

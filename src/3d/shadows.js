@@ -555,7 +555,7 @@ export class Shadows {
       { buffer: this.blocks },
     ]
     if (scene.motion) this.environment = new SunMap(device, pipelines.sun, sources.lights)
-    if (this.city || this.linked || this.sparse)
+    if (this.city || (this.linked && !this.model) || this.sparse)
       this.cache = new SurfaceCache(
         device,
         this.environment ? pipelines.outdoor : pipelines.cache,

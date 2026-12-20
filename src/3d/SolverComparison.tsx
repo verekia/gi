@@ -311,11 +311,6 @@ export function SolverComparison() {
               <br />
               bounce
             </th>
-            <th scope="col" className="feature">
-              Sponza
-              <br />
-              &amp; Bistro
-            </th>
             <th scope="col">Strength</th>
             <th scope="col">Trade-off</th>
             <th scope="col">Related work</th>
@@ -345,7 +340,6 @@ export function SolverComparison() {
                 />
                 <Feature label="Moving lamps" enabled={solver.id !== 'apv'} />
                 <Feature label="Offscreen bounce" enabled={solver.id !== 'image'} />
-                <Feature label="Sponza & Bistro" enabled={solver.id !== 'links' && solver.id !== 'image'} />
                 <td className="strength">{solver.strength}</td>
                 <td className="weakness">{solver.weakness}</td>
                 <td className="references">

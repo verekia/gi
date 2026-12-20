@@ -1,25 +1,7 @@
 import { solarFlux, sunColor } from './sun.js'
+import { surfaces } from './normals.js'
 import { directions, receiverOffset } from './sweep.js'
 import { lightTypes, maxLights, cityRange } from './lights.js'
-
-// The alpha channel of the position buffer holds a 10-bit octahedral
-// normal plus one (zero denotes background), exactly representable in f16.
-const surfaces = `
-fn fold(p:vec2f)->vec2f {
-  return (1-abs(p.yx))*select(vec2f(-1),vec2f(1),p>=vec2f(0));
-}
-fn encodeNormal(n:vec3f)->f32 {
-  let d=n/(abs(n.x)+abs(n.y)+abs(n.z));
-  let p=select(d.xy,fold(d.xy),d.z<0);
-  return 1+dot(round(p*15+15),vec2f(1,32));
-}
-fn decodeNormal(code:f32)->vec3f {
-  let k=u32(code)-1;
-  let p=vec2f(vec2u(k%32,k/32))/15-1;
-  let z=1-abs(p.x)-abs(p.y);
-  return normalize(vec3f(select(p,fold(p),z<0),z));
-}
-`
 
 const surfaceShader =
   lightTypes +
@@ -57,7 +39,7 @@ struct RGB { r:atomic<u32>, g:atomic<u32>, b:atomic<u32> }
 @group(0) @binding(4) var<storage,read_write> pixels:array<u32>;
 @group(0) @binding(5) var<storage,read_write> energy:array<RGB>;
 @group(0) @binding(6) var<storage,read> rays:array<Ray>;
-@group(0) @binding(7) var<storage,read> solids:array<vec4u>;
+@group(0) @binding(7) var<storage,read> solids:array<u32>;
 @group(0) @binding(8) var<storage,read> lamps:array<u32>;
 @group(0) @binding(9) var albedo:texture_2d<f32>;
 @group(0) @binding(10) var result:texture_storage_2d<rgba16float,write>;
@@ -91,15 +73,19 @@ fn classify(i:u32,scatter:bool) {
 }
 @compute @workgroup_size(128) fn scatter(@builtin(global_invocation_id) id:vec3u){ classify(id.x,true); }
 
-// Material is evaluated at the current step from vertical intervals and
+// Material is evaluated at the current step from vertical masks and
 // the light indices overlapping the column. No 3D material texture.
 fn transport(pos:vec3u,incident:vec3f,travel:f32)->vec3f {
   let j=pos.x+p.n*pos.z;
-  let spans=solids[j];
-  for(var k=0u;k<8;k++){
-    let run=(spans[k>>1]>>((k&1)*16))&65535;
-    if(run==0 || pos.y<(run&255)){break;}
-    if(pos.y<(run>>8)){return vec3f(0);}
+  let bit=1u<<pos.y;
+  if((solids[3*j]&bit)!=0){return vec3f(0);}
+  var through=incident;
+  let partial=solids[3*j+1];
+  if((partial&bit)!=0){
+    let offset=solids[3*j+2]+countOneBits(partial&(bit-1));
+    let word=solids[3*p.n*p.n+(offset>>2)];
+    let alpha=f32((word>>((offset&3)*8))&255)/255.;
+    through*=pow(1.-alpha,travel);
   }
   let scale=f32(p.n)/lights.info.y;
   var rgb=vec3f(0);
@@ -113,8 +99,8 @@ fn transport(pos:vec3u,incident:vec3f,travel:f32)->vec3f {
   }
   // A gentler decay here leaves some far light for the surfaces that
   // provide the screen-space bounce. There is no second world sweep.
-  if(opacity==0){return incident*select(1.,exp2(-.5*lights.info.y/(f32(p.n)*${cityRange}.)),lights.info.y>32.);}
-  return mix(rgb/opacity,incident,pow(1-opacity,travel));
+  if(opacity==0){return through*select(1.,exp2(-.5*lights.info.y/(f32(p.n)*${cityRange}.)),lights.info.y>32.);}
+  return mix(rgb/opacity,through,pow(1-opacity,travel));
 }
 
 fn pack(v:vec3f)->vec2u {return vec2u(pack2x16float(v.xy),pack2x16float(vec2f(v.z,0)));}
@@ -317,7 +303,6 @@ export class ImageSweep {
     this.table = this.buffer('Sweep directions', rays.length * 32)
     device.queue.writeBuffer(this.table, 0, new Float32Array(rays.flat()))
     this.params = this.buffer('Image sweep', 16, GPUBufferUsage.UNIFORM)
-    this.solids = this.buffer('Solid spans', n * n * 16)
     this.bins = this.buffer('Slice counts', 3 * n * 12)
     // Each demo lamp overlaps at most five columns along each axis.
     this.indices = new Uint32Array(n * n + 1 + maxLights * 25)
@@ -330,15 +315,27 @@ export class ImageSweep {
     this.objects.push(b)
     return b
   }
-  setScene(scene, sources, options) {
+  setScene(scene, sources, options, modelSurface) {
+    this.model = scene.model
+    this.surfacePipeline = this.model ? modelSurface : this.kernels.surface
+    if (this.solids?.size !== scene.columns.byteLength || this.sources !== sources) {
+      this.solids?.destroy()
+      this.solids = this.device.createBuffer({
+        label: 'Column masks and coverage',
+        size: scene.columns.byteLength,
+        usage: GPUBufferUsage.STORAGE | GPUBufferUsage.COPY_DST,
+      })
+      this.width = 0 // Rebuild the compute groups with the new storage.
+    }
     this.extent = scene.extent
     this.sources = sources
     this.device.queue.writeBuffer(this.solids, 0, scene.columns)
     this.surfaceGroup = this.device.createBindGroup({
-      layout: this.kernels.surface.getBindGroupLayout(0),
+      layout: this.surfacePipeline.getBindGroupLayout(0),
       entries: [
         { binding: 0, resource: { buffer: options } },
-        { binding: 1, resource: { buffer: sources.lights } },
+        { binding: this.model ? 3 : 1, resource: { buffer: sources.lights } },
+        ...(this.model?.maps ?? []).map((resource, i) => ({ binding: 8 + i, resource })),
         { binding: 14, resource: sources.sunView },
       ],
     })
@@ -363,15 +360,15 @@ export class ImageSweep {
       this.objects.push(t)
       return t.createView()
     }
-    this.surface = texture('rgba16float')
+    this.receivers = texture('rgba16float')
     this.albedo = texture('rgba8unorm')
     this.depth = texture('depth24plus')
     this.view = texture('rgba16float', GPUTextureUsage.STORAGE_BINDING)
-    this.bytes = this.objects.slice(0, this.fixed).reduce((s, b) => s + b.size, 0) + size * 48
+    this.bytes = this.objects.slice(0, this.fixed).reduce((s, b) => s + b.size, 0) + this.solids.size + size * 48
     const resources = [
       this.params,
       this.sources.lights,
-      this.surface,
+      this.receivers,
       this.bins,
       this.pixels,
       this.energy,
@@ -434,7 +431,7 @@ export class ImageSweep {
     )
     const raster = encoder.beginRenderPass({
       timestampWrites: frameStart,
-      colorAttachments: [this.surface, this.albedo].map(view => ({
+      colorAttachments: [this.receivers, this.albedo].map(view => ({
         view,
         loadOp: 'clear',
         storeOp: 'store',
@@ -442,10 +439,13 @@ export class ImageSweep {
       })),
       depthStencilAttachment: { view: this.depth, depthClearValue: 1, depthLoadOp: 'clear', depthStoreOp: 'discard' },
     })
-    raster.setPipeline(this.kernels.surface)
+    raster.setPipeline(this.surfacePipeline)
     raster.setBindGroup(0, this.surfaceGroup)
-    raster.setVertexBuffer(0, mesh)
-    raster.draw(mesh.size / 36)
+    raster.setVertexBuffer(0, this.model?.vertex ?? mesh)
+    if (this.model) {
+      raster.setIndexBuffer(this.model.index, 'uint32')
+      raster.drawIndexed(this.model.indices.length)
+    } else raster.draw(mesh.size / 36)
     raster.end()
     encoder.clearBuffer(this.bins)
     encoder.clearBuffer(this.energy)
@@ -454,6 +454,7 @@ export class ImageSweep {
     pass.end()
   }
   dispose() {
+    this.solids?.destroy()
     for (const r of this.objects) r.destroy()
     this.objects = []
   }

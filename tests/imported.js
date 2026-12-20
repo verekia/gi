@@ -1,0 +1,114 @@
+import { Renderer, camera } from '../src/3d/render.js'
+import { LightPass } from '../src/3d/lights.js'
+import { models, loadModel } from '../src/3d/models.js'
+import { lampColor, sceneLamps, defaultCount } from '../src/3d/lamps.js'
+import { sampling } from '../src/3d/volume.js'
+import { sunlight, daylightPresets } from '../src/3d/sun.js'
+import { ImageSweep, imageKernels } from '../src/3d/image-sweep.js'
+import { SurfaceLinks } from '../src/3d/links.js'
+
+const change = (a, b) => a.reduce((sum, x, i) => sum + (i % 4 !== 3 && x > b[i] ? 1 : 0), 0)
+
+async function countHits(device, cache) {
+  const read = device.createBuffer({ size: 8, usage: GPUBufferUsage.COPY_DST | GPUBufferUsage.MAP_READ })
+  const encoder = device.createCommandEncoder()
+  encoder.copyBufferToBuffer(cache.used, 0, read, 0, 8)
+  device.queue.submit([encoder.finish()])
+  await read.mapAsync(GPUMapMode.READ)
+  const [hits, dropped] = new Uint32Array(read.getMappedRange())
+  read.destroy()
+  if (!hits || dropped)
+    throw Error('Invalid surface cache with ' + hits + ' occupied slots and ' + dropped + ' dropped rays')
+  return hits
+}
+
+// Opt-in because this loads a full scene. Render a handful of stills,
+// without animation, exposure changes, ambient light, fog, AO or bloom.
+export async function checkImported(name, n = 32, quality = 'game') {
+  const device = await (await navigator.gpu.requestAdapter()).requestDevice()
+  const canvas = document.createElement('canvas')
+  canvas.style.cssText = 'position:absolute;left:-3000px;top:0;width:320px;height:240px'
+  document.body.append(canvas)
+  const result = {}
+  try {
+    device.pushErrorScope('validation')
+    const renderer = await Renderer.create(device, canvas)
+    renderer.resize(320)
+    renderer.skyFill = 0
+    await renderer.prepareModels()
+    await renderer.prepareLinks(true)
+    await renderer.prepareImage(true)
+    const image = await imageKernels(device)
+    const emit = await LightPass.create(device)
+    const model = await loadModel(device, name, () => {}, '/public/scenes/')
+    const lights = sceneLamps(name).slice(0, defaultCount(name))
+    for (const l of lights) {
+      l.color = lampColor(l)
+      l.origin = l.position.slice()
+    }
+    const [yaw, pitch, distance, target] = models[name].camera
+    const view = camera(yaw, pitch, distance, 4 / 3, target)
+    const ctx = new OffscreenCanvas(320, 240).getContext('2d', { willReadFrequently: true })
+    const [hour, strength] = daylightPresets[name]
+    for (const method of ['links', 'image']) {
+      const linked = method === 'links'
+      const { order } = sampling(quality, n, linked ? 'links' : 'sweep')
+      await device.queue.onSubmittedWorkDone()
+      const start = performance.now()
+      const scene = model.scene(n, !linked)
+      scene.sun = sunlight(hour, strength / 100, name)
+      const volume = linked
+        ? new SurfaceLinks(device, renderer.linkPipelines, n, order, false, true, 4)
+        : new ImageSweep(device, image, n, order)
+      emit.setScene(scene, volume)
+      renderer.setScene(scene, volume, emit)
+      await device.queue.onSubmittedWorkDone()
+      const setupMs = Math.round(performance.now() - start)
+      function frame(bounces, lamps = lights) {
+        const encoder = device.createCommandEncoder()
+        if (linked) {
+          emit.encode(encoder, lamps)
+          renderer.shadows.encode(encoder, renderer.mesh, lamps)
+          volume.reflections = bounces || 1
+          volume.encodeGPU(encoder, !!bounces)
+        } else volume.upload(lamps)
+        renderer.encode(encoder, view, [], [n, 1, 0, 0], false, false, 0, {
+          bounce: !!bounces,
+          contacts: false,
+          limit: 256,
+        })
+        device.queue.submit([encoder.finish()])
+        ctx.drawImage(canvas, 0, 0, 320, 240)
+        return ctx.getImageData(0, 0, 320, 240).data
+      }
+      const direct = frame(0)
+      const bounced = frame(1)
+      const brighter = change(bounced, direct)
+      const extra = linked ? change(frame(4), bounced) : null
+      // Isolate lamp transport from sunlight and sky.
+      scene.sun = [0, 1, 0, 0]
+      const lit = frame(1)
+      const dark = frame(1, [])
+      const lamp = change(lit, dark)
+      result[method] = {
+        setupMs,
+        brighter,
+        extra,
+        lamp,
+        bytes: volume.bytes,
+        patches: linked ? await countHits(device, volume.modelCache) : undefined,
+      }
+      volume.dispose()
+    }
+    const error = await device.popErrorScope()
+    if (error) throw Error(error.message)
+    for (const [method, { brighter, extra, lamp }] of Object.entries(result)) {
+      if (brighter < 100 || (extra !== null && extra < 100) || lamp < 100)
+        throw Error(name + ' ' + method + ' lost light: ' + JSON.stringify(result))
+    }
+    return result
+  } finally {
+    canvas.remove()
+    device.destroy()
+  }
+}

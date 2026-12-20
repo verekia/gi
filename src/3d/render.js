@@ -3,6 +3,7 @@ import { SunMap, sunPipeline, sunMaterial, skyBackground } from './sun.js'
 import { SurfaceBounce, surfacePipelines } from './surface-bounce.js'
 import { probePipelines } from './probes.js'
 import { materialPipelines } from './pbr.js'
+import { modelLinkPipelines } from './model-links.js'
 import { linkPipelines } from './links.js'
 import { cachePipeline, cachedLighting, directLighting, shadowPipelines, Shadows } from './shadows.js'
 import { receiverOffset } from './sweep.js'
@@ -430,12 +431,15 @@ export class Renderer {
       await renderer.prepareHybrid()
       renderer.shadowPipelines.gridCache ??= await cachePipeline(device, true)
     }
-    renderer.prepareLinks = async () => {
-      if (renderer.linkPipelines) return
-      const [links] = await Promise.all([linkPipelines(device), renderer.prepareGrid()])
-      renderer.linkPipelines = links
+    renderer.prepareLinks = async (imported = false) => {
+      if (!renderer.linkPipelines) {
+        const [links] = await Promise.all([linkPipelines(device), renderer.prepareGrid()])
+        renderer.linkPipelines = links
+      }
+      if (imported) renderer.linkPipelines.model ??= await modelLinkPipelines(device)
     }
-    renderer.prepareImage = async () => {
+    renderer.prepareImage = async (imported = false) => {
+      if (imported) await renderer.materials.prepareImage(imageLighting)
       if (renderer.imageDraw) return
       const image = device.createShaderModule({ code: geometry(true) })
       const [draw, mapped, preview] = await Promise.all([
@@ -524,7 +528,7 @@ export class Renderer {
       }
     }
     if (volume.probes) volume.setScene(scene, this.shadows, preset)
-    if (volume.links) volume.setScene(scene, this.shadows.cache)
+    if (volume.links) volume.setScene(scene, this.shadows.cache, this.shadows)
     this.mesh?.destroy()
     this.voxels?.destroy()
     this.mesh = scene.model ? null : this.upload(scene.mesh)
@@ -544,18 +548,21 @@ export class Renderer {
     if (volume.cones) this.receiverOffset = volume.order === 2 ? 0.4 : 0.6
     this.image = scene.columns ? volume : null
     this.sources = sources
-    if (this.image) this.image.setScene(scene, sources, this.options)
-    else this.bindLighting(volume.view)
+    if (this.image) {
+      this.image.setScene(scene, sources, this.options, this.materials?.imageSurface)
+      // Even when reusing the light image, the model maps or sun depth may have changed.
+      this.resources = null
+    } else this.bindLighting(volume.view)
   }
 
   bindLighting(view) {
     this.resources = [{ buffer: this.options }, view, this.sampler, { buffer: this.sources.lights }]
     this.activeDraw = this.image ? this.imageDraw : this.shadows && !this.shadows.shared ? this.hybridDraw : this.draw
-    this.extras = this.shadows?.resources ?? [this.image?.surface]
+    this.extras = this.shadows?.resources ?? [this.image?.receivers]
     this.group = this.bindScene(this.activeDraw, ...this.resources, null, ...this.extras)
     if (this.scene.model) {
       const maps = this.scene.model.maps
-      this.modelDraw = this.shadows ? this.materials.shadowed : this.materials.draw
+      this.modelDraw = this.image ? this.materials.image : this.shadows ? this.materials.shadowed : this.materials.draw
       this.modelGroup = this.bindScene(
         this.modelDraw,
         ...this.resources,
@@ -650,7 +657,7 @@ export class Renderer {
         usage: GPUTextureUsage.TEXTURE_BINDING | GPUTextureUsage.COPY_DST | GPUTextureUsage.RENDER_ATTACHMENT,
       })
       device.queue.copyExternalImageToTexture({ source: image }, { texture }, size)
-      const group = this.image && !this.image.view ? null : this.mapGroup(texture)
+      const group = this.image && !this.resources ? null : this.mapGroup(texture)
       this.map = { uv: this.upload(coordinates(atlas)), texture, group }
     } finally {
       image.close()

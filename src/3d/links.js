@@ -1,3 +1,4 @@
+import { ModelLinkCache } from './model-links.js'
 import { sunColor } from './sun.js'
 // Store a hit on the surface lightmap instead of storing a ray's color.
 // Geometry is static. Lighting, including visibility from lamps, can change.
@@ -263,8 +264,11 @@ export class SurfaceLinks {
     })
     this.view = this.atlas.createView()
   }
-  setScene(scene, cache) {
-    if (this.cache === cache) return
+  setScene(scene, cache, shadows) {
+    if (this.scene === scene && (scene.model ? this.modelCache?.shadows === shadows : this.cache === cache)) return
+    this.modelCache?.dispose()
+    this.modelCache = scene.model ? new ModelLinkCache(this.device, shadows, this.n ** 3 * this.order) : null
+    if (this.modelCache) cache = this.modelCache
     for (const b of this.resources) b.destroy()
     const { device, pipelines, n, view, order: count } = this
     const { width, height } = cache.texture
@@ -290,12 +294,10 @@ export class SurfaceLinks {
       size: n ** 3 * (count * (this.canRecycle ? 2 : 1) + 1) * 4,
       usage: GPUBufferUsage.STORAGE,
     })
-    const bins = buffer(triangleBins(scene.mesh, scene.extent, n))
-    const mesh = buffer(scene.mesh)
     const bind = (pipeline, resources, groups) => {
       const entries = Object.entries(resources).map(([binding, resource]) => ({
         binding: +binding,
-        resource: resource.size ? { buffer: resource } : resource,
+        resource: resource instanceof GPUBuffer ? { buffer: resource } : resource,
       }))
       const group = device.createBindGroup({ layout: pipeline.getBindGroupLayout(0), entries })
       return encoder => {
@@ -307,7 +309,20 @@ export class SurfaceLinks {
       }
     }
     const shared = { 0: params, 1: rays, 5: links, 6: cache.view }
-    const trace = bind(pipelines.trace, { ...shared, 2: bins, 3: mesh, 4: cache.charts }, [(n * n * count) / 64, n])
+    const groups = [(n * n * count) / 64, n]
+    if (this.modelCache) {
+      this.modelCache.build(this, scene, bind, params, rays, links, groups)
+    } else {
+      const bins = buffer(triangleBins(scene.mesh, scene.extent, n))
+      const mesh = buffer(scene.mesh)
+      const geometry = { 0: params, 2: bins, 3: mesh, 4: cache.charts, 5: links, 6: cache.view }
+      const encoder = device.createCommandEncoder()
+      bind(pipelines.trace, { ...geometry, 1: rays }, groups)(encoder)
+      if (this.filtered) bind(pipelines.neighbors, geometry, [n / 4, n / 4, n / 4])(encoder)
+      device.queue.submit([encoder.finish()])
+      bins.destroy()
+      mesh.destroy()
+    }
     this.clear = bind(pipelines.clear, { 7: view }, [n / 4, n / 4, n / 4])
     const scratch = device.createTexture({
       size: [n, n, n * 6],
@@ -316,24 +331,13 @@ export class SurfaceLinks {
       usage: GPUTextureUsage.TEXTURE_BINDING | GPUTextureUsage.STORAGE_BINDING,
     })
     const raw = scratch.createView()
-    const neighbors = bind(
-      pipelines.neighbors,
-      { 0: params, 5: links, 6: cache.view, 2: bins, 3: mesh, 4: cache.charts },
-      [n / 4, n / 4, n / 4],
-    )
     const gatherInputs = { ...shared, 7: this.filtered ? raw : view, 8: this.filtered ? view : raw }
     this.gather = bind(pipelines.gather, gatherInputs, [n / 4, n / 4, n / 4])
     this.again = bind(pipelines.reflectAgain, gatherInputs, [n / 4, n / 4, n / 4])
     this.filter = bind(pipelines.filter, { 0: params, 5: links, 7: view, 8: raw }, [n / 4, n / 4, n / 4])
-    const encoder = device.createCommandEncoder()
-    trace(encoder)
-    if (this.filtered) neighbors(encoder)
-    device.queue.submit([encoder.finish()])
-    bins.destroy()
-    mesh.destroy()
     this.cache = cache
     this.resources = [params, rays, links, scratch]
-    this.bytes = params.size + rays.size + links.size + 2 * n ** 3 * 48
+    this.bytes = params.size + rays.size + links.size + 2 * n ** 3 * 48 + (this.modelCache?.bytes ?? 0)
   }
   encodeGPU(encoder, bounce) {
     if (bounce) {
@@ -343,6 +347,7 @@ export class SurfaceLinks {
         this.sunHeight = height
       }
       if (this.reflections > 1 && !this.canRecycle) throw Error('Rebuild the links before adding reflections')
+      this.modelCache?.relight(encoder)
       this.gather(encoder)
       if (this.filtered) this.filter(encoder)
       for (let i = 1; i < this.reflections; i++) {
@@ -353,6 +358,7 @@ export class SurfaceLinks {
     return this.view
   }
   dispose() {
+    this.modelCache?.dispose()
     this.atlas.destroy()
     for (const b of this.resources) b.destroy()
   }

@@ -1,4 +1,5 @@
-import { sunMaterial } from './sun.js'
+import { surfaces } from './normals.js'
+import { solarFlux, sunMaterial } from './sun.js'
 import { lightTypes } from './lights.js'
 import { mappedVisibility } from './shadows.js'
 
@@ -70,34 +71,46 @@ fn vertex(i:Input)->V{
 @group(0) @binding(9) var detailMap:texture_2d_array<f32>;
 @group(0) @binding(10) var repeatSampler:sampler;
 `
-export async function materialPipelines(device, volumeLighting) {
-  const direct = `
-  for(var j=0u;j<u32(sources.info.x);j++){
-    let lamp=sources.items[j];
-    let delta=lamp.sphere.xyz-i.world;
-    let l=normalize(delta);
-    let cosine=dot(n,l);
-    if(cosine<=0. || dot(normal,l)<=0.){continue;}
-    let attenuation=min(1.,max(lamp.sphere.w*lamp.sphere.w,sources.info.z)/max(.0001,dot(delta,delta)));
-    color+=lamp.color.rgb*(cosine*attenuation*visible(-delta,normal,j,vec3f(0)))*brdf(s,eye,l);
-  }
- `
-  const code = hybrid =>
-    lightTypes +
-    materialCode +
-    sunMaterial +
-    input +
-    mappedVisibility +
-    volumeLighting +
-    `
+const cameraView =
+  lightTypes +
+  materialCode +
+  input +
+  `
 struct View {
  eye:vec4f,right:vec4f,up:vec4f,forward:vec4f,params:vec4f,contact:vec4f,skyFill:f32,clipNear:f32
 }
 @group(0) @binding(0) var<uniform> v:View;
-@group(0) @binding(1) var light:texture_3d<f32>;
-@group(0) @binding(2) var linearSampler:sampler;
 @group(0) @binding(3) var<uniform> sources:Sources;
 
+@vertex fn draw(i:Input)->V{
+ var o=vertex(i);
+ let d=o.world-v.eye.xyz;
+ let z=dot(d,v.forward.xyz);
+ o.clip=vec4f(dot(d,v.right.xyz)*v.right.w,dot(d,v.up.xyz)*v.up.w,(z-v.clipNear)*160./(160.-v.clipNear),z);
+ return o;
+}
+`
+// Both image passes use the same projection, texture derivatives, cutouts
+// and normal orientation as the full-resolution material draw.
+const readMaterial = ` let base=textureSample(baseMap,repeatSampler,i.uv,i.layer);
+ let detail=textureSample(detailMap,repeatSampler,i.uv,i.layer);
+ if(base.a<.5){discard;}
+ let eye=normalize(v.eye.xyz-i.world);
+ let normal=normalize(i.n)*select(-1.,1.,dot(eye,i.n)>0.);
+ var s=surface(base,detail,normal,i.t);
+`
+const imageSurface =
+  cameraView +
+  surfaces +
+  solarFlux +
+  `
+struct Out { @location(0) position:vec4f, @location(1) color:vec4f }
+@fragment fn record(i:V)->Out{
+${readMaterial}
+ return Out(vec4f(i.world,encodeNormal(s.normal)),vec4f(diffuse(s),incidentSun(i.world,normal)/3.));
+}
+`
+const depthPass = `
 @vertex fn sunVertex(i:Input)->V{
  var o=vertex(i);
  o.clip=vec4f(solar(o.world,sources.sun.xyz,sources.info.y),1);
@@ -114,23 +127,32 @@ struct View {
 @fragment fn depthFragment(i:V){
  if(textureSample(baseMap,repeatSampler,i.uv,i.layer).a<.5){discard;}
 }
-@vertex fn draw(i:Input)->V{
- var o=vertex(i);
- let d=o.world-v.eye.xyz;
- let z=dot(d,v.forward.xyz);
- o.clip=vec4f(dot(d,v.right.xyz)*v.right.w,dot(d,v.up.xyz)*v.up.w,(z-v.clipNear)*160./(160.-v.clipNear),z);
- return o;
-}
+`
+
+export async function materialPipelines(device, volumeLighting) {
+  const direct = `
+  for(var j=0u;j<u32(sources.info.x);j++){
+    let lamp=sources.items[j];
+    let delta=lamp.sphere.xyz-i.world;
+    let l=normalize(delta);
+    let cosine=dot(n,l);
+    if(cosine<=0. || dot(normal,l)<=0.){continue;}
+    let attenuation=min(1.,max(lamp.sphere.w*lamp.sphere.w,sources.info.z)/max(.0001,dot(delta,delta)));
+    color+=lamp.color.rgb*(cosine*attenuation*visible(-delta,normal,j,vec3f(0)))*brdf(s,eye,l);
+  }
+ `
+  const code = (hybrid, imageLighting) =>
+    cameraView +
+    sunMaterial +
+    (imageLighting ||
+      mappedVisibility + volumeLighting + depthPass + '@group(0) @binding(1) var light:texture_3d<f32>;') +
+    `
+@group(0) @binding(2) var linearSampler:sampler;
 fn shade(i:V)->vec4f{
- let base=textureSample(baseMap,repeatSampler,i.uv,i.layer);
- let detail=textureSample(detailMap,repeatSampler,i.uv,i.layer);
- if(base.a<.5){discard;}
- let eye=normalize(v.eye.xyz-i.world);
- let normal=normalize(i.n)*select(-1.,1.,dot(eye,i.n)>0.);
- var s=surface(base,detail,normal,i.t);
+${readMaterial}
  if(v.params.z==1.){s=Surface(vec3f(1),normal,0.,1.);}
  let n=s.normal;
- let indirect=lighting(i.world,n)/3.14159265;
+ ${imageLighting ? 'let sample=imageSample(i.world,n,i.clip.xy); let indirect=sample.rgb; let contact=sample.a;' : 'let indirect=lighting(i.world,n)/3.14159265; let contact=1.;'}
  let sky=select(skyLight(n,v.skyFill*2.5),vec3f(0),v.params.z==1.);
  var color=diffuse(s)*(sky+indirect);
  let f=fresnel(s,dot(n,eye));
@@ -145,11 +167,12 @@ ${hybrid ? direct : ''}
      color+=sunlightColor(sun.y)*(visibility*dot(n,sun.xyz))*brdf(s,eye,sun.xyz);
    }
  }
- return vec4f(color*v.params.y,1);
+ return vec4f(color*v.params.y*mix(1.,contact,.8),1);
 }
 @fragment fn material(i:V)->@location(0) vec4f{return shade(i);}
 `
   const make = async (source, depth = '') => {
+    const record = source === imageSurface
     const module = device.createShaderModule({ code: source })
     const errors = (await module.getCompilationInfo()).messages.filter(m => m.type === 'error')
     if (errors.length) throw Error(errors.map(m => m.lineNum + ' ' + m.message).join('\n'))
@@ -158,8 +181,12 @@ ${hybrid ? direct : ''}
       vertex: { module, entryPoint: depth || 'draw', buffers },
       fragment: {
         module,
-        entryPoint: depth ? 'depthFragment' : 'material',
-        targets: depth ? [] : [{ format: 'rgba16float' }],
+        entryPoint: depth ? 'depthFragment' : record ? 'record' : 'material',
+        targets: depth
+          ? []
+          : record
+            ? [{ format: 'rgba16float' }, { format: 'rgba8unorm' }]
+            : [{ format: 'rgba16float' }],
       },
       depthStencil: {
         format: 'depth24plus',
@@ -167,7 +194,7 @@ ${hybrid ? direct : ''}
         depthCompare: 'less',
         depthBiasSlopeScale: depth ? 1.2 : 0,
       },
-      multisample: { count: depth ? 1 : 4 },
+      multisample: { count: depth || record ? 1 : 4 },
     })
   }
   const [draw, shadowed, depth, sun] = await Promise.all([
@@ -176,5 +203,14 @@ ${hybrid ? direct : ''}
     make(code(true), 'depthVertex'),
     make(code(false), 'sunVertex'),
   ])
-  return { draw, shadowed, depth, sun }
+  return {
+    draw,
+    shadowed,
+    depth,
+    sun,
+    async prepareImage(lighting) {
+      if (this.image) return
+      ;[this.image, this.imageSurface] = await Promise.all([make(code(false, lighting)), make(imageSurface)])
+    },
+  }
 }

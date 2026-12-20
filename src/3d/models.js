@@ -1,6 +1,7 @@
 // Scene packages are versioned separately from the web app. The format is
 // little-endian and dequantizes to the lab's 32-unit world on the GPU.
 import { assetStem } from './routes.js'
+import { Columns } from './columns.js'
 import { mesh } from './scene.js'
 
 // The first two lights drift in open space. The others light architectural
@@ -101,9 +102,10 @@ export function unpack(bytes) {
 
 // Subdivide long edges for coverage. These are thin surface voxels, so
 // leave partial transmission through alpha-cut foliage and cloth.
-export function voxelize({ vertices, indices, colors }, n) {
-  const cells = new Float32Array(4 * n ** 3),
-    albedo = new Float32Array(cells.length)
+export function voxelize({ vertices, indices, colors }, n, stream = false) {
+  const columns = stream ? new Columns(n, true) : null
+  const cells = stream ? null : new Float32Array(4 * n ** 3),
+    albedo = stream ? null : new Float32Array(cells.length)
   const pos = new Float32Array(vertices.length / 2)
   for (let i = 0; i < vertices.length; i += 6) {
     pos[i / 2] = ((vertices[i] & 65535) * n) / 65535
@@ -134,14 +136,19 @@ export function voxelize({ vertices, indices, colors }, n) {
       for (let k = 0; k < steps - j; k++) {
         const f = (j + 1 / 3) / steps,
           g = (k + 1 / 3) / steps
-        const i =
-          4 *
-          (Math.min(n - 1, Math.floor(x + u * f + r * g)) +
-            n * (Math.min(n - 1, Math.floor(y + v * f + s * g)) + n * Math.min(n - 1, Math.floor(z + w * f + h * g))))
+        const ix = Math.min(n - 1, Math.floor(x + u * f + r * g))
+        const iy = Math.min(n - 1, Math.floor(y + v * f + s * g))
+        const iz = Math.min(n - 1, Math.floor(z + w * f + h * g))
+        if (columns) {
+          columns.sample(ix, iy, iz, weight)
+          continue
+        }
+        const i = 4 * (ix + n * (iy + n * iz))
         for (let d = 0; d < 3; d++) albedo[i + d] += colors[m + d] * weight
         cells[i + 3] += weight
       }
   }
+  if (columns) return { extent: 32, columns: columns.pack() }
   const voxels = mesh(),
     scale = 32 / n
   for (let i = 0; i < cells.length; i += 4) {
@@ -272,8 +279,8 @@ export async function loadModel(device, name, status, directory = '/scenes/') {
         maxAnisotropy: 4,
       }),
     ],
-    scene(n) {
-      return { ...voxelize(this, n), model: this }
+    scene(n, stream = false) {
+      return { ...voxelize(this, n, stream), model: this }
     },
     dispose() {
       this.vertex.destroy()

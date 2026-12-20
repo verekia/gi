@@ -99,8 +99,8 @@ export default function Lab({ initialScene = 'citadel' }: { initialScene?: strin
               </label>
             </div>
             <p id="modelNote" hidden>
-              Textured mesh · Split, Hybrid and probe modes give direct shadows and specular highlights. Surface links,
-              Image sweep and baked AO require the procedural scenes.
+              Textured mesh · Split, Hybrid, Surface links and probe modes give direct lamp shadows and specular
+              highlights. Choose SSAO for extra contact shadows.
             </p>
           </section>
           <section>
@@ -439,7 +439,8 @@ export default function Lab({ initialScene = 'citadel' }: { initialScene?: strin
         <p>
           <strong>Shared grid</strong> checks all lamps against the same small boxes of solid space. It can miss thin
           obstacles. Try <strong>Mesh maps</strong> for finer shadows, or raise <strong>Bounce rays</strong> if
-          reflected light looks patchy. More rays take longer to set up.
+          reflected light looks patchy. More rays take longer to set up. Sponza and Bistro always use mesh maps and
+          trace the textured triangles when building links.
         </p>
         <p>
           In the Cornell room, turn ambient lighting down to zero. Change <strong>Reflections</strong> from one bounce
@@ -448,7 +449,8 @@ export default function Lab({ initialScene = 'citadel' }: { initialScene?: strin
         <h3>Image sweep</h3>
         <p>
           Like Sweep RC, Image sweep accounts for lamps and walls behind you, but saves light only where the camera can
-          see a surface. That can save memory. Moving the camera means doing the work again.
+          see a surface. That can save memory. Moving the camera means doing the work again. In Sponza and Bistro, the
+          light image picks up the material colors and normal maps. Only visible surfaces can bounce light.
         </p>
         <h3>Reciprocal HRC</h3>
         <p>

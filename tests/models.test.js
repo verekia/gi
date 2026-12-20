@@ -42,6 +42,28 @@ test('Imported geometry contributes diffuse material and coverage to each grid',
     assert.ok(cells.every(x => x >= 0 && x <= 1))
   }
 })
+test('Image sweep stores each imported layer to within one coverage byte', () => {
+  for (const n of [16, 32]) {
+    const src = unpack(sample())
+    src.colors[3] = 0.38
+    const { cells } = voxelize(src, n)
+    const streamed = voxelize(src, n, true)
+    assert.deepEqual(Object.keys(streamed).toSorted(), ['columns', 'extent'])
+    const { columns } = streamed
+    const weights = new Uint8Array(columns.buffer, 12 * n * n)
+    for (let j = 0; j < n * n; j++) {
+      const [opaque, partial, offset] = columns.subarray(3 * j, 3 * j + 3)
+      let cursor = offset
+      assert.equal(opaque & partial, 0)
+      for (let y = 0; y < n; y++) {
+        const bit = 1 << y
+        const a = opaque & bit ? 1 : partial & bit ? weights[cursor++] / 255 : 0
+        const i = (j % n) + n * (y + n * Math.floor(j / n))
+        assert.ok(Math.abs(a - cells[i * 4 + 3]) <= 0.5 / 255 + 1e-6)
+      }
+    }
+  }
+})
 test('Orbit lists keep a triangle on the relevant cube faces', () => {
   const m = unpack(sample())
   const { sizes, ordered } = shadowFaces(m, [16, 16, 16], [1, 1, 1])
