@@ -210,8 +210,8 @@ async function mipmaps(device, textures, size, count) {
   device.queue.submit([encoder.finish()])
 }
 
-export async function loadModel(device, name, status) {
-  const response = await fetch('/scenes/' + assetStem(name) + '.rcz')
+export async function loadModel(device, name, status, directory = '/scenes/') {
+  const response = await fetch(directory + assetStem(name) + '.rcz')
   if (!response.ok) throw Error('Scene unavailable (' + response.status + ')')
   const bytes = await new Response(response.body.pipeThrough(new DecompressionStream('gzip'))).arrayBuffer()
   const { colors, vertices, indices, maps, size, count } = unpack(bytes)

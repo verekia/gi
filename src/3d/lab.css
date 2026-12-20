@@ -798,6 +798,27 @@
   display: grid;
   gap: 10px;
 }
+.lab #rayViews:not([hidden]) {
+  display: grid;
+  grid-template-columns: repeat(2, minmax(0, 1fr));
+  gap: 6px;
+}
+.lab #rayViews button {
+  border: 1px solid #383a41;
+  border-radius: 8px;
+  background: var(--control);
+  font-size: 12px;
+  min-height: 30px;
+  padding: 4px;
+}
+.lab #rayViews button:is(:hover, [aria-pressed='true']) {
+  color: var(--accent);
+  border-color: var(--accent);
+}
+.lab #rayViews #restoreRays {
+  grid-column: 1/-1;
+  color: var(--muted);
+}
 .lab #modelNote {
   grid-column: 1 / -1;
   font-size: 12px;

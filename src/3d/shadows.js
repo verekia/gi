@@ -13,7 +13,7 @@ const cityRange = 24
 
 // Six adjacent views per light. The depth pass and lookup use identical
 // cyclic axes, including at cube edges. Each tile has its own viewport.
-const common = `
+export const shadowProjection = `
 const near = 0.08;
 const side = 16u;
 const words = ${maxLights / 32}u;
@@ -38,7 +38,7 @@ fn reach(extent:f32) -> f32 {
 `
 const depth =
   lightTypes +
-  common +
+  shadowProjection +
   `
 @group(0) @binding(0) var<uniform> lamps:Sources;
 @group(0) @binding(1) var<storage,read_write> blocks:array<Block>;
@@ -79,7 +79,7 @@ fn cluster(@builtin(global_invocation_id) id:vec3u) {
 `
 
 export const mappedVisibility =
-  common +
+  shadowProjection +
   `
 @group(0) @binding(5) var shadows:texture_depth_2d;
 @group(0) @binding(6) var comparison:sampler_comparison;
@@ -143,7 +143,7 @@ fn visible(delta:vec3f,n:vec3f,index:u32,contact:vec3f) -> f32 {
 
 `
 const gridVisibility =
-  common +
+  shadowProjection +
   `
 @group(0) @binding(5) var density:texture_3d<f32>;
 @group(0) @binding(6) var filtering:sampler;

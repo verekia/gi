@@ -12,6 +12,18 @@ Use **Time of day** and **Sun strength** in any scene. Sponza starts in morning 
 
 With bounce enabled, volume methods sample sunlight on exposed voxel faces. Live SH samples the faces seen by probes. Surface links and the surface cache keep sunlight in the lightmap's alpha channel so it can bounce without adding the direct term twice. Image sweep uses the visible surface buffer. These estimates share each method's spatial limitations. Baked APV keeps its fixed lamp bounce and only adds direct sunlight. **Trace frame** follows indirect sun paths using the actual triangles. Existing solver benchmarks and comparison figures use the sun off.
 
+## God rays
+
+In **Shaded** view, switch on **God rays** to reveal two presets. Both load a camera angle and set the time, sunlight, lamp strength, ambient lighting, density and scattering together. Switch directly between shots or adjust the sliders after loading either one. The Harbor overview looks through mostly sunlit air, so increasing density makes it hazy. **West tower** looks up through the gap between the west tower and the arcade. Scrub the time around 15:42 and toggle **God rays** to compare the same shot with and without fog. The Citadel preset looks along the colonnade with the lamps turned down. **Restore previous view** returns to your original camera, sun, lamp strength, ambient lighting and fog settings. Switching scenes also ends the preview.
+
+Sponza starts with **God rays** enabled for sunlight. Move **Time of day** to see sunlight cross the courtyard. **Fog density** changes how much light the air absorbs and scatters. **Scattering** adjusts the brightness of the shafts independently. Other scenes start with the effect off. Use `?rays=off` to see the same view without haze. The effect is limited to **Shaded** and is excluded from **Trace frame** and GI solver comparisons.
+
+[The scattering pass](rays.js) follows each camera ray through the scene up to the first visible surface. It checks 24 positions against the sun shadow map at half width and height, with exponential attenuation through uniform fog. An eight-frame average settles on still views, then skips the march. Changing the camera or sun discards the history. Moving geometry uses a shorter history. A depth-aware filter reconstructs the light at full resolution before tone mapping. Thin edges can lose haze where all nearby samples lie on another surface. The two RGBA16F targets cost about 3.5 MiB at 1280 × 720. Turning the effect off or setting density to zero releases them.
+
+**Include lamps** is optional in Sponza and Bistro with Split, Hybrid and the probe methods. Try `/sponza/?rays=lamps&sun=0`. Four shadow tests per lamp concentrate near the light using equiangular sampling. Moving lights keep this pass active and the cost increases with lamp count. This is a single-scattering approximation. Fog does not affect the solver or cast shadows onto surfaces.
+
+To measure it, run `bun run test:gpu`, open `http://127.0.0.1:4173/tests/` and run `await (await import('./rays.js')).benchmarkRays()` in the console. The benchmark reports median GPU milliseconds for the final passes over one Sponza frame. Subtract `off` from each result to isolate the additional cost. The `sun` case forces a fresh march each frame and `cached` measures the settled view.
+
 ## Textured levels
 
 | Package                        | Triangles | Materials | Map size | GPU texture arrays including mipmaps |

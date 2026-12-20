@@ -1,3 +1,4 @@
+import { LightShafts, rayShader } from './rays.js'
 import { SunMap, sunPipeline, sunMaterial, skyBackground } from './sun.js'
 import { SurfaceBounce, surfacePipelines } from './surface-bounce.js'
 import { probePipelines } from './probes.js'
@@ -256,7 +257,7 @@ fn film(x:vec3f) -> vec3f {
   let light = textureLoad(tex,vec2i(i.clip.xy),0).rgb;
   return vec4f(film(light*options[4].y),1);
 }
-@fragment fn compose(i:Screen) -> @location(0) vec4f {
+fn sceneColor(i:Screen) -> vec3f {
   let settings = options[4];
   let pixel = textureLoad(tex,vec2i(i.clip.xy),0);
   let u = i.uv;
@@ -277,11 +278,17 @@ fn film(x:vec3f) -> vec3f {
     let ray=normalize(options[3].xyz+options[1].xyz*(2.*u.x-1.)/options[1].w+options[2].xyz*(1.-2.*u.y)/options[2].w);
     bg=outdoorSky(ray,options[6].z,options[6].x,options[6].w);
   }
-  let color = base+settings.w*glow+bg*(1-pixel.a);
+  return base+settings.w*glow+bg*(1-pixel.a);
+}
+fn finish(i:Screen,color:vec3f)->vec4f {
   let noise = fract(52.982*fract(dot(i.clip.xy,vec2f(.06711,.00584))))-.5;
   return vec4f(film(color)+noise*.009,1);
 }
-`
+@fragment fn compose(i:Screen) -> @location(0) vec4f {
+  return finish(i,sceneColor(i));
+}
+` +
+  rayShader
 
 const normalize = v => v.map(x => x / Math.hypot(...v))
 const dot = (v, w) => v.reduce((s, x, i) => s + x * w[i], 0)
@@ -439,6 +446,14 @@ export class Renderer {
     renderer.smooth = await fullscreen('smoothBloom', hdr)
     renderer.ao = await fullscreen('ssao', 'rg16float')
     renderer.compose = await fullscreen('compose', format)
+    renderer.shafts = new LightShafts(
+      device,
+      await Promise.all([
+        fullscreen('shafts', hdr),
+        fullscreen('shaftsWithLamps', hdr),
+        fullscreen('composeRays', format),
+      ]),
+    )
     renderer.options = device.createBuffer({ size: 112, usage: GPUBufferUsage.UNIFORM | GPUBufferUsage.COPY_DST })
     renderer.sampler = device.createSampler({ magFilter: 'linear', minFilter: 'linear' })
     renderer.balls = renderer.upload(sphere())
@@ -668,14 +683,8 @@ export class Renderer {
         { binding: 3, resource: { buffer: this.options } },
       ],
     })
-    this.final = this.bind(
-      this.compose,
-      hdr.createView(),
-      this.sampler,
-      this.depth,
-      { buffer: this.options },
-      this.occlusion,
-    )
+    this.compositeInputs = [hdr.createView(), this.sampler, this.depth, { buffer: this.options }, this.occlusion]
+    this.final = this.bind(this.compose, ...this.compositeInputs)
   }
   encode(
     encoder,
@@ -699,7 +708,7 @@ export class Renderer {
       this.canvas.width,
       this.canvas.height,
       this.skyFill,
-      this.scene.model?.name ? 0.07 : 4,
+      view.clipNear ?? (this.scene.model?.name ? 0.07 : 4),
       this.scene.sun?.[1] ?? 0,
       this.scene.sun?.[3] ?? 0,
     ]
@@ -762,6 +771,12 @@ export class Renderer {
       this.blur.forEach((g, i) => post(this.mips[i + 1], this.reduce, g))
       if (smoothBloom) post(this.mips[2], this.smooth, this.smoothGroup)
     }
-    post(this.context.getCurrentTexture().createView(), this.compose, this.final, frameEnd)
+    const shafts = this.shafts.draw(this, post, view, lights, settings[2] === 0 ? this.fog : null)
+    post(
+      this.context.getCurrentTexture().createView(),
+      shafts ? this.shafts.compose : this.compose,
+      shafts ?? this.final,
+      frameEnd,
+    )
   }
 }

@@ -1,4 +1,4 @@
-import { sunlight, daylightPresets } from './sun.js'
+import { sunlight, daylightPresets, rayPresets } from './sun.js'
 import { sceneFromURL, sceneURL, scenes } from './routes.js'
 import { models, loadModel, moveModelLight } from './models.js'
 import { lampKey, loadAPV } from './apv.js'
@@ -52,7 +52,32 @@ const sparse = () =>
 const surfaceRays = { game: 16, quality: 32, full: 64 }
 const hasLightPicker = () => large() || !!model
 const lightCounts = new Map()
+const rayViews = $('#rayViews')
+const rayButtons = [...rayViews.querySelectorAll('button:not(#restoreRays)')]
+const restoreRays = $('#restoreRays')
+let savedView = null
 const days = new Map()
+const atmospheres = new Map()
+const rays = $('#rays'),
+  rayLamps = $('#rayLamps'),
+  density = $('#density'),
+  scattering = $('#scattering')
+function updateAtmosphere() {
+  const name = $('#scene').value
+  rayLamps.disabled = !models[name] || !surfaceLighting()
+  rayLamps.parentElement.hidden = !rays.checked || rayLamps.disabled
+  for (const bar of [density, scattering]) {
+    bar.parentElement.hidden = !rays.checked
+    updatePercent(bar)
+  }
+  const shaded = $('#view').value === '0'
+  rayViews.hidden = !rays.checked || (!savedView && !shaded)
+  rayButtons.forEach((button, i) => {
+    button.hidden = !shaded
+    button.textContent = rayPresets[name][i].label
+  })
+  if (!savedView) atmospheres.set(name, [rays.checked, rayLamps.checked, density.value, scattering.value])
+}
 const sun = $('#sun'),
   hour = $('#hour')
 function updateDay(event) {
@@ -60,7 +85,7 @@ function updateDay(event) {
   const minutes = Math.round(+hour.value * 60)
   hour.previousElementSibling.value = Math.floor(minutes / 60) + ':' + String(minutes % 60).padStart(2, '0')
   hour.style.setProperty('--fill', (100 * (+hour.value - 6)) / 12 + '%')
-  days.set($('#scene').value, [hour.value, sun.value])
+  if (!savedView) days.set($('#scene').value, [hour.value, sun.value])
   // Lamp-only starts need no 2048² depth map. Rebind on first enable,
   // then keep the map for the rest of this visit, including A/B toggles.
   if (event && +sun.value && !scene.sun) {
@@ -74,9 +99,65 @@ function selectDay(name) {
   $('#dayControls').hidden = !defaults
   if (!defaults) return
   const [time, power] = days.get(name) ?? [params.get('hour') ?? defaults[0], params.get('sun') ?? defaults[1]]
+  const style = params.get('rays')
+  const [enabled, lamps, amount, gain] = atmospheres.get(name) ?? [
+    ['sun', 'off', 'lamps'].includes(style) ? style !== 'off' : name === 'sponza',
+    style === 'lamps',
+    params.get('density') ?? 100,
+    params.get('scattering') ?? 100,
+  ]
+  rays.checked = enabled
+  rayLamps.checked = lamps
+  density.value = amount
+  scattering.value = gain
+  updateAtmosphere()
   hour.value = time
   sun.value = power
   updateDay()
+}
+// Previews share a single snapshot, even when switching between shots.
+function selectRayButton(active) {
+  restoreRays.hidden = !active
+  for (const button of rayButtons) button.setAttribute('aria-pressed', String(active === button))
+}
+function setFill(intensity, ambient) {
+  $('#intensity').value = intensity
+  $('#sky').value = ambient
+  updateIntensity()
+  updateSky()
+}
+function endRayPreset() {
+  if (!savedView) return
+  ;[yaw, pitch, distance, target] = savedView.camera
+  setFill(savedView.intensity, savedView.sky)
+  savedView = null
+  selectRayButton(null)
+}
+function restoreRayView() {
+  if (capture) leaveReference()
+  endRayPreset()
+  selectDay(scene.name)
+}
+function applyRayPreset(index) {
+  if (capture) leaveReference()
+  const preset = rayPresets[scene.name][index]
+  savedView ??= {
+    camera: [yaw, pitch, distance, target.slice()],
+    intensity: $('#intensity').value,
+    sky: $('#sky').value,
+  }
+  ;[yaw, pitch, distance, target] = preset.camera ?? models[scene.name].camera
+  target = target.slice()
+  selectRayButton(rayButtons[index])
+  rays.checked = true
+  rayLamps.checked = false
+  hour.value = preset.hour
+  sun.value = preset.sun
+  density.value = preset.density
+  scattering.value = preset.scattering
+  setFill(preset.intensity, preset.sky)
+  updateAtmosphere()
+  updateDay(true)
 }
 function currentSun(name) {
   if (!daylightPresets[name]) return undefined
@@ -338,6 +419,8 @@ function frame(time) {
   previous = time
   renderer.resize()
   view = camera(yaw, pitch, distance, canvas.width / canvas.height, target)
+  // The overview's near plane would cut through the arch at street level.
+  if (savedView && harbor()) view.clipNear = 0.1
   const encoder = device.createCommandEncoder()
   let stamp
   const image = solver instanceof ImageSweep
@@ -367,10 +450,19 @@ function frame(time) {
     dirty = false
   }
   const bloom = capture ? 'off' : $('#bloom').value
+  renderer.fog =
+    capture || !rays.checked
+      ? null
+      : {
+          density: +density.value / 100,
+          scattering: +scattering.value / 100,
+          lamps: rayLamps.checked && !rayLamps.disabled,
+          moving: running,
+        }
   renderer.encode(
     encoder,
     view,
-    capture || (model && !$('#markers').checked) ? [] : lights,
+    capture || +$('#intensity').value === 0 || (model && !$('#markers').checked) ? [] : lights,
     [solver.n, large() ? 0.44 : 1, +$('#view').value, bloom === 'off' ? 0 : 0.34],
     !capture && $('#ao').value === 'ssao',
     bloom === 'smooth',
@@ -403,7 +495,7 @@ function frame(time) {
       lastCount = time
     }
     redraw()
-  }
+  } else if (renderer.shafts.pending) redraw()
 }
 
 let resumeAfterBake = false
@@ -480,6 +572,7 @@ async function prepareSolver() {
 }
 
 function samplingControls() {
+  updateAtmosphere()
   const hybrid = surfaceLighting()
   const split = algorithm.value === 'split'
   $('#reflectionsRow').hidden = algorithm.value !== 'links' || !$('#bounce').checked
@@ -541,6 +634,7 @@ function restoreScene() {
 }
 
 async function changeScene(initial = false, restoring = false) {
+  endRayPreset()
   const select = $('#scene'),
     name = select.value,
     imported = !!models[name]
@@ -828,7 +922,7 @@ function zoom(factor) {
 }
 function orbit(dx, dy) {
   yaw += dx
-  pitch = clamp(pitch + dy, model ? -1.48 : 0.08, 1.48)
+  pitch = clamp(pitch + dy, model || (savedView && harbor()) ? -1.48 : 0.08, 1.48)
   redraw()
 }
 function coords(e) {
@@ -852,6 +946,16 @@ function hit(e) {
     }
   }
   return best
+}
+function updateSky() {
+  const sky = $('#sky')
+  renderer.skyFill = +sky.value / 100
+  updatePercent(sky)
+}
+function updateIntensity() {
+  updatePercent($('#intensity'))
+  allLights.forEach(updateLight)
+  redraw(true)
 }
 function interaction() {
   const fingers = new Map()
@@ -977,13 +1081,14 @@ function interaction() {
     })
   const intensity = $('#intensity')
   updatePercent(intensity)
-  intensity.addEventListener('input', () => {
-    updatePercent(intensity)
-    allLights.forEach(updateLight)
-    redraw(true)
-  })
+  intensity.addEventListener('input', updateIntensity)
   $('#pick').addEventListener('change', () => controls(+$('#pick').value))
   $('#count').addEventListener('input', setCount)
+  for (const bar of [density, scattering]) bar.addEventListener('input', updateAtmosphere)
+  rays.addEventListener('change', updateAtmosphere)
+  rayLamps.addEventListener('change', updateAtmosphere)
+  rayButtons.forEach((button, i) => button.addEventListener('click', () => applyRayPreset(i)))
+  restoreRays.addEventListener('click', restoreRayView)
   sun.addEventListener('input', updateDay)
   hour.addEventListener('input', updateDay)
   budget.addEventListener('change', () => {
@@ -996,6 +1101,7 @@ function interaction() {
   window.addEventListener('popstate', () => setTimeout(restoreScene, 0))
   $('#scene').addEventListener('change', () => changeScene().catch(fail))
   $('#reset').addEventListener('click', () => {
+    if (savedView) restoreRayView()
     lightCounts.delete($('#scene').value)
     build(true).catch(fail)
   })
@@ -1021,12 +1127,7 @@ function interaction() {
     syncOcclusion()
   })
   $('#strength').addEventListener('input', e => updatePercent(e.target))
-  const sky = $('#sky')
-  function updateSky() {
-    renderer.skyFill = +sky.value / 100
-    updatePercent(sky)
-  }
-  sky.addEventListener('input', updateSky)
+  $('#sky').addEventListener('input', updateSky)
   updateSky()
   $('#ao').addEventListener('change', syncOcclusion)
   $('#markers').addEventListener('change', () => redraw())

@@ -2,17 +2,157 @@
 export const daylightPresets = {
   harbor: [16, 200],
   citadel: [16, 95],
-  sponza: [10.5, 150],
+  sponza: [11, 150],
   room: [14, 0],
   arcade: [15, 0],
   wells: [10, 0],
   bistro: [14.5, 145],
 }
+// Frame gaps in the architecture against a shadowed backdrop. Cameras
+// use the same yaw, pitch, orbit distance and target as the scene picker.
+export const rayPresets = {
+  harbor: [
+    {
+      label: 'West tower',
+      camera: [1.79, -0.48, 27, [10, 22.9, 31]],
+      hour: 15.7,
+      sun: 200,
+      density: 265,
+      scattering: 245,
+      intensity: 65,
+      sky: 15,
+    },
+    {
+      label: 'Quayside',
+      camera: [1.46, -0.155, 27, [40, 12, 23.6]],
+      hour: 15.9,
+      sun: 185,
+      density: 270,
+      scattering: 245,
+      intensity: 8,
+      sky: 7,
+    },
+  ],
+  citadel: [
+    {
+      label: 'Colonnade',
+      camera: [1.66, 0.08, 32, [23, 21.5, 20]],
+      hour: 15.7,
+      sun: 220,
+      density: 270,
+      scattering: 250,
+      intensity: 0,
+      sky: 15,
+    },
+    {
+      label: 'East arch',
+      camera: [-1.38, 0.1, 31, [71, 21.3, 14]],
+      hour: 8.4,
+      sun: 260,
+      density: 280,
+      scattering: 245,
+      intensity: 0,
+      sky: 10,
+    },
+  ],
+  sponza: [
+    { label: 'Courtyard', hour: 12.4, sun: 150, density: 100, scattering: 145, intensity: 18, sky: 8 },
+    {
+      label: 'Curtains',
+      camera: [1.695, -0.29, 10, [13.5, 5.85, 15]],
+      hour: 13.8,
+      sun: 150,
+      density: 130,
+      scattering: 160,
+      intensity: 15,
+      sky: 10,
+    },
+  ],
+  bistro: [
+    { label: 'Awning', hour: 16.4, sun: 145, density: 145, scattering: 160, intensity: 30, sky: 15 },
+    {
+      label: 'Side street',
+      camera: [0.6, -0.1, 10, [11.7, 5, 20]],
+      hour: 16.6,
+      sun: 145,
+      density: 145,
+      scattering: 135,
+      intensity: 22,
+      sky: 10,
+    },
+  ],
+  arcade: [
+    {
+      label: 'West arch',
+      camera: [1.69, 0.105, 32, [1, 4, 10]],
+      hour: 16.5,
+      sun: 150,
+      density: 125,
+      scattering: 140,
+      intensity: 0,
+      sky: 12,
+    },
+    {
+      label: 'East arch',
+      camera: [-1.72, 0.15, 32, [31, 4, 10]],
+      hour: 7.7,
+      sun: 170,
+      density: 110,
+      scattering: 160,
+      intensity: 0,
+      sky: 7,
+    },
+  ],
+  wells: [
+    {
+      label: 'Passage',
+      camera: [1.56, 0.1, 32, [2, 3, 16]],
+      hour: 16.1,
+      sun: 140,
+      density: 100,
+      scattering: 130,
+      intensity: 0,
+      sky: 10,
+    },
+    {
+      label: 'Dawn',
+      camera: [-1.66, 0.1, 32, [31, 4, 18]],
+      hour: 7.3,
+      sun: 175,
+      density: 85,
+      scattering: 120,
+      intensity: 0,
+      sky: 7,
+    },
+  ],
+  room: [
+    {
+      label: 'Red wall',
+      camera: [0.5, 0.32, 32, [8, 5, 11]],
+      hour: 8,
+      sun: 155,
+      density: 90,
+      scattering: 120,
+      intensity: 0,
+      sky: 8,
+    },
+    {
+      label: 'Green wall',
+      camera: [-0.38, 0.37, 32, [22, 4, 12]],
+      hour: 16.1,
+      sun: 155,
+      density: 90,
+      scattering: 120,
+      intensity: 0,
+      sky: 8,
+    },
+  ],
+}
 export function sunlight(hour, strength, name = 'harbor') {
   const angle = ((hour - 6) * Math.PI) / 12
   const y = Math.max(0.06, Math.sin(angle)),
     x = Math.cos(angle)
-  const z = name === 'sponza' ? 0.12 : name === 'bistro' ? 0.6 : 0.42
+  const z = name === 'sponza' ? 0.26 : name === 'bistro' ? 0.6 : 0.42
   const k = 1 / Math.hypot(x, y, z)
   return [k * x, k * y, k * z, strength * Math.min(1, 2 * y)]
 }

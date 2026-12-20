@@ -67,11 +67,11 @@ export async function checkHarbor(device, kernels, check) {
     emit.setScene(city, sweep)
     renderer.setScene(city, sweep, emit)
     const overview = camera(0.32, 0.55, 158, width / height, [48, 17, 48])
-    function renderCity(bounce) {
+    function renderCity(bounce, mode = 1, view = overview) {
       const encoder = device.createCommandEncoder()
       emit.encode(encoder, [])
       sweep.encodeGPU(encoder, bounce)
-      renderer.encode(encoder, overview, [], [16, 0.44, 1, 0])
+      renderer.encode(encoder, view, [], [16, 0.44, mode, 0])
       device.queue.submit([encoder.finish()])
       copy.drawImage(canvas, 0, 0)
       return copy.getImageData(0, 0, width, height).data
@@ -92,7 +92,38 @@ export async function checkHarbor(device, kernels, check) {
       'Changing time moves sun shadows',
       direction !== renderer.staticSun.lastDirection && morning.some((v, i) => v > evening[i] + 60),
     )
+    const bare = renderCity(false, 0)
+    renderer.fog = { density: 1, scattering: 1 }
+    const shafts = renderer.shafts
+    const hazy = renderCity(false, 0)
+    check(
+      'Sunlit air adds visible radiance',
+      hazy.some((v, i) => v > bare[i] + 10),
+    )
+    renderCity(false, 0)
+    check('A stationary view accumulates light', shafts.frame === 2)
+    renderCity(false, 0, camera(0.4, 0.55, 158, width / height, [48, 17, 48]))
+    check('Orbiting discards stale shaft history', shafts.frame === 1)
+    city.sun = sunlight(11, 1)
+    renderCity(false, 0)
+    check('A new sun direction resets the air samples', shafts.frame === 1)
+    for (let i = 0; i < 7; i++) renderCity(false, 0)
+    const settled = shafts.frame
+    renderCity(false, 0)
+    check('Stationary air stops marching after convergence', !shafts.pending && shafts.frame === settled)
+    renderer.fog.density = 0
+    city.sun = sunlight(16, 1)
+    const clear = renderCity(false, 0)
+    check(
+      'Zero fog releases both targets and restores the exact original image',
+      !shafts.textures && bare.every((v, i) => v === clear[i]),
+    )
+    renderer.fog.density = 1
+    renderCity(false)
+    check('Lighting diagnostics exclude fog', !shafts.textures)
     city.sun = [0, 0, 0, 0]
+    renderCity(false, 0)
+    check('Sun-only mode has no overhead at night', !shafts.textures)
     const off = renderCity(true)
     check(
       'Citadel clears solar bounce at zero strength',

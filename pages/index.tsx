@@ -74,6 +74,29 @@ export default function Lab({ initialScene = 'citadel' }: { initialScene?: strin
                 Sun strength<output htmlFor="sun"></output>
                 <input id="sun" type="range" min="0" max="300" defaultValue="200" />
               </label>
+              <label className="row">
+                God rays
+                <input type="checkbox" role="switch" id="rays" />
+              </label>
+              <div id="rayViews" role="group" aria-label="God ray presets" hidden>
+                <button type="button" />
+                <button type="button" />
+                <button type="button" id="restoreRays" hidden>
+                  Restore previous view
+                </button>
+              </div>
+              <label className="row" hidden>
+                Include lamps
+                <input type="checkbox" role="switch" id="rayLamps" />
+              </label>
+              <label className="range" hidden>
+                Fog density<output htmlFor="density"></output>
+                <input id="density" type="range" min="0" max="300" defaultValue="100" />
+              </label>
+              <label className="range" hidden>
+                Scattering<output htmlFor="scattering"></output>
+                <input id="scattering" type="range" min="0" max="300" defaultValue="100" />
+              </label>
             </div>
             <p id="modelNote" hidden>
               Textured mesh · Split, Hybrid and probe modes give direct shadows and specular highlights. Surface links,
@@ -351,6 +374,23 @@ export default function Lab({ initialScene = 'citadel' }: { initialScene?: strin
         <p>
           The sun casts detailed shadows in every method. Live methods also reflect sunlight when bounce is on. Baked
           APV keeps its saved lamp bounce as the sun moves.
+        </p>
+        <h3>God rays</h3>
+        <p>
+          Turn on <strong>God rays</strong> to reveal two presets. Each sets the camera, time, sunlight, lamps, ambient
+          lighting and fog together. In Harbor, look for sunlight in the gap beside the <strong>West tower</strong>.
+          Move the time slider to watch the gap open and close. Choose <strong>Restore previous view</strong> to return
+          to your camera and lighting.
+        </p>
+        <p>
+          Beams stand out when sunlight passes through a gap in front of a darker wall. From above, the same light often
+          looks like haze. Fog density sets how quickly distant objects fade. Scattering sets how bright the beams look.
+          Switch God rays off to compare the same view without fog.
+        </p>
+        <p>
+          <strong>Include lamps</strong> lights the air around lamps in Sponza and Bistro when the solver uses lamp
+          shadow maps. Each extra light costs more. Both effects appear only in Shaded view and are excluded from Trace
+          frame.
         </p>
         <h3>Sunlit harbor</h3>
         <p>
