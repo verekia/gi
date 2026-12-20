@@ -1,4 +1,4 @@
-# RC Experiments
+# RC experiments
 
 Interactive experiments in real-time global illumination with WebGPU.
 

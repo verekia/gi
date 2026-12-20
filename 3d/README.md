@@ -1,8 +1,8 @@
-# Reciprocal HRC in 3D
+# RC experiments · 3D lighting lab
 
 Open [the 3D lab](http://127.0.0.1:4173/3d/) after running `bun run dev` from the project root. This experimental extension uses WebGPU and WGSL directly. The 2D playground retains its WebGL fallback.
 
-The 3D lab opens on Lantern citadel. Every scene starts animating on load and reset. Press Space or use **Pause lights** to freeze the scene. Drag to orbit and pinch or scroll to zoom. With the lights paused, RHRC and Sweep RC reuse the cached illumination as you move the camera. [Image sweep](#image-sweep) recomputes visible lighting. In the three smaller scenes, drag either orb to move it horizontally. **Voxels** displays the actual solid cells. Toggle **Diffuse bounce** to compare the direct and twice-solved fields.
+The 3D lab opens on Lantern citadel with Sweep RC selected. Every scene starts animating on load and reset. Press Space or use **Pause lights** to freeze the scene. Drag to orbit and pinch or scroll to zoom. With the lights paused, RHRC and Sweep RC reuse the cached illumination as you move the camera. [Image sweep](#image-sweep) recomputes visible lighting. In the three smaller scenes, drag either orb to move it horizontally. **Voxels** displays the actual solid cells. Toggle **Diffuse bounce** to compare the direct and twice-solved fields.
 
 ## Lantern citadel
 
@@ -36,13 +36,13 @@ In separate four-second 1920 × 1080 Chrome runs on the M3 with 256 animated lig
 
 ## Choosing a game budget
 
-The [live demo](https://reciprocal-hrc.alive-lemur-6345.chatgpt.site/3d/) starts in **Game** at 32³ with one bounce. Change **Ray sampling** without moving the camera to compare illumination. **Animate lights** displays the submitted frame rate. The GPU timer measures the lighting passes alone when timestamp queries are available. The full-screen canvas supports up to 1920 pixels on the longest side.
+The [live demo](https://reciprocal-hrc.alive-lemur-6345.chatgpt.site/3d/) starts with **Sweep RC** in **Game** at 32³ with one bounce. Change **Ray sampling** without moving the camera to compare illumination. **Animate lights** displays the submitted frame rate. The GPU timer measures the lighting passes alone when timestamp queries are available. The full-screen canvas supports up to 1920 pixels on the longest side.
 
-| Sampling at 32³ | Final span limit | Diffuse prepass limit | Direct | With bounce | Solver memory |
+| RHRC sampling at 32³ | Final span limit | Diffuse prepass limit | Direct | With bounce | Solver memory |
 | --- | ---: | ---: | ---: | ---: | ---: |
-| [Game](https://reciprocal-hrc.alive-lemur-6345.chatgpt.site/3d/?mode=game) | 4 | 2 | 3.5 ms | 5.2 ms | 35 MiB |
-| [Quality](https://reciprocal-hrc.alive-lemur-6345.chatgpt.site/3d/?mode=quality) | 8 | 4 | 6.3 ms | 9.3 ms | 58 MiB |
-| [Full](https://reciprocal-hrc.alive-lemur-6345.chatgpt.site/3d/?mode=full) | 32 | 32 | 15.9 ms | 31.5 ms | 139 MiB |
+| [Game](https://reciprocal-hrc.alive-lemur-6345.chatgpt.site/3d/?solver=rhrc&mode=game) | 4 | 2 | 3.5 ms | 5.2 ms | 35 MiB |
+| [Quality](https://reciprocal-hrc.alive-lemur-6345.chatgpt.site/3d/?solver=rhrc&mode=quality) | 8 | 4 | 6.3 ms | 9.3 ms | 58 MiB |
+| [Full](https://reciprocal-hrc.alive-lemur-6345.chatgpt.site/3d/?solver=rhrc&mode=full) | 32 | 32 | 15.9 ms | 31.5 ms | 139 MiB |
 
 Numbers are median GPU times from 18 warmed solves per configuration on an Apple M3 in Chrome, using the stone arcade. They exclude light injection, display, mesh drawing and CPU time. Solver memory includes the directional texture but excludes the demo's geometry, static voxel copy and screen targets. Allow for contention when the rest of the game is running. Performance varies with hardware and power state.
 
@@ -54,7 +54,7 @@ A fixed angular grid can miss small faraway sources or produce bands as lights m
 
 ## Sweep RC experiment
 
-Choose **Solver → Sweep RC** or open [Sweep RC at Quality](https://reciprocal-hrc.alive-lemur-6345.chatgpt.site/3d/?solver=sweep&mode=quality). Switching solvers keeps the camera, materials, emitters and display settings. Reciprocal HRC remains the default.
+Sweep RC is the default. Try [Sweep RC at Quality](https://reciprocal-hrc.alive-lemur-6345.chatgpt.site/3d/?solver=sweep&mode=quality). Switching solvers keeps the camera, materials, emitters and display settings.
 
 [sweep.js](sweep.js) extends the straight/diagonal interpolation in [Jason’s Radiance Sweeping explainer](https://jason.today/src-explainer) to four upstream voxels per slice. The 3D extension splits each of six cube faces into four slope-sign regions. The 24 regions cover eight octants. Each has a tensor product of Gauss–Legendre nodes on [0,1]². We multiply the quadrature weights by (1 + u² + v²)⁻³ᐟ² and normalize the sum to 4π. The nodes and weights here are choices for this prototype. There is no angular prefilter.
 
