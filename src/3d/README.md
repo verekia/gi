@@ -130,9 +130,9 @@ The Citadel's smallest lamps are much smaller than a single voxel. The volume so
 
 In the Citadel we compute direct light on a texture attached to the mesh. Each quad gets a separate patch at roughly 1.5 samples per world unit. Zooming in increases the number of display pixels but leaves the number of shadow lookups fixed. During animation, the texture blends with its previous values using a 40 ms time constant. Manual lamp edits reset this history. The tradeoffs are softer edges and a short delay in the response to moving lights. Smaller scenes evaluate shadows at each pixel.
 
-We redraw the shadow maps every frame that the lamps move. With the map aligned to the buildings, an entire row of depth samples could switch from lit to shadow at once. This made a column's shadow appear to pause and jump as the lamp moved. We now rotate each face's sampling grid by about 22 degrees. We average a 3 × 3 pattern of depth comparisons for each pixel in the smaller scenes and each nearby light on the Citadel mesh. Each sample accounts for the slope of the receiving surface to avoid darkening it. In the Citadel the filter narrows with distance and returns to one bilinear lookup at a depth of 11 world units on most surfaces.
+We redraw the shadow maps every frame that the lamps move. With the map aligned to the buildings, an entire row of depth samples could switch from lit to shadow at once. This made a column's shadow appear to pause and jump as the lamp moved. We now rotate each face's sampling grid by about 22 degrees. All surfaces use nine depth comparisons with a correction for the receiving surface's slope. Farther from the lamp, a shadow texel covers more ground. Hybrid moves the samples closer together in the shadow map to keep the footprint more consistent on the mesh.
 
-Look at the [central stairs with 14 lights](https://rc.verekia.com/?solver=hybrid&count=14). Most of each vertical face is hidden behind the next step. Interpolating its lighting across that boundary used to pull patches of darkness onto the visible strip. Hybrid now samples closer to the middle of the exposed riser and tread, keeping full detail along the width. These narrow faces keep the nine comparisons even for distant lamps. For lamps above and in front, a small depth allowance prevents the neighboring step from casting a false shadow. This can soften fine contact shadows. Mesh AO and the actual stair geometry stay unchanged.
+Look at the [central stairs with 14 lights](https://rc.verekia.com/?solver=hybrid&count=14). Most of each vertical face is hidden behind the next step. Blending that hidden lighting onto the visible strip used to produce moving dents. The same problem can occur on a ledge or the trim of a column. Hybrid now detects these strips from the mesh and pulls samples toward the middle of the exposed width. It keeps full detail along the length and a minimum filter width across the joint. When the lamp faces both surfaces, a small depth allowance limits false shadows. This can soften fine contact shadows. The mesh and baked AO stay unchanged.
 
 In [Stone Arcade](https://rc.verekia.com/?solver=hybrid&scene=arcade), the stair outline on the floor moves with the orange lamp. We followed one edge for 41 frame intervals on the lamp's default orbit at 448 × 336. With 256 × 256 axis-aligned maps it briefly reversed direction six times. With the denser rotated maps and filtering it never reversed in this test. The largest single-frame jump fell from 3.85 to 1.22 pixels. The two-lamp depth texture grew from 3 to 18.75 MiB.
 
@@ -140,21 +140,51 @@ With bounce enabled, a Sweep RC prepass estimates the light that hits the walls.
 
 In the [one-cell blocker test](../../tests/shadows.js) a square one world unit across at the same midpoint as the Sweep RC test blocked 100% of direct light at the receiver. Sweep RC blocked about 12%. The percentage compares each method with its own unblocked value. This is a single ray through the center of the blocker. It measures contrast at that point, without sky fill or bounce.
 
+### Hybrid mesh preparation
+
+**Budget for CPU work when loading a level.** The large-scene Hybrid path runs [mesh preparation](surface-sampling.js) synchronously on the main thread when it creates the surface cache. This happens on entering Hybrid in the Citadel, replacing the scene or rebuilding it after a grid change. Leaving Hybrid discards the cache, so switching back incurs setup again. Moving lights, changing their count and moving the camera reuse it. The other solvers and the two-lamp scenes skip this processing.
+
+The renderer computes face bounds and packs one patch per quad into a lighting texture. It then groups nearby faces in a 32³ spatial grid and checks each edge for a neighboring face within two lighting samples. The closest qualifying joint supplies a direction and width. This information travels with the vertices, so the GPU can place samples without searching the mesh each frame. No stair labels, box IDs or fixed world directions are needed for this search.
+
+**Measured CPU cost.** Chrome on an Apple M3, 11 runs per input. The last two inputs are synthetic stress tests with identical triangle counts. We duplicated the Citadel and moved the copy vertically by 40 units or one unit. Tighter overlap puts more candidates into each search bucket. Large faces can also span many buckets, and dense geometry can approach pairwise testing. Triangle count alone cannot predict load time.
+
+| Input                      |  Quads | Faces with contacts | Median CPU setup | Median contact pass (included) |
+| -------------------------- | -----: | ------------------: | ---------------: | -----------------------------: |
+| Citadel                    | 11,044 |               5,243 |          19.6 ms |                        16.2 ms |
+| Two copies, 40 units apart | 22,088 |              10,718 |          38.2 ms |                        31.1 ms |
+| Two copies, one unit apart | 22,088 |              11,771 |          63.9 ms |                        57.0 ms |
+
+The last column is timed separately within setup and is already included in total time. Each column reports its own median. The first Citadel run took 33.3 ms. These measurements include bounds, texture layout, coordinates and contact processing. They exclude scene generation, asset I/O, shader compilation, GPU allocation and upload, initial lamp caster lists, AO loading and rendering. The benchmark writes to a preallocated typed array. Neither the frame timer nor this benchmark measures complete time to first frame.
+
+**Memory.** The Citadel uses 2.02 MiB of GPU vertex data for lighting coordinates and contacts, including 16 bytes of contact data per expanded vertex. The new buffer uses about 0.51 MiB more than the stair-specific version. The 1024 × 526 RGBA16F lighting texture uses another 4.11 MiB. These figures exclude the shadow maps, scene geometry and other rendering resources. Face bounds remain on the CPU for caster culling. The search buckets, candidate lists and contact map are temporary and can add garbage collection pressure.
+
+**Scope for games.** This implementation expects the renderer's static convex quads, stored as two triangles with consistent face normals. It uses one dominant joint per face and skips shallow creases and partial overlaps. It can miss a joint split across multiple neighbors. Changing the geometry requires rebuilding the affected data. For streaming worlds, measure representative levels on target devices. Preparing static data offline or in a worker, or processing level chunks with neighboring faces available at their boundaries, can keep that work off the frame path. Those options are not implemented here.
+
+Run `bun run test:gpu` and open [the GPU test page](http://127.0.0.1:4173/tests/gpu.html). After the checks finish, run the following in its console. To measure another level, pass `{ mesh, extent }` to `benchmarkSurfaceSetup` using the [scene vertex layout](scene.js) and world size. The benchmark does not require a GPU device.
+
+```js
+const { compareSurfaceSetup, benchmarkSurfaceSetup } = await import('./benchmark3d.js')
+console.table(compareSurfaceSetup())
+```
+
 ### Citadel measurements
 
 For a frozen 128-lamp frame we measured mean linear luminance over fully covered surface pixels before tone mapping at 768 × 576. We used the overview camera, Game, a 32³ grid and bounce, with lamp meshes, ambient lighting, AO and bloom excluded. Sweep RC averaged 0.614. Hybrid went from 0.155 with the original small lights and short ranges to 0.605. Its central region (x from 245 to 523 and y from 181 to 417) averaged 0.806 versus 0.793 for Sweep RC. The rest averaged 0.415 versus 0.444. These are brightness comparisons, not absolute accuracy measurements.
 
-In a stationary close-up at distance 49 we measured abrupt changes over 12 moving-light frames at 448 × 336, using direct light only and omitting lamp meshes. For each RGB component we measured the absolute difference between consecutive frame-to-frame changes. The mean fell from 1.38 to 0.29 levels on a 0–255 scale with the surface texture, temporal filter and slope bias. The fraction above five levels fell from 5.20% to 0.03%. Intentional lamp motion contributes to this measure.
+In a stationary close-up at distance 49 we measured abrupt changes over 12 moving-light frames at 448 × 336, using direct light only and omitting lamp meshes. For each RGB component we measured the absolute difference between consecutive frame-to-frame changes. The mean fell from 1.38 to 0.27 levels on a 0–255 scale with the surface texture, temporal filter and slope bias. The fraction above five levels fell from 5.20% to under 0.001%. Intentional lamp motion contributes to this measure.
 
 We also moved a single lamp 1.1 world units horizontally over a front column in 60 equal steps. [The motion benchmark](../../tests/benchmark3d.js) tracks where the shadow reaches half the unblocked light on the floor at 448 × 336. With the previous grid and 48 ms filter the edge advanced less than 0.2 pixels on 20 steps and jumped up to 3.51 pixels. With the rotated grid, nearby filtering and 40 ms response it advanced on all 60 steps by at least 0.2 pixels, with a maximum step of 1.90 pixels. Total travel was 49 and 50 pixels respectively. Other angles, lamp speeds and obstacles can give different results.
 
-For the central stairs we measured 60 frames of direct light at 448 × 336, after six warmup frames. In a 215 × 123 crop we counted the fraction of RGB components whose frame-to-frame change differed from the previous change by more than one level out of 255. Normal lamp motion contributes to this measure. The table compares the same animated frames before and after the stair fix.
+We measured 60 frames of direct light at 448 × 336 after six warmup frames. In a 215 × 123 crop, we counted the fraction of RGB components whose frame-to-frame change differed from the previous change by more than one level out of 255. Lower values indicate fewer abrupt changes. Normal lamp motion also contributes. At 128 lamps we compared the previous stair-specific version with automatic contact detection and distance-scaled filtering on all surfaces.
 
-| Lamps | Before | After | Largest single-frame change |
-| ----: | -----: | ----: | --------------------------: |
-|    14 |  1.62% | 0.67% |                      23 → 6 |
-|   128 |  2.22% | 0.64% |                      13 → 2 |
-|   256 |  2.29% | 0.64% |                       8 → 3 |
+| Camera   | Stair-specific | Automatic | Largest single-frame change |
+| -------- | -------------: | --------: | --------------------------: |
+| Stairs   |          0.64% |     0.57% |                       2 → 3 |
+| Tower    |          2.61% |     1.90% |                     21 → 22 |
+| Columns  |          0.37% |     0.16% |                     17 → 10 |
+| Pedestal |          1.48% |     1.02% |                     15 → 14 |
+
+Individual jumps can still occur. On the stairs the automatic version measured 0.54% at 14 lights and 0.63% at 256. For comparison, before either fix the stairs measured 1.62%, 2.22% and 2.29% at 14, 128 and 256 lamps respectively.
 
 ### Whole-frame GPU time
 
@@ -162,12 +192,12 @@ Chrome on an Apple M3 at 1920 × 1080, 61 measured frames after six warmups. The
 
 | View     | Lamps | Sweep RC median | Hybrid median | Hybrid p95 |
 | -------- | ----: | --------------: | ------------: | ---------: |
-| Overview |   128 |         2.29 ms |       4.78 ms |    5.18 ms |
-| Close-up |   128 |         2.75 ms |       5.24 ms |    5.44 ms |
-| Overview |   256 |         2.29 ms |       7.93 ms |    8.26 ms |
-| Close-up |   256 |         2.69 ms |       8.39 ms |    9.31 ms |
+| Overview |   128 |         2.16 ms |       5.18 ms |    5.18 ms |
+| Close-up |   128 |         2.56 ms |       5.64 ms |    5.70 ms |
+| Overview |   256 |         2.23 ms |       8.72 ms |    8.78 ms |
+| Close-up |   256 |         2.62 ms |       9.18 ms |    9.37 ms |
 
-Both solvers were timed from lamp injection through tone mapping. The **ms frame** timer uses the same boundaries for Hybrid. These measurements exclude CPU work, startup and display synchronization. GPU load can significantly change these timings.
+In paired close-up runs, generalizing the filter added about 0.46 ms at 128 lamps and 0.92 ms at 256 compared with the stair-specific version. Both solvers were timed from lamp injection through tone mapping. The **ms frame** timer uses the same boundaries for Hybrid. These measurements exclude CPU work, startup and display synchronization. GPU load can significantly change these timings.
 
 ## Image sweep
 
@@ -238,6 +268,7 @@ const {
   compareShadowMotion,
   compareArcadeMotion,
   compareStairMotion,
+  compareSurfaceMotion,
   benchmarkHybrid,
 } = await import('./benchmark3d.js')
 for (const mode of ['game', 'quality', 'full']) {
@@ -255,6 +286,7 @@ console.table(await compareShadows())
 console.table(await compareShadowMotion())
 console.table(await compareArcadeMotion())
 for (const count of [14, 128, 256]) console.table(await compareStairMotion(count))
+for (const region of ['tower', 'columns', 'pedestal']) console.table(await compareSurfaceMotion(128, region))
 for (const lamps of [128, 256]) {
   for (const distance of [158, 49]) console.table(await benchmarkHybrid(lamps, 61, 1920, distance))
 }

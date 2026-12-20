@@ -7,6 +7,12 @@ Interactive experiments in real-time global illumination with WebGPU.
 - [Image sweep](https://rc.verekia.com/?solver=image&count=256) · Trace through the world and store light on visible surfaces. Compare the memory cost and contact shadows with Sweep RC.
 - [2D playground](https://rc.verekia.com/2d/) · Paint lights, walls and fog using Reciprocal Holographic Radiance Cascades (RHRC). Includes a WebGL 2 fallback.
 
+## Hybrid mesh processing
+
+**Hybrid sweep in the Citadel processes static meshes on the CPU when it builds the lighting cache.** It packs a lighting texture and searches for narrow exposed strips where surfaces meet. No artist tags are needed. The work runs on the main thread, so it can cause a hitch when loading a level or switching back to Hybrid. Moving lamps and camera motion reuse the result. The two-lamp scenes shade each pixel directly and skip this step.
+
+In Chrome on an Apple M3, the Citadel's 11,044 quads took 33.3 ms on the first run and 19.6 ms at the median. With 22,088 quads, changing how closely two copies overlapped raised the median from 38.2 to 63.9 ms. These are CPU preparation times. The GPU frame counter excludes them. See [load-time costs, memory and the benchmark](src/3d/README.md#hybrid-mesh-preparation) before budgeting for a game level.
+
 ## Credits and references
 
 - **Alexander Sannikov** introduced [Radiance Cascades](https://github.com/Raikiri/RadianceCascadesPaper).

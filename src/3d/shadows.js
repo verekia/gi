@@ -1,5 +1,6 @@
-import { layout, coordinates } from './mesh-ao.js'
+import { layout } from './mesh-ao.js'
 import { lightTypes, maxLights } from './lights.js'
+import { cacheResolution, faceBounds, writeCharts, writeContacts } from './surface-sampling.js'
 import { orbitRadius } from './citadel.js'
 
 const columns = 96
@@ -76,7 +77,7 @@ export const directLighting =
 @group(0) @binding(6) var comparison:sampler_comparison;
 @group(0) @binding(7) var<storage,read> blocks:array<Block>;
 
-fn visible(delta:vec3f,n:vec3f,index:u32,stepFace:bool) -> f32 {
+fn visible(delta:vec3f,n:vec3f,index:u32,contact:vec3f) -> f32 {
   let dims=vec2f(textureDimensions(shadows));
   let width=dims.x/select(12.,${columns}.,sources.info.y>32.);
   let major=max(max(abs(delta.x),abs(delta.y)),abs(delta.z));
@@ -92,20 +93,19 @@ fn visible(delta:vec3f,n:vec3f,index:u32,stepFace:bool) -> f32 {
   let origin=vec2f(tile(face))*width;
   let lo=vec2f(.5);
   let hi=vec2f(width-.5);
-  // The steps descend toward +Z. A lamp above and in front sees
-  // both faces, so a neighboring step in the filter can falsely block
-  // it. Limit the extra bias to one tread and keep real back shadows.
-  let clearSlope=stepFace && delta.z<0. && delta.y<0.;
-  let tolerance=select(0.,min(1.,3.2*major/width),clearSlope);
+  // When the lamp faces both sides of a concave joint, depth taps
+  // on the other side can falsely shadow the receiver. Allow a small
+  // depth error in that direction only, bounded by the cache spacing.
+  let towardLight=smoothstep(0.,.05*major,dot(contact,-delta));
+  let tolerance=towardLight*min(1.5*sources.info.y/${cacheResolution}.,3.2*major/width);
   let receiverDepth=1.-near/max(near,z-tolerance);
-  // Nearby lamps project much finer texels than the surface cache
-  // can resolve. Filter visibility before storing it, tapering to the
-  // single bilinear comparison as the projected footprint grows.
-  if(sources.info.y>32. && !stepFace && major>=11.){
-    return textureSampleCompareLevel(shadows,comparison,(origin+clamp(uv,lo,hi))/dims,receiverDepth);
-  }
-  // Keep filtering distant lights on narrow treads and risers.
-  let citySpacing=max(select(0.,1.,stepFace),1.6*(1.-smoothstep(6.,11.,major)));
+  // Match the projected filter footprint to the surface sampling
+  // density. A shadow texel spans more world space farther from the
+  // lamp. Keep a one-texel minimum at contacts and cap near-field blur.
+  let cacheStep=sources.info.y/${cacheResolution}.;
+  let projectionScale=sqrt(1.+tilt*tilt)/(1.+tilt);
+  let shadowStep=2.*major/(width*projectionScale);
+  let citySpacing=clamp(.8*cacheStep/shadowStep,min(1.,dot(contact,contact)),1.6);
   let spacing=select(1.4,citySpacing,sources.info.y>32.);
   // On a slope, neighboring rays can hit the receiver itself closer
   // to the lamp. Inverse depth is linear on a plane. Transform its
@@ -125,7 +125,7 @@ fn visible(delta:vec3f,n:vec3f,index:u32,stepFace:bool) -> f32 {
   return sum/9.;
 }
 
-fn surfaceLight(p:vec3f,n:vec3f,stepFace:bool) -> vec3f {
+fn surfaceLight(p:vec3f,n:vec3f,contact:vec3f) -> vec3f {
   let id=vec3u(clamp(p*(f32(side)/sources.info.y),vec3f(0),vec3f(f32(side-1))));
   let block=id.x+side*(id.y+side*id.z);
   var sum=vec3f(0);
@@ -143,20 +143,20 @@ fn surfaceLight(p:vec3f,n:vec3f,stepFace:bool) -> vec3f {
       let fadeStart=select(.6*r,20.,sources.info.y>32.);
       let fade=1.-smoothstep(fadeStart*fadeStart,r*r,dist2);
       let projected=min(1.,max(l.sphere.w*l.sphere.w,sources.info.z)/dist2);
-      sum+=l.color.rgb*(projected*cosine*inverseSqrt(dist2)*fade*visible(-d,n,i,stepFace));
+      sum+=l.color.rgb*(projected*cosine*inverseSqrt(dist2)*fade*visible(-d,n,i,contact));
     }
   }
   return sum;
 }
 fn direct(p:vec3f,n:vec3f) -> vec3f {
-  return surfaceLight(p,n,false);
+  return surfaceLight(p,n,vec3f(0));
 }
 `
 
 // Each static quad owns an independent patch. Rasterize slightly beyond
 // its first and last texel centers to cover both edges. The display pass
 // samples only between the centers, so adjacent charts never bleed.
-const chartType = `struct Chart { uv:vec2f, clip:vec2f, inset:vec2f }
+const chartType = `struct Chart { uv:vec2f, clip:vec2f, contact:vec4f }
 `
 const cacheShader =
   lightTypes +
@@ -171,15 +171,21 @@ struct Surface {
   @builtin(position) clip:vec4f,
   @location(0) world:vec3f,
   @location(1) normal:vec3f,
-  @location(2) @interpolate(flat) stepFace:u32,
+  @location(2) contact:vec4f,
 }
 @vertex fn surface(@location(0) p:vec3f,@location(1) n:vec3f,@builtin(vertex_index) id:u32)->Surface{
   let chart=charts[id];
-  let samplePoint=p+vec3f(0,chart.inset);
-  return Surface(vec4f(chart.clip,0,1),samplePoint,n,u32(any(chart.inset!=vec2f(0))));
+  return Surface(vec4f(chart.clip,0,1),p,n,chart.contact);
 }
 @fragment fn irradiance(i:Surface)->@location(0) vec4f {
-  return vec4f(surfaceLight(i.world,normalize(i.normal),i.stepFace!=0),1);
+  // Affect only the strip and its bilinear neighbors. A surface can
+  // reappear on the far side of a narrow obstruction.
+  let texel=sources.info.y/${cacheResolution}.;
+  let offset=i.contact.w;
+  let contact=i.contact.xyz*(1.-smoothstep(1.,1.5,abs(offset)));
+  let n=normalize(i.normal);
+  let tangent=contact-n*dot(n,contact);
+  return vec4f(surfaceLight(i.world+tangent*offset*texel,n,contact),1);
 }
 `
 
@@ -191,9 +197,9 @@ export const cachedLighting =
 `
 
 class SurfaceCache {
-  constructor(device, pipeline, { mesh, extent, steps = [] }, sources, resources) {
+  constructor(device, pipeline, { mesh, extent }, boxes, sources, resources) {
     this.pipeline = pipeline
-    const atlas = layout(mesh, extent, 144)
+    const atlas = layout(mesh, extent, cacheResolution)
     this.texture = device.createTexture({
       size: [atlas.width, atlas.height],
       format: 'rgba16float',
@@ -201,35 +207,13 @@ class SurfaceCache {
     })
     this.view = this.texture.createView()
     this.charts = device.createBuffer({
-      size: (mesh.length / 9) * 24,
+      size: (mesh.length / 9) * 32,
       usage: GPUBufferUsage.STORAGE,
       mappedAtCreation: true,
     })
     const data = new Float32Array(this.charts.getMappedRange())
-    const uv = coordinates(atlas)
-    for (let i = 0; i < uv.length; i += 2) {
-      const u = uv[i],
-        v = uv[i + 1],
-        k = (i / 2) % 6
-      const dx = k === 0 || k === 3 || k === 5 ? -0.08 : 0.08
-      const dy = k === 0 || k === 1 || k === 3 ? -0.08 : 0.08
-      data.set([u, v, 2 * (u + dx / atlas.width) - 1, 1 - 2 * (v + dy / atlas.height)], 3 * i)
-    }
-    // The box faces are -Y,+Y,-X,+X,-Z,+Z. Pull lighting samples
-    // toward the middle of the exposed tread and riser, leaving the
-    // full length along X and the actual mesh and AO UVs unchanged.
-    // Use the central 36% of the tread depth and 20% of the visible
-    // rise. The riser needs more clearance as it is only half as tall.
-    for (const { start, rise } of steps) {
-      const tread = start + 6
-      const front = start + 30
-      const midZ = (mesh[9 * tread + 2] + mesh[9 * front + 2]) / 2
-      const midY = mesh[9 * tread + 1] - rise / 2
-      for (let j = 0; j < 6; j++) {
-        data[6 * (tread + j) + 5] = 0.64 * (midZ - mesh[9 * (tread + j) + 2])
-        data[6 * (front + j) + 4] = 0.8 * (midY - mesh[9 * (front + j) + 1])
-      }
-    }
+    writeCharts(data, atlas)
+    writeContacts(data, mesh, boxes, extent)
     this.charts.unmap()
     this.resources = [this.view, { buffer: this.charts }]
     this.group = device.createBindGroup({
@@ -317,14 +301,7 @@ export async function shadowPipelines(device) {
 // quad's bounds against the lamp's range and the six 90-degree frusta.
 // Expand bounds by the motion allowance, never the actual shadow.
 function bounds({ mesh, boxStarts = [] }) {
-  const boxes = new Float32Array(mesh.length / 9)
-  for (let j = 0; j < boxes.length; j += 6) {
-    for (let k = 0; k < 3; k++) {
-      const i = j * 9 + k
-      boxes[j + k] = Math.min(mesh[i], mesh[i + 9], mesh[i + 18], mesh[i + 45])
-      boxes[j + k + 3] = Math.max(mesh[i], mesh[i + 9], mesh[i + 18], mesh[i + 45])
-    }
-  }
+  const boxes = faceBounds(mesh)
   const starts = new Uint8Array(boxes.length / 6)
   for (const vertex of boxStarts) starts[vertex / 6] = 1
   return { boxes, starts }
@@ -397,7 +374,7 @@ export class Shadows {
     this.pipelines = pipelines
     this.lists = []
     this.city = scene.extent > 32
-    if (this.city) this.boxes = bounds(scene)
+    if (this.city) this.casters = bounds(scene)
     // Two-lamp scenes shade individual pixels. Twelve 640-wide faces
     // keep even the close-up shadows inside the 8192 texture limit.
     this.width = this.city ? 64 : 640
@@ -423,7 +400,8 @@ export class Shadows {
       device.createSampler({ compare: 'less-equal', magFilter: 'linear', minFilter: 'linear' }),
       { buffer: this.blocks },
     ]
-    if (this.city) this.cache = new SurfaceCache(device, pipelines.cache, scene, sources, this.resources)
+    if (this.city)
+      this.cache = new SurfaceCache(device, pipelines.cache, scene, this.casters.boxes, sources, this.resources)
   }
 
   encode(encoder, mesh, lights, dt = 0) {
@@ -457,7 +435,7 @@ export class Shadows {
         const margin = [span, 0.01, span]
         if (!list || lamp.position.some((p, k) => Math.abs(p - list.center[k]) > margin[k])) {
           list?.buffer.destroy()
-          list = this.lists[i] = casters(this.device, this.boxes, lamp, margin)
+          list = this.lists[i] = casters(this.device, this.casters, lamp, margin)
         }
         pass.setIndexBuffer(list.buffer, 'uint32')
       }

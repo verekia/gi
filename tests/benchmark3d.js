@@ -1,6 +1,8 @@
 import { lanterns, orbitRadius } from '../src/3d/citadel.js'
 import { LightPass, minimumRadiusSquared } from '../src/3d/lights.js'
 import { cubeDirections, directions, linearDirections } from '../src/3d/sweep.js'
+import { layout } from '../src/3d/mesh-ao.js'
+import { cacheResolution, faceBounds, writeCharts, writeContacts } from '../src/3d/surface-sampling.js'
 import { buildScene } from '../src/3d/scene.js'
 import { Volume, createKernels, sampling } from '../src/3d/volume.js'
 
@@ -580,8 +582,18 @@ export function compareShadowMotion() {
 // Compare consecutive brightness changes on the central stairs.
 // Ignore differences of one level from 8-bit rounding.
 export function compareStairMotion(count = 128) {
+  return compareSurfaceMotion(count, 'stairs')
+}
+
+export function compareSurfaceMotion(count, region) {
   return shadowScene('citadel', ({ draw, canvas, camera }) => {
-    const view = camera(0.38, 0.46, 18, 4 / 3, [48, 9, 60])
+    const views = {
+      stairs: [0.38, 0.46, 18, 4 / 3, [48, 9, 60]],
+      tower: [0.27, 0.21, 18, 4 / 3, [15, 22, 45]],
+      columns: [0.7, 0.31, 21, 4 / 3, [42, 27, 25.5]],
+      pedestal: [0.27, 0.4, 25, 4 / 3, [9, 9, 84]],
+    }
+    const view = camera(...views[region])
     const lights = citadelLights(count)
     const origins = lights.map(l => l.position.slice())
     const ctx = new OffscreenCanvas(215, 123).getContext('2d', { willReadFrequently: true })
@@ -608,6 +620,52 @@ export function compareStairMotion(count = 128) {
       old = prev
       prev = px
     }
-    return { count, abruptPercent: (100 * abrupt) / samples, peak }
+    return { region, count, abruptPercent: (100 * abrupt) / samples, peak }
   })
+}
+
+const median = values => values.toSorted((a, b) => a - b)[Math.floor(values.length / 2)]
+
+// CPU only. Use the same functions as the cache, with a typed array
+// in place of a mapped GPU buffer. Geometry creation is outside the timer.
+export function benchmarkSurfaceSetup({ mesh, extent } = buildScene('citadel', 32), runs = 11) {
+  const contact = [],
+    total = []
+  let faces, atlasBytes
+  const data = new Float32Array((mesh.length / 9) * 8)
+  for (let i = 0; i < runs; i++) {
+    const start = performance.now()
+    const boxes = faceBounds(mesh)
+    const atlas = layout(mesh, extent, cacheResolution)
+    writeCharts(data, atlas)
+    const beforeContacts = performance.now()
+    faces = writeContacts(data, mesh, boxes, extent)
+    const end = performance.now()
+    contact.push(end - beforeContacts)
+    total.push(end - start)
+    atlasBytes = atlas.width * atlas.height * 8
+  }
+  return {
+    quads: mesh.length / 54,
+    contacts: faces,
+    firstMs: total[0],
+    medianMs: median(total),
+    contactMedianMs: median(contact),
+    chartBytes: data.byteLength,
+    atlasBytes,
+  }
+}
+
+// Compare identical amounts of geometry with different spatial overlap.
+export function compareSurfaceSetup() {
+  const scene = buildScene('citadel', 32)
+  const rows = [{ name: 'Citadel', ...benchmarkSurfaceSetup(scene) }]
+  for (const lift of [40, 1]) {
+    const mesh = new Float32Array(scene.mesh.length * 2)
+    mesh.set(scene.mesh)
+    mesh.set(scene.mesh, scene.mesh.length)
+    for (let i = scene.mesh.length + 1; i < mesh.length; i += 9) mesh[i] += lift
+    rows.push({ name: 'Two copies, Y offset ' + lift, ...benchmarkSurfaceSetup({ mesh, extent: scene.extent }) })
+  }
+  return rows
 }

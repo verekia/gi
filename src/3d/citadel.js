@@ -28,7 +28,7 @@ export function citadel({ box, arch, quad, solid }) {
   function stairs(x, z, w, from, to, steps) {
     for (let j = 0; j < steps; j++) {
       const h = (to - from) * (1 - j / steps)
-      box(x, from, z + j, w, h, 1, trim, (to - from) / steps)
+      box(x, from, z + j, w, h, 1, trim)
       for (const a of [x - 1, x + w]) box(a, from, z + j, 1, h + 0.65, 1, stone)
     }
   }
