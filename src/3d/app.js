@@ -4,6 +4,7 @@ import { icon } from '../icons.js'
 import { Renderer, camera } from './render.js'
 import { buildScene } from './scene.js'
 import { Volume, createKernels, sampling } from './volume.js'
+import { coneDirections } from './cones.js'
 import { LightPass } from './lights.js'
 
 const $ = s => document.querySelector(s)
@@ -12,7 +13,8 @@ const preview = $('#lightPreview')
 const params = new URLSearchParams(location.search)
 const mode = $('#mode')
 const algorithm = $('#solver')
-const presets = [mode, algorithm, $('#view'), $('#grid'), $('#scene'), $('#bloom'), $('#ao'), $('#size')]
+const budget = $('#budget')
+const presets = [budget, mode, algorithm, $('#view'), $('#grid'), $('#scene'), $('#bloom'), $('#ao'), $('#size')]
 if (params.get('bounce') === 'off') $('#bounce').checked = false
 // Shared links set the starting values. Local edits leave the address alone.
 for (const key of ['strength', 'count', 'sky', 'intensity']) {
@@ -262,26 +264,34 @@ function setCount() {
     const input = $('#count')
     input.style.setProperty('--fill', (100 * (count - 1)) / (input.max - 1) + '%')
   }
+  samplingControls()
   controls(Math.min(selected, count - 1))
   redraw(true)
 }
+function meshShadows() {
+  return algorithm.value === 'hybrid' || algorithm.value === 'split'
+}
 async function prepareSolver() {
   if (algorithm.value === 'image') [imageReady] = await Promise.all([imageKernels(device), renderer.prepareImage()])
-  if (algorithm.value === 'hybrid') await renderer.prepareHybrid()
+  if (meshShadows()) await renderer.prepareHybrid()
 }
 
 function samplingControls() {
-  const hybrid = algorithm.value === 'hybrid'
-  const directOnly = hybrid && !$('#bounce').checked
-  $('#modeLabel').textContent = hybrid ? 'Bounce rays' : 'Ray sampling'
-  $('#gridLabel').textContent = hybrid ? 'Bounce grid' : algorithm.value === 'image' ? 'Sweep slices' : 'Light grid'
+  const hybrid = meshShadows()
+  const split = algorithm.value === 'split'
+  $('#budgetRow').hidden = !split || !isCity()
+  const fill = split && isCity() && +$('#count').value > +budget.value
+  const directOnly = hybrid && !fill && !$('#bounce').checked
+  $('#modeLabel').textContent = split || algorithm.value === 'cones' ? 'Cones' : hybrid ? 'Bounce rays' : 'Ray sampling'
+  $('#gridLabel').textContent =
+    hybrid && !fill ? 'Bounce grid' : algorithm.value === 'image' ? 'Sweep slices' : 'Light grid'
   mode.disabled = directOnly
   $('#grid').disabled = directOnly && $('#view').value !== '2'
 }
 
 function build(reset) {
   const id = ++buildId
-  const hybrid = algorithm.value === 'hybrid'
+  const hybrid = meshShadows()
   const image = algorithm.value === 'image'
   if ((hybrid && !renderer.hybridDraw) || (image && !imageReady?.trace)) {
     $('main').inert = true
@@ -329,13 +339,14 @@ function build(reset) {
   const config = sampling(mode.value, n, method)
   for (const option of mode.options) {
     const level = option.value[0].toUpperCase() + option.value.slice(1)
-    const { order } = sampling(option.value, n, method)
-    option.textContent = order ? level + ' · ' + 24 * order ** 2 : level
+    const { order, cones } = sampling(option.value, n, method)
+    option.textContent = order ? level + ' · ' + (cones ? coneDirections(order).length : 24 * order ** 2) : level
   }
   const resize = solver?.n !== n || image !== solver instanceof ImageSweep
   if (
     resize ||
     Boolean(solver.hybrid) !== hybrid ||
+    Boolean(solver.cones) !== Boolean(config.cones) ||
     solver.order !== config.order ||
     (!config.order && (solver.cap !== config.cap || solver.firstCap !== config.firstCap))
   ) {
@@ -343,6 +354,7 @@ function build(reset) {
     solver = image ? new ImageSweep(device, imageReady, n, config.order) : new Volume(device, kernels, n, config)
     $('#cost').value = n + (image ? ' slices' : '³ grid')
   }
+  if (solver.split) solver.shadowBudget = +budget.value
   if (reset || resize) scene = buildScene(name, n, image)
   sources.setScene(scene, solver)
   renderer.setScene(scene, solver, sources)
@@ -550,6 +562,11 @@ function interaction() {
   })
   $('#pick').addEventListener('change', () => controls(+$('#pick').value))
   $('#count').addEventListener('input', setCount)
+  budget.addEventListener('change', () => {
+    solver.shadowBudget = +budget.value
+    samplingControls()
+    redraw(true)
+  })
   $('#scene').addEventListener('change', () => build(true))
   $('#reset').addEventListener('click', () => {
     $('#count').value = 128

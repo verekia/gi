@@ -84,8 +84,18 @@ export async function hybridProbe(device) {
     lights[slot] = { ...lamp, position: [4, 14, 14] }
     const moved = await read(1, lights)
     const off = await read(1, [])
+    let splitOpen, splitBlocked
+    if (slot === 255) {
+      // Competing lights in separate mask words. Only the brighter
+      // lamp in the last slot should get direct mesh lighting.
+      sources.volume = { split: true, shadowBudget: 1 }
+      lights[slot] = { ...lamp, position: [8, 12, 9], radius: 0.47 }
+      lights[0] = { ...lights[slot], color: [0.5, 0, 0] }
+      splitOpen = await read(0, lights)
+      splitBlocked = await read(1, lights)
+    }
     shadows.dispose()
-    return { slot, open, blocked, moved, off }
+    return { slot, open, blocked, moved, off, splitOpen, splitBlocked }
   }
   const rows = [await measure(32, 0), await measure(96, 255)]
   mesh.destroy()
@@ -99,6 +109,10 @@ export async function checkHybrid(device, kernels, check) {
   for (const row of await hybridProbe(device)) {
     check('Hybrid shadow behind one-cell blocker at slot ' + row.slot, row.open > 0 && row.blocked < 0.01 * row.open)
     if (row.slot === 255) {
+      check(
+        'Split masks weaker direct light and draws the shadow at slot 255',
+        Math.abs(row.splitOpen - row.open) < 1e-6 && row.splitBlocked < 0.01 * row.open,
+      )
       // A radius-0.47 Citadel lamp has the same minimum footprint as
       // the Fine injection kernel. d²=384, positive Y rise=8.
       const expected = (4.392 * 8) / 384 ** 1.5

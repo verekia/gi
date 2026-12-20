@@ -1,5 +1,6 @@
 import { solidAngles } from './weights.js'
 import { sweep, directions, scheduleSweep } from './sweep.js'
+import { coneShader, scheduleCones } from './cones.js'
 import { transport } from './transport.js'
 
 const resolve = `
@@ -18,6 +19,14 @@ fn bounce(@builtin(global_invocation_id) id:vec3u) {
 @compute @workgroup_size(64)
 fn bounceOnly(@builtin(global_invocation_id) id:vec3u) {
   reflectCells(id.x,true);
+}
+
+// The second source buffer already contains the lamps without shadow
+// maps. Only replace opaque walls with their reflected light.
+@compute @workgroup_size(64)
+fn bounceSplit(@builtin(global_invocation_id) id:vec3u) {
+  let c=cells[id.x];
+  if(c.a==1 && all(c.rgb==vec3f(0))) { reflectCells(id.x,true); }
 }
 
 fn reflectCells(i:u32, secondaryOnly:bool) {
@@ -68,17 +77,20 @@ export async function createKernels(device) {
       'project',
       'irradiate',
     ])),
+    ...(await pipelines(device, coneShader, ['seed', 'reduce', 'integrate', 'integrateAligned'])),
     ...(await pipelines(device, sweep, ['trace', 'gather'])),
-    ...(await pipelines(device, resolve, ['bounce', 'bounceOnly', 'publish'])),
+    ...(await pipelines(device, resolve, ['bounce', 'bounceOnly', 'bounceSplit', 'publish'])),
   }
 }
 
 // Keep spatial resolution independent of the angular sampling budget.
 // The library defaults to the original full hierarchy.
 export function sampling(mode, n, algorithm = 'rhrc') {
-  if (algorithm === 'sweep' || algorithm === 'hybrid') {
+  if (algorithm === 'sweep' || algorithm === 'hybrid' || algorithm === 'cones' || algorithm === 'split') {
     const order = { game: 2, quality: 4, full: 6 }[mode]
     if (!order) throw RangeError('Unknown sweep mode')
+    if (algorithm === 'split') return { order, cones: true, hybrid: true }
+    if (algorithm === 'cones') return { order, cones: true }
     return algorithm === 'hybrid' ? { order, hybrid: true } : { order }
   }
   if (algorithm !== 'rhrc') throw RangeError('Unknown lighting solver')
@@ -95,12 +107,20 @@ export function sampling(mode, n, algorithm = 'rhrc') {
 }
 
 export class Volume {
-  constructor(device, kernels, n, { cap = n, firstCap = cap, order, hybrid = false, quadrature = directions } = {}) {
+  constructor(
+    device,
+    kernels,
+    n,
+    { cap = n, firstCap = cap, order, hybrid = false, cones = false, quadrature = directions } = {},
+  ) {
     if (![8, 16, 32].includes(n)) throw RangeError('Supported grid sides are 8, 16 and 32')
     if (![2, 4, 8, 16, 32].includes(cap) || cap > n) throw RangeError('Invalid span cap')
     if (![2, 4, 8, 16, 32].includes(firstCap) || firstCap > cap) throw RangeError('Invalid bounce cap')
     if (order !== undefined && ![2, 4, 6].includes(order)) throw RangeError('Invalid sweep order')
     this.hybrid = hybrid
+    this.cones = cones
+    this.split = cones && hybrid
+    this.shadowBudget = 64
     this.order = order
     this.quadrature = quadrature
     this.n = n
@@ -116,6 +136,7 @@ export class Volume {
     }
     this.cells = alloc('Sources and opacity', n ** 3 * 16, STORAGE | COPY_DST)
     const reflected = alloc('Secondary sources', n ** 3 * 16)
+    this.secondary = reflected
     this.albedo = alloc('Diffuse albedo', n ** 3 * 16, STORAGE | COPY_DST)
     this.field = alloc('Directional lighting', n ** 3 * 96, STORAGE | COPY_SRC | (hybrid ? COPY_DST : 0))
     this.atlas = device.createTexture({
@@ -138,15 +159,20 @@ export class Volume {
         pass.dispatchWorkgroups(...groups)
       }
     }
-    if (order) scheduleSweep(this, order, reflected, alloc, step)
+    if (cones) scheduleCones(this, kernels, order, reflected, alloc)
+    else if (order) scheduleSweep(this, order, reflected, alloc, step)
     else this.scheduleHierarchy(reflected, alloc, step)
     this.bounce = step(
-      hybrid ? 'bounceOnly' : 'bounce',
+      this.split ? 'bounceSplit' : hybrid ? 'bounceOnly' : 'bounce',
       { 0: this.field, 1: this.cells, 2: this.albedo, 4: reflected },
       [n ** 3 / 64],
     )
     this.publish = step('publish', { 0: this.field, 3: this.view }, [n / 4, n / 4, n / 4])
     this.bytes = this.buffers.reduce((acc, b) => acc + b.size, 0) + n ** 3 * 6 * 8
+    if (cones) {
+      const { depthOrArrayLayers, mipLevelCount } = this.pyramid
+      for (let i = 0; i < mipLevelCount; i++) this.bytes += (n >> i) ** 2 * (depthOrArrayLayers >> i) * 8
+    }
   }
 
   scheduleHierarchy(reflected, alloc, step) {
@@ -203,6 +229,7 @@ export class Volume {
   }
 
   encode(encoder, scene, bounce = false, timestampWrites) {
+    if (this.split) throw Error('Split lighting requires GPU light injection')
     this.device.queue.writeBuffer(this.cells, 0, scene.cells)
     if (bounce) this.device.queue.writeBuffer(this.albedo, 0, scene.albedo)
     return this.encodeGPU(encoder, bounce, timestampWrites)
@@ -211,13 +238,17 @@ export class Volume {
   // The caller can produce cells and albedo on this same encoder. Both
   // inputs remain intact after a bounce. No queue submit or readback here.
   encodeGPU(encoder, bounce = false, timestampWrites) {
-    if (this.hybrid && !bounce) encoder.clearBuffer(this.field)
-    const pass = encoder.beginComputePass({ label: this.order ? '3D Sweep' : '3D RHRC', timestampWrites })
+    const solve = bounce || !this.hybrid || (this.split && this.hasFill)
+    if (!solve) encoder.clearBuffer(this.field)
+    const pass = encoder.beginComputePass({
+      label: this.cones ? 'Voxel cones' : this.order ? '3D Sweep' : '3D RHRC',
+      timestampWrites,
+    })
     if (bounce) {
       for (const step of this.prepass) step(pass)
       this.bounce(pass)
     }
-    if (bounce || !this.hybrid) for (const step of bounce ? this.indirect : this.steps) step(pass)
+    if (solve) for (const step of bounce || this.split ? this.indirect : this.steps) step(pass)
     this.publish(pass)
     pass.end()
     return this.view
@@ -239,6 +270,7 @@ export class Volume {
 
   dispose() {
     for (const b of this.buffers) b.destroy()
+    this.pyramid?.destroy()
     this.atlas.destroy()
   }
 }

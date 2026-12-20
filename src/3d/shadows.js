@@ -58,6 +58,8 @@ fn cluster(@builtin(global_invocation_id) id:vec3u) {
   let index=id.x+side*(id.y+side*id.z);
   let count=u32(lamps.info.x);
   for(var j=0u;j<words;j++){
+    let activeLamps=lamps.shadows[j/4][j%4];
+    if(activeLamps==0){blocks[index].masks[j]=0;continue;}
     var mask=0u;
     for(var i=j*32;i<min(count,(j+1)*32);i++){
       let lamp=lamps.items[i];
@@ -65,7 +67,7 @@ fn cluster(@builtin(global_invocation_id) id:vec3u) {
       let q=max(abs(lamp.sphere.xyz-p)-.5*width,vec3f(0));
       if(dot(q,q)<r*r && any(lamp.color.rgb>vec3f(0))){mask|=1u<<(i%32);}
     }
-    blocks[index].masks[j]=mask;
+    blocks[index].masks[j]=mask & activeLamps;
   }
 }
 `
@@ -372,6 +374,7 @@ export class Shadows {
   constructor(device, pipelines, scene, sources) {
     this.device = device
     this.pipelines = pipelines
+    this.sources = sources
     this.lists = []
     this.city = scene.extent > 32
     if (this.city) this.casters = bounds(scene)
@@ -426,6 +429,7 @@ export class Shadows {
     pass.setVertexBuffer(0, mesh)
     const width = this.width
     for (const [i, lamp] of lights.entries()) {
+      if (!(this.sources.mask[i >> 5] & (1 << (i & 31)))) continue
       if (!lamp.color.some(c => c > 0)) continue
       let list = this.lists[i]
       if (this.city) {

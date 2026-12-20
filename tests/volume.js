@@ -22,6 +22,7 @@ export async function checkVolume(check) {
     for (const algorithm of ['rhrc', 'sweep']) {
       await checkGameInput(device, kernels, algorithm, (name, ok) => check(algorithm + ' ' + name, ok))
     }
+    await checkCones(device, kernels, check)
     await checkLanterns(device, kernels, check)
     await checkImage(device, kernels, check)
     await checkHybrid(device, kernels, check)
@@ -270,4 +271,68 @@ async function checkLanterns(device, kernels, check) {
     volume.dispose()
   }
   emit.dispose()
+}
+
+async function checkCones(device, kernels, check) {
+  const n = 16
+  const index = (x, y, z) => x + n * (y + n * z)
+  const cells = new Float32Array(4 * n ** 3)
+  const albedo = new Float32Array(cells.length).fill(0.75)
+  const scene = { cells, albedo, extent: n }
+  for (const mode of ['game', 'quality', 'full']) {
+    const volume = new Volume(device, kernels, n, sampling(mode, n, 'cones'))
+    const probe = async wall => {
+      cells.fill(0)
+      for (let x = 0; x < n; x++)
+        for (let z = 0; z < n; z++) {
+          cells.set([1, 0, 0, 1], 4 * index(x, 13, z))
+          if (wall) cells[4 * index(x, wall, z) + 3] = 1
+        }
+      const encoder = device.createCommandEncoder()
+      volume.encode(encoder, scene)
+      device.queue.submit([encoder.finish()])
+      const data = await volume.read()
+      return data[24 * index(8, 4, 8) + 8]
+    }
+    const open = await probe(0)
+    const blocked = await probe(9)
+    check('Cones ' + mode + ' wall attenuates red light', open > 0 && blocked >= 0 && blocked < 0.05 * open)
+    if (mode !== 'game') {
+      const offset = await probe(12)
+      check('Directional cones ' + mode + ' preserve wall in front of emitter', offset < 0.05 * open)
+    }
+    volume.dispose()
+  }
+
+  cells.fill(0)
+  for (let x = 0; x < n; x++) for (let z = 0; z < n; z++) cells[4 * index(x, 4, z) + 3] = 1
+  const emit = await LightPass.create(device)
+  const volume = new Volume(device, kernels, n, sampling('game', n, 'split'))
+  emit.setScene(scene, volume)
+  const a = { position: [8, 8, 8], radius: 1, color: [2, 0, 0] }
+  const b = { ...a, color: [0, 0, 4] }
+  async function solve(budget, bounce = false) {
+    volume.shadowBudget = budget
+    const encoder = device.createCommandEncoder()
+    emit.encode(encoder, [a, b])
+    volume.encodeGPU(encoder, bounce)
+    device.queue.submit([encoder.finish()])
+    const values = await volume.read()
+    const sum = [0, 0, 0]
+    for (let i = 0; i < values.length; i += 4) for (let k = 0; k < 3; k++) sum[k] += values[i + k]
+    return sum
+  }
+  const fill = await solve(1)
+  check('Split excludes only the brighter overlapping lamp', fill[0] > 0 && fill[1] === 0 && fill[2] === 0)
+  a.color[0] = 8
+  const edit = await solve(1)
+  check('Split updates priority after editing a lamp', edit[0] === 0 && edit[2] > 0)
+  const bounce = await solve(2, true)
+  check('Split reflects both shadowed lamps', bounce[0] > 0 && bounce[2] > 0)
+  check(
+    'Split clears stale bounce when all lamps have maps',
+    (await solve(2)).every(v => v === 0),
+  )
+  emit.dispose()
+  volume.dispose()
 }

@@ -27,9 +27,22 @@ export function minimumRadiusSquared(extent) {
   return (integratedCoverage(0) * (extent / fine) ** 2) / 3
 }
 
+// The mask keeps light IDs (including the edited lamp and its orbit)
+// stable. Camera movement never changes which lights cast mesh shadows.
+export function shadowMask(scores, budget, mask = new Uint32Array(maxLights / 32)) {
+  if (scores.length <= budget) return mask.fill(0xffffffff)
+  mask.fill(0)
+  const ranked = Array.from(scores.keys()).toSorted((a, b) => scores[b] - scores[a])
+  for (let j = 0; j < budget; j++) {
+    const index = ranked[j]
+    mask[index >> 5] |= 1 << (index & 31)
+  }
+  return mask
+}
+
 export const lightTypes = `
 struct Light { sphere:vec4f, color:vec4f }
-struct Sources { info:vec4f, items:array<Light,${maxLights}> }
+struct Sources { info:vec4f, shadows:array<vec4u,${maxLights / 128}>, items:array<Light,${maxLights}> }
 `
 const shader =
   lightTypes +
@@ -37,6 +50,8 @@ const shader =
 @group(0) @binding(0) var<uniform> lights:Sources;
 @group(0) @binding(1) var<storage,read> solids:array<vec4f>;
 @group(0) @binding(2) var<storage,read_write> cells:array<vec4f>;
+@group(0) @binding(3) var<storage,read_write> secondary:array<vec4f>;
+override split:bool=false;
 
 // Each 4³ block builds its own bitset. No per-voxel scan of all emitters,
 // fixed tile capacity equal to the entire source list, no truncation.
@@ -59,39 +74,61 @@ fn emit(@builtin(global_invocation_id) id:vec3u, @builtin(num_workgroups) groups
   workgroupBarrier();
   let index = id.x+n*(id.y+n*id.z);
   var value = solids[index];
+  var fill=value;
+  var fillEnergy=vec3f(0);
+  var fillOpacity=0.;
   if (value.a==0) {
     var energy = vec3f(0);
     var opacity = 0.0;
     for (var j=0u;j<(count+31)/32;j++) {
       var bits = atomicLoad(&masks[j]);
       while (bits!=0) {
-        let l = lights.items[j*32+countTrailingZeros(bits)];
+        let i=j*32+countTrailingZeros(bits);
+        let l = lights.items[i];
         bits &= bits-1;
         let d = distance(vec3f(id)+.5,l.sphere.xyz*scale);
         let alpha = l.color.w*clamp(max(1.1,l.sphere.w*scale+.65)-d,0.0,1.0);
         energy += l.color.rgb*alpha;
         opacity = max(opacity,alpha);
+        if(split && (lights.shadows[j/4][j%4] & (1u<<(i%32)))==0){
+          fillEnergy+=l.color.rgb*alpha;
+          fillOpacity=max(fillOpacity,alpha);
+        }
       }
     }
     if (opacity>0) { value=vec4f(energy/opacity,opacity); }
   }
   cells[index] = value;
+  // Both lamp groups feed the first bounce. Only the fill group needs
+  // direct voxel lighting, with its own opacity even for overlapping lamps.
+  if(split){
+    if(fillOpacity>0.){fill=vec4f(fillEnergy/fillOpacity,fillOpacity);}
+    secondary[index]=fill;
+  }
 }
 `
 
 export class LightPass {
   static async create(device) {
-    const pipeline = await device.createComputePipelineAsync({
-      layout: 'auto',
-      compute: { module: device.createShaderModule({ code: shader }), entryPoint: 'emit' },
-    })
-    return new LightPass(device, pipeline)
+    const module = device.createShaderModule({ code: shader })
+    const pipelines = await Promise.all(
+      [0, 1].map(split =>
+        device.createComputePipelineAsync({
+          layout: 'auto',
+          compute: { module, entryPoint: 'emit', constants: { split } },
+        }),
+      ),
+    )
+    return new LightPass(device, pipelines)
   }
 
-  constructor(device, pipeline) {
+  constructor(device, pipelines) {
     this.device = device
-    this.pipeline = pipeline
-    this.data = new Float32Array(4 + 8 * maxLights)
+    this.pipelines = pipelines
+    this.header = 4 + maxLights / 32
+    this.data = new Float32Array(this.header + 8 * maxLights)
+    this.mask = new Uint32Array(this.data.buffer, 16, maxLights / 32)
+    this.scores = []
     this.lights = device.createBuffer({
       size: this.data.byteLength,
       usage: GPUBufferUsage.UNIFORM | GPUBufferUsage.COPY_DST,
@@ -99,6 +136,8 @@ export class LightPass {
   }
 
   setScene(scene, volume) {
+    this.volume = volume
+    this.pipeline = this.pipelines[volume.split ? 1 : 0]
     this.extent = scene.extent
     this.n = volume.n
     this.solids?.destroy()
@@ -115,7 +154,10 @@ export class LightPass {
     this.device.queue.writeBuffer(volume.albedo, 0, scene.albedo)
     this.group = this.device.createBindGroup({
       layout: this.pipeline.getBindGroupLayout(0),
-      entries: [this.lights, this.solids, volume.cells].map((buffer, binding) => ({ binding, resource: { buffer } })),
+      entries: [this.lights, this.solids, volume.cells, volume.secondary].map((buffer, binding) => ({
+        binding,
+        resource: { buffer },
+      })),
     })
     this.groups = volume.n / 4
   }
@@ -125,15 +167,27 @@ export class LightPass {
     this.data[0] = lights.length
     this.data[1] = this.extent
     this.data[2] = minimumRadiusSquared(this.extent)
+    const budget = this.volume?.split ? this.volume.shadowBudget : maxLights
+    if (this.volume?.split) this.volume.hasFill = budget < lights.length
+    let update = budget !== this.budget || lights.length !== this.scores.length
+    this.scores.length = lights.length
     for (let i = 0; i < lights.length; i++) {
       const l = lights[i]
-      this.data.set(l.position, 4 + 8 * i)
-      this.data[7 + 8 * i] = l.radius
-      this.data.set(l.color, 8 + 8 * i)
+      if (budget < lights.length) {
+        const score = Math.max(...l.color) * l.radius * l.radius
+        if (this.scores[i] !== score) update = true
+        this.scores[i] = score
+      }
+      const base = this.header + 8 * i
+      this.data.set(l.position, base)
+      this.data[base + 3] = l.radius
+      this.data.set(l.color, base + 4)
       // The lamp draw uses RGB only. The fourth component scales grid coverage.
-      this.data[11 + 8 * i] = coverageScale(l.radius, this.n, this.extent)
+      this.data[base + 7] = coverageScale(l.radius, this.n, this.extent)
     }
-    this.device.queue.writeBuffer(this.lights, 0, this.data, 0, 4 + 8 * lights.length)
+    if (update) shadowMask(this.scores, budget, this.mask)
+    this.budget = budget
+    this.device.queue.writeBuffer(this.lights, 0, this.data, 0, this.header + 8 * lights.length)
   }
 
   encode(encoder, lights, timestampWrites) {

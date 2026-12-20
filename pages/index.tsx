@@ -65,8 +65,24 @@ export default function Lab() {
                 <select id="solver" defaultValue="sweep">
                   <option value="sweep">Sweep RC</option>
                   <option value="hybrid">Hybrid sweep</option>
+                  <option value="cones">Voxel cones</option>
+                  <option value="split">Split lighting</option>
                   <option value="image">Image sweep</option>
                   <option value="rhrc">Reciprocal HRC</option>
+                </select>
+                <i data-icon="down" />
+              </div>
+            </div>
+            <div className="row" id="budgetRow" hidden>
+              <label htmlFor="budget">Mesh shadows</label>
+              <div className="picker small">
+                <select id="budget" defaultValue="64">
+                  <option value="8">Top 8 lights</option>
+                  <option value="16">Top 16 lights</option>
+                  <option value="32">Top 32 lights</option>
+                  <option value="64">Top 64 lights</option>
+                  <option value="128">Top 128 lights</option>
+                  <option value="256">All lights</option>
                 </select>
                 <i data-icon="down" />
               </div>
@@ -206,13 +222,13 @@ export default function Lab() {
       <Guide>
         <p>
           Look at the floor under an arch. Which lamps can reach it? How much light comes from the walls around it? The{' '}
-          <strong>Solver</strong> menu gives you four ways to work that out.
+          <strong>Solver</strong> menu gives you six ways to work that out.
         </p>
         <h3>Sweep RC</h3>
         <p>
           Imagine cutting the scene into thin slices. For each direction, light passes from one slice to the next. Lamps
           add light and walls block it. Repeating the sweep from many angles gives each spot a mix of light from all
-          around it.
+          around it. This solver uses a single grid. Only Reciprocal HRC builds a hierarchy of ray paths.
         </p>
         <h3>Hybrid sweep</h3>
         <p>
@@ -220,6 +236,20 @@ export default function Lab() {
           for that lamp. This lets a thin column cast a distinct shadow even if the light grid misses it. Sweep RC
           supplies the light reflected by walls and floors. In the Citadel, we smooth direct light on the surfaces over
           a few frames to reduce flicker as lamps move. Turn off diffuse bounce to isolate the lamps.
+        </p>
+        <h3>Voxel cones</h3>
+        <p>
+          Imagine looking down a widening cone. Nearby, you can see individual boxes of light and shadow. Farther away,
+          one sample covers a whole group of boxes. This makes distant lighting cheap, but light can leak through thin
+          walls. Try <strong>Quality</strong> if that happens. It remembers which side of a wall faces the lamp and
+          checks more directions.
+        </p>
+        <h3>Split lighting</h3>
+        <p>
+          Give the strongest lamps detailed shadows and let voxel cones handle the rest. In the Citadel, change
+          <strong> Mesh shadows</strong> to choose how many lamps get depth maps. Larger, brighter lamps get priority.
+          The camera can move freely without changing the selection. Every lamp still contributes to diffuse bounce.
+          Choose <strong>All lights</strong> to compare cone bounce against Hybrid sweep with identical direct shadows.
         </p>
         <h3>Image sweep</h3>
         <p>
@@ -263,15 +293,15 @@ export default function Lab() {
             to <strong>Quality</strong> or <strong>Full</strong> to check more directions.
           </p>
           <p>
-            For the sweeps, the number beside the preset counts directions. We aim more rays along the grid axes to pick
-            up distant lamps that are easy to miss. Reciprocal HRC adds directions as paths grow longer. Game and
-            Quality stop adding them early. Full keeps going.
+            For sweeps and cones, the number beside the preset counts directions. Sweeps aim more rays along the grid
+            axes to pick up distant lamps that are easy to miss. Reciprocal HRC adds directions as paths grow longer.
+            Game and Quality stop adding them early. Full keeps going.
           </p>
           <p>
             <strong>ms solve</strong> measures the lighting calculation, excluding drawing. <strong>FPS</strong> counts
-            how many frames the app sends to the GPU each second. Hybrid sweep shows <strong>ms frame</strong>
-            instead, including shadow maps and drawing. Its Bounce rays and Bounce grid settings only affect reflected
-            light.
+            how many frames the app sends to the GPU each second. Hybrid sweep and Split lighting show{' '}
+            <strong>ms frame</strong>, including shadow maps and drawing. In Hybrid sweep, Bounce rays and Bounce grid
+            only affect reflected light.
           </p>
         </details>
         <details>

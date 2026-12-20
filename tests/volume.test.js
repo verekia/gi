@@ -1,5 +1,6 @@
 import { lanterns } from '../src/3d/citadel.js'
-import { maxLights } from '../src/3d/lights.js'
+import { coneDirections } from '../src/3d/cones.js'
+import { maxLights, shadowMask } from '../src/3d/lights.js'
 import { sweepReference } from './benchmark3d.js'
 import { directions, linearDirections } from '../src/3d/sweep.js'
 import { test } from 'node:test'
@@ -149,4 +150,25 @@ test('Fast and Fine preserve mean emitting area for moving citadel lamps', () =>
     const [fast, fine] = grids.map(grid => meanArea(grid, radius))
     assert.ok(fine > 0 && Math.abs(fast / fine - 1) < 0.01, `radius ${radius}: ${fast} vs ${fine}`)
   }
+})
+
+test('Cone samples cover the sphere with positive solid angles', () => {
+  for (const order of [2, 4, 6]) {
+    const rows = coneDirections(order)
+    assert.equal(rows.length, 6 * order ** 2)
+    assert.ok(rows.every(row => row[7] > 0))
+    assert.ok(Math.abs(rows.reduce((sum, row) => sum + row[7], 0) - 4 * Math.PI) < 1e-10)
+  }
+})
+
+test('Mesh shadow ranking preserves light IDs, breaks ties in order and clears old slots', () => {
+  const scores = new Float32Array(maxLights)
+  scores[255] = 3
+  scores[31] = scores[32] = scores[34] = 2
+  const mask = shadowMask(scores, 3)
+  assert.deepEqual([...mask], [2 ** 31, 1, 0, 0, 0, 0, 0, 2 ** 31])
+  scores[4] = 4
+  shadowMask(scores, 1, mask)
+  assert.deepEqual([...mask], [16, 0, 0, 0, 0, 0, 0, 0])
+  assert.ok(shadowMask(scores, maxLights, mask).every(word => word === 0xffffffff))
 })

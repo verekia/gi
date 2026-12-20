@@ -394,7 +394,13 @@ function moveLanterns(lights, origins, time) {
 
 // Compare the complete GPU frame, from light injection to tone mapping.
 // Exclude scene construction, initial caster lists and pipeline compilation.
-export async function benchmarkHybrid(count = 128, samples = 31, width = 1280, distance = 158) {
+export async function benchmarkHybrid(
+  count = 128,
+  samples = 31,
+  width = 1280,
+  distance = 158,
+  methods = [{ solver: 'sweep' }, { solver: 'hybrid' }],
+) {
   const { Renderer, camera } = await import('../src/3d/render.js')
   const adapter = await navigator.gpu.requestAdapter({ powerPreference: 'high-performance' })
   if (!adapter?.features.has('timestamp-query')) throw Error('GPU timestamps unavailable')
@@ -417,8 +423,9 @@ export async function benchmarkHybrid(count = 128, samples = 31, width = 1280, d
     const resolve = device.createBuffer({ size, usage: GPUBufferUsage.QUERY_RESOLVE | GPUBufferUsage.COPY_SRC })
     const copy = device.createBuffer({ size, usage: GPUBufferUsage.COPY_DST | GPUBufferUsage.MAP_READ })
     const rows = []
-    for (const solver of ['sweep', 'hybrid']) {
-      const volume = new Volume(device, kernels, 32, sampling('game', 32, solver))
+    for (const { solver, mode = 'game', budget = 64 } of methods) {
+      const volume = new Volume(device, kernels, 32, sampling(mode, 32, solver))
+      volume.shadowBudget = budget
       emit.setScene(scene, volume)
       renderer.setScene(scene, volume, emit)
       for (let i = -6; i < samples; i++) {
@@ -454,6 +461,9 @@ export async function benchmarkHybrid(count = 128, samples = 31, width = 1280, d
       copy.unmap()
       rows.push({
         solver,
+        mode,
+        budget: volume.split ? budget : undefined,
+        volumeMiB: volume.bytes / 2 ** 20,
         count,
         width: canvas.width,
         height: canvas.height,
@@ -668,4 +678,91 @@ export function compareSurfaceSetup() {
     rows.push({ name: 'Two copies, Y offset ' + lift, ...benchmarkSurfaceSetup({ mesh, extent: scene.extent }) })
   }
   return rows
+}
+
+// Short, matched comparisons. The reference is Hybrid's appearance.
+// The metric measures similarity, not physical accuracy.
+export const giMethods = [
+  { solver: 'hybrid' },
+  { solver: 'sweep' },
+  { solver: 'cones' },
+  { solver: 'split', budget: 256 },
+  { solver: 'split', budget: 64 },
+  { solver: 'split', budget: 32 },
+]
+
+export async function compareGI(methods = giMethods, frames = 8, count = 128, distance = 49) {
+  const { Renderer, camera } = await import('../src/3d/render.js')
+  const device = await (await navigator.gpu.requestAdapter()).requestDevice()
+  const canvas = document.createElement('canvas')
+  canvas.style.cssText = 'position:absolute;left:-3000px;top:0;width:480px;height:360px'
+  document.body.append(canvas)
+  try {
+    const renderer = await Renderer.create(device, canvas)
+    renderer.resize(480)
+    renderer.skyFill = 0.2
+    await renderer.prepareHybrid()
+    const kernels = await createKernels(device)
+    const scene = buildScene('citadel', 32)
+    const emit = await LightPass.create(device)
+    const view = camera(0.32, 0.55, distance, 4 / 3, [48, 17, 48])
+    const ctx = new OffscreenCanvas(480, 360).getContext('2d', { willReadFrequently: true })
+    const reference = []
+    const rows = []
+    for (const { solver, mode = 'game', budget = 64 } of methods) {
+      const volume = new Volume(device, kernels, 32, sampling(mode, 32, solver))
+      volume.shadowBudget = budget
+      emit.setScene(scene, volume)
+      renderer.setScene(scene, volume, emit)
+      const lights = citadelLights(count)
+      const origins = lights.map(l => l.position.slice())
+      let samples = 0,
+        squared = 0,
+        large = 0,
+        abrupt = 0,
+        motionSamples = 0,
+        prev,
+        old
+      for (let frame = 0; frame < frames; frame++) {
+        moveLanterns(lights, origins, frame / 30)
+        const encoder = device.createCommandEncoder()
+        emit.encode(encoder, lights)
+        renderer.shadows?.encode(encoder, renderer.mesh, lights, frame ? 1000 / 60 : 0)
+        volume.encodeGPU(encoder, true)
+        // Omit lamp meshes, bloom and AO so they cannot mask errors.
+        renderer.encode(encoder, view, [], [32, 0.44, 0, 0])
+        device.queue.submit([encoder.finish()])
+        ctx.drawImage(canvas, 0, 0)
+        const px = ctx.getImageData(0, 0, 480, 360).data
+        const ref = (reference[frame] ??= px)
+        for (let i = 0; i < px.length; i += 4) {
+          for (let j = i; j < i + 3; j++) {
+            const diff = px[j] - ref[j]
+            squared += diff * diff
+            if (Math.abs(diff) > 10) large++
+            samples++
+            if (old) {
+              if (Math.abs(px[j] - 2 * prev[j] + old[j]) > 1) abrupt++
+              motionSamples++
+            }
+          }
+        }
+        old = prev
+        prev = px
+      }
+      rows.push({
+        solver,
+        mode,
+        budget: volume.split ? budget : undefined,
+        rms: Math.sqrt(squared / samples),
+        over10Percent: (100 * large) / samples,
+        abruptPercent: motionSamples ? (100 * abrupt) / motionSamples : null,
+      })
+      volume.dispose()
+    }
+    return rows
+  } finally {
+    canvas.remove()
+    device.destroy()
+  }
 }
