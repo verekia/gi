@@ -3,6 +3,7 @@
 Interactive experiments in real-time global illumination with WebGPU.
 
 - [3D lighting lab](https://rc.verekia.com/) · Compare RHRC and [Sweep RC](https://rc.verekia.com/?solver=sweep&mode=quality) in a custom WebGPU renderer with up to 256 moving lights. Try [baked mesh occlusion](https://rc.verekia.com/?ao=mesh) for contact shadows. See the [3D implementation and benchmarks](src/3d/README.md).
+- [Hybrid sweep](https://rc.verekia.com/?solver=hybrid) · Cast sharp shadows from moving lamps using mesh depth maps. Sweep RC handles the bounced light.
 - [Image sweep](https://rc.verekia.com/?solver=image&count=256) · Trace through the world and store light on visible surfaces. Compare the memory cost and contact shadows with Sweep RC.
 - [2D playground](https://rc.verekia.com/2d/) · Paint lights, walls and fog using Reciprocal Holographic Radiance Cascades (RHRC). Includes a WebGL 2 fallback.
 
@@ -27,7 +28,7 @@ bun install --frozen-lockfile
 bun dev
 ```
 
-Open the URL printed by Portless. The home page runs the 3D WebGPU lab with Sweep RC, Game sampling and the animated Lantern citadel. Use `/2d/` for the 2D playground. Existing `/3d/` links still work with their query parameters.
+Open the URL printed by Portless. The home page runs the 3D WebGPU lab with Sweep RC, Game sampling, Solver + Mesh AO and the animated Lantern citadel. Controls read initial values from the URL and leave it unchanged as you experiment. Use `/2d/` for the 2D playground. Existing `/3d/` links still work with their query parameters.
 
 Next.js exports the Pages Router views as static HTML. Each page loads its own browser renderer after mounting. The solvers live in [src/3d](src/3d) and [src/2d](src/2d). The 3D renderer uses WebGPU directly. For local testing use HTTPS or localhost.
 

@@ -53,6 +53,8 @@ export function buildScene(name, n, stream = false) {
   const extent = name === 'citadel' ? 96 : 32
   const scale = n / extent
   const model = mesh()
+  // Only closed boxes can safely omit their far faces in lamp views.
+  const boxStarts = []
   const columns = stream ? new Columns(n) : null
   const cells = stream ? null : new Float32Array(n ** 3 * 4)
   const albedo = stream ? null : new Float32Array(cells.length)
@@ -74,6 +76,7 @@ export function buildScene(name, n, stream = false) {
         }
   }
   function box(x, y, z, w, h, d, color = stone) {
+    if (!stream && name === 'citadel') boxStarts.push(model.vertices.length / 9)
     model.box(x, y, z, w, h, d, color)
     solid(x, y, z, w, h, d, color)
   }
@@ -228,6 +231,7 @@ export function buildScene(name, n, stream = false) {
   }
   return {
     extent,
+    boxStarts,
     cells,
     albedo,
     update,

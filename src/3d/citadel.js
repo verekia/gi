@@ -148,6 +148,10 @@ export function citadel({ box, arch, quad, solid }) {
   }
 }
 
+export function orbitRadius(i) {
+  return i < 64 ? 0.65 : 2
+}
+
 // Prefixes give even coverage as the active count grows. The first 64
 // mark architectural features. More lights float along the terraces.
 export function lanterns() {

@@ -1,3 +1,4 @@
+import { checkHybrid } from './shadows.js'
 import { lanterns } from '../src/3d/citadel.js'
 import { LightPass } from '../src/3d/lights.js'
 import { createKernels, Volume, sampling } from '../src/3d/volume.js'
@@ -23,6 +24,7 @@ export async function checkVolume(check) {
     }
     await checkLanterns(device, kernels, check)
     await checkImage(device, kernels, check)
+    await checkHybrid(device, kernels, check)
     check('3D GPU validation', !(await device.popErrorScope()))
   } finally {
     device.destroy()
@@ -78,6 +80,11 @@ async function checkImage(device, kernels, check) {
       const shaded = render(image, lamps, { shaded: true })
       const contacts = render(image, lamps, { shaded: true, contacts: true })
       const diff = (x, y) => x.reduce((sum, v, i) => sum + Math.abs(v - y[i]), 0) / (3 * width * height)
+      renderer.skyFill = 0
+      const noSky = render(image, lamps, { shaded: true })
+      check('Sky fill affects shaded surfaces at ' + n, diff(shaded, noSky) > 1)
+      check('Sky fill leaves Lighting only unchanged at ' + n, diff(direct, render(image)) === 0)
+      renderer.skyFill = 1
       check('Image sweep matches direct room lighting at ' + n, diff(direct, reference) < 2)
       check('Image sweep clears stale light at ' + n, diff(direct, dark) > 2 && diff(dark, render(image, [])) === 0)
       check(

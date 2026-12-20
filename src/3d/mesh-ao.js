@@ -1,7 +1,7 @@
 // The static meshes in scene.js are lists of quads (ABC, ACD). Pack
 // independent UV islands so faces meeting at a corner can shade differently.
 // Use the same layout and geometry fingerprint at bake time and at runtime.
-export function layout(mesh, extent) {
+export function layout(mesh, extent, resolution = 256) {
   const width = 1024
   const islands = []
   let hash = 2166136261
@@ -10,7 +10,7 @@ export function layout(mesh, extent) {
   for (let i = 0; i < mesh.length; i += 54) {
     const edge = (a, b) =>
       Math.hypot(mesh[i + a] - mesh[i + b], mesh[i + a + 1] - mesh[i + b + 1], mesh[i + a + 2] - mesh[i + b + 2])
-    const density = 256 / extent
+    const density = resolution / extent
     const w = Math.ceil(density * Math.max(edge(0, 9), edge(18, 45))) + 1
     const h = Math.ceil(density * Math.max(edge(0, 45), edge(9, 18))) + 1
     islands.push({ i, w, h })

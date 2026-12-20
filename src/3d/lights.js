@@ -1,6 +1,8 @@
 // The same array drives source injection and the instanced lamp draw.
 export const maxLights = 256
 
+const fine = 32
+
 // The minimum footprint keeps a tiny moving lamp from blinking out between
 // cell centers. A cell face on the 16³ grid has four times the area of a
 // 32³ face. Match the average projected emission of the Fine footprint
@@ -12,11 +14,17 @@ function integratedCoverage(radiusInCells) {
 }
 
 export function coverageScale(radius, n, extent) {
-  const fine = 32
   if (n >= fine) return 1
   const reference = integratedCoverage((radius * fine) / extent)
   const current = integratedCoverage((radius * n) / extent)
   return Math.min(1, ((n / fine) ** 2 * reference) / current)
+}
+
+// Integrating the minimum coverage kernel gives an emitting area of
+// (pi/3) * integratedCoverage(0) cell faces. Divide by pi to get the
+// equivalent disk radius squared in world units for direct lighting.
+export function minimumRadiusSquared(extent) {
+  return (integratedCoverage(0) * (extent / fine) ** 2) / 3
 }
 
 export const lightTypes = `
@@ -116,6 +124,7 @@ export class LightPass {
     if (lights.length > maxLights) throw RangeError('Too many lights')
     this.data[0] = lights.length
     this.data[1] = this.extent
+    this.data[2] = minimumRadiusSquared(this.extent)
     for (let i = 0; i < lights.length; i++) {
       const l = lights[i]
       this.data.set(l.position, 4 + 8 * i)
@@ -127,9 +136,9 @@ export class LightPass {
     this.device.queue.writeBuffer(this.lights, 0, this.data, 0, 4 + 8 * lights.length)
   }
 
-  encode(encoder, lights) {
+  encode(encoder, lights, timestampWrites) {
     this.upload(lights)
-    const pass = encoder.beginComputePass({ label: 'Inject moving lights' })
+    const pass = encoder.beginComputePass({ label: 'Inject moving lights', timestampWrites })
     pass.setPipeline(this.pipeline)
     pass.setBindGroup(0, this.group)
     pass.dispatchWorkgroups(this.groups, this.groups, this.groups)

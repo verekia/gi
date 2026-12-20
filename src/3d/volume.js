@@ -12,8 +12,15 @@ struct Irradiance { faces:array<vec4f,6> }
 
 @compute @workgroup_size(64)
 fn bounce(@builtin(global_invocation_id) id:vec3u) {
-  let i = id.x;
+  reflectCells(id.x,false);
+}
 
+@compute @workgroup_size(64)
+fn bounceOnly(@builtin(global_invocation_id) id:vec3u) {
+  reflectCells(id.x,true);
+}
+
+fn reflectCells(i:u32, secondaryOnly:bool) {
   // An opaque voxel is a small isotropic secondary source. The 2pi
   // normalization approximates incident energy on its exposed hemisphere.
   let c = cells[i];
@@ -21,7 +28,7 @@ fn bounce(@builtin(global_invocation_id) id:vec3u) {
     let f = field[i];
     let phi = vec3f(f.faces[0].w,f.faces[1].w,f.faces[2].w);
     reflected[i] = vec4f(albedo[i].rgb*phi/6.2831853,1);
-  } else { reflected[i] = c; }
+  } else { reflected[i] = select(c,vec4f(0),secondaryOnly); }
 }
 
 @compute @workgroup_size(4,4,4)
@@ -62,17 +69,17 @@ export async function createKernels(device) {
       'irradiate',
     ])),
     ...(await pipelines(device, sweep, ['trace', 'gather'])),
-    ...(await pipelines(device, resolve, ['bounce', 'publish'])),
+    ...(await pipelines(device, resolve, ['bounce', 'bounceOnly', 'publish'])),
   }
 }
 
 // Keep spatial resolution independent of the angular sampling budget.
 // The library defaults to the original full hierarchy.
 export function sampling(mode, n, algorithm = 'rhrc') {
-  if (algorithm === 'sweep') {
+  if (algorithm === 'sweep' || algorithm === 'hybrid') {
     const order = { game: 2, quality: 4, full: 6 }[mode]
     if (!order) throw RangeError('Unknown sweep mode')
-    return { order }
+    return algorithm === 'hybrid' ? { order, hybrid: true } : { order }
   }
   if (algorithm !== 'rhrc') throw RangeError('Unknown lighting solver')
   switch (mode) {
@@ -88,11 +95,12 @@ export function sampling(mode, n, algorithm = 'rhrc') {
 }
 
 export class Volume {
-  constructor(device, kernels, n, { cap = n, firstCap = cap, order, quadrature = directions } = {}) {
+  constructor(device, kernels, n, { cap = n, firstCap = cap, order, hybrid = false, quadrature = directions } = {}) {
     if (![8, 16, 32].includes(n)) throw RangeError('Supported grid sides are 8, 16 and 32')
     if (![2, 4, 8, 16, 32].includes(cap) || cap > n) throw RangeError('Invalid span cap')
     if (![2, 4, 8, 16, 32].includes(firstCap) || firstCap > cap) throw RangeError('Invalid bounce cap')
     if (order !== undefined && ![2, 4, 6].includes(order)) throw RangeError('Invalid sweep order')
+    this.hybrid = hybrid
     this.order = order
     this.quadrature = quadrature
     this.n = n
@@ -109,7 +117,7 @@ export class Volume {
     this.cells = alloc('Sources and opacity', n ** 3 * 16, STORAGE | COPY_DST)
     const reflected = alloc('Secondary sources', n ** 3 * 16)
     this.albedo = alloc('Diffuse albedo', n ** 3 * 16, STORAGE | COPY_DST)
-    this.field = alloc('Directional lighting', n ** 3 * 96, STORAGE | COPY_SRC)
+    this.field = alloc('Directional lighting', n ** 3 * 96, STORAGE | COPY_SRC | (hybrid ? COPY_DST : 0))
     this.atlas = device.createTexture({
       size: [n, n, n * 6],
       dimension: '3d',
@@ -132,7 +140,11 @@ export class Volume {
     }
     if (order) scheduleSweep(this, order, reflected, alloc, step)
     else this.scheduleHierarchy(reflected, alloc, step)
-    this.bounce = step('bounce', { 0: this.field, 1: this.cells, 2: this.albedo, 4: reflected }, [n ** 3 / 64])
+    this.bounce = step(
+      hybrid ? 'bounceOnly' : 'bounce',
+      { 0: this.field, 1: this.cells, 2: this.albedo, 4: reflected },
+      [n ** 3 / 64],
+    )
     this.publish = step('publish', { 0: this.field, 3: this.view }, [n / 4, n / 4, n / 4])
     this.bytes = this.buffers.reduce((acc, b) => acc + b.size, 0) + n ** 3 * 6 * 8
   }
@@ -199,12 +211,13 @@ export class Volume {
   // The caller can produce cells and albedo on this same encoder. Both
   // inputs remain intact after a bounce. No queue submit or readback here.
   encodeGPU(encoder, bounce = false, timestampWrites) {
+    if (this.hybrid && !bounce) encoder.clearBuffer(this.field)
     const pass = encoder.beginComputePass({ label: this.order ? '3D Sweep' : '3D RHRC', timestampWrites })
     if (bounce) {
       for (const step of this.prepass) step(pass)
       this.bounce(pass)
     }
-    for (const step of bounce ? this.indirect : this.steps) step(pass)
+    if (bounce || !this.hybrid) for (const step of bounce ? this.indirect : this.steps) step(pass)
     this.publish(pass)
     pass.end()
     return this.view

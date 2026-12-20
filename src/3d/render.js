@@ -1,3 +1,4 @@
+import { cachedLighting, directLighting, shadowPipelines, Shadows } from './shadows.js'
 import { imageLighting } from './image-sweep.js'
 import { sphere } from './scene.js'
 import { layout, coordinates, loadVisibility } from './mesh-ao.js'
@@ -15,12 +16,12 @@ fn lighting(p:vec3f, n:vec3f) -> vec3f {
          sq.z*sampleFace(uv,select(5,4,n.z>0));
 }
 `
-const geometry = image =>
+const geometry = (image, hybrid = false, cached = false) =>
   lightTypes +
   `
 struct View {
   eye:vec4f, right:vec4f, up:vec4f, forward:vec4f,
-  params:vec4f, contact:vec4f,
+  params:vec4f, contact:vec4f, skyFill:f32,
 }
 @group(0) @binding(0) var<uniform> v:View;
 ${image ? '' : '@group(0) @binding(1) var light:texture_3d<f32>;'}
@@ -32,13 +33,17 @@ struct Vertex {
   @location(1) normal:vec3f,
   @location(2) material:vec3f,
   @location(3) @interpolate(perspective,centroid) uv:vec2f,
+  ${cached ? '@location(4) @interpolate(perspective,centroid) chart:vec2f,' : ''}
 }
-@vertex fn vertex(@location(0) pos:vec3f, @location(1) normal:vec3f, @location(2) m:vec3f, @builtin(instance_index) index:u32) -> Vertex {
-  return project(pos,normal,m,index);
+@vertex fn vertex(@location(0) pos:vec3f, @location(1) normal:vec3f, @location(2) m:vec3f, @builtin(instance_index) index:u32,@builtin(vertex_index) id:u32) -> Vertex {
+  var out=project(pos,normal,m,index);
+  ${cached ? 'out.chart=charts[id].xy;' : ''}
+  return out;
 }
-@vertex fn mapped(@location(0) pos:vec3f, @location(1) normal:vec3f, @location(2) m:vec3f, @location(3) uv:vec2f) -> Vertex {
+@vertex fn mapped(@location(0) pos:vec3f, @location(1) normal:vec3f, @location(2) m:vec3f, @location(3) uv:vec2f,@builtin(vertex_index) id:u32) -> Vertex {
   var out = project(pos,normal,m,0);
   out.uv = uv;
+  ${cached ? 'out.chart=charts[id].xy;' : ''}
   return out;
 }
 fn project(pos:vec3f, normal:vec3f, m:vec3f, index:u32) -> Vertex {
@@ -53,9 +58,10 @@ fn project(pos:vec3f, normal:vec3f, m:vec3f, index:u32) -> Vertex {
   let z = dot(delta,v.forward.xyz);
   let clip = vec4f(dot(delta,v.right.xyz)*v.right.w,dot(delta,v.up.xyz)*v.up.w,
     (z-4.0)*160.0/156.0,z);
-  return Vertex(clip,p,normal,color,vec2f(0));
+  return Vertex(clip,p,normal,color,vec2f(0)${cached ? ',vec2f(0)' : ''});
 }
 ${image ? imageLighting : volumeLighting}
+${cached ? cachedLighting : hybrid ? directLighting : ''}
 fn hash(p:vec3f) -> f32 {
   var q = fract(p*.1031);
   q += dot(q,q.yzx+33.33);
@@ -64,7 +70,11 @@ fn hash(p:vec3f) -> f32 {
 @group(0) @binding(4) var visibility:texture_2d<f32>;
 @fragment fn mappedMaterial(i:Vertex) -> @location(0) vec4f {
   let open = textureSampleLevel(visibility,linearSampler,i.uv,0).r;
-  return shade(i,1.0-v.contact.x*(1.0-open));
+  // Preserve the original 0–100% response. Above 100% blend toward
+  // squared visibility so even fully occluded corners stay nonnegative.
+  let strength=clamp(v.contact.x,0.,2.);
+  let first=1.-min(strength,1.)*(1.-open);
+  return shade(i,first*(1.-max(strength-1.,0.)*(1.-open)));
 }
 @fragment fn material(i:Vertex) -> @location(0) vec4f {
   return shade(i,1);
@@ -80,19 +90,19 @@ fn shade(i:Vertex, ambient:f32) -> vec4f {
   ${
     image
       ? `let sample = imageSample(i.world,n,i.clip.xy);
-  let indirect = sample.rgb;
+  let illumination = sample.rgb;
   let contact = ambient*sample.a;`
-      : `let indirect = lighting(i.world,n)/3.14159265;
+      : `let illumination = lighting(i.world,n)/3.14159265${cached ? ' + textureSampleLevel(directMap,linearSampler,i.chart,0).rgb' : hybrid ? ' + direct(i.world,n)' : ''};
   let contact = ambient;`
   }
   let sky = 0.15+0.68*max(0.0,dot(n,normalize(vec3f(-.4,1,.3))))+0.15*n.y;
-  let base = vec3f(.17,.21,.3)*sky;
+  let base = vec3f(.17,.21,.3)*sky*v.skyFill;
   let grain = 0.94+0.12*hash(floor(i.world*15));
   let surface = i.material*grain;
   // The field combines direct and bounced radiance. Limit additional
   // attenuation there and apply the full occlusion to the unshadowed sky.
-  var rgb = surface*(indirect*mix(1.0,contact,.8)+base*contact);
-  if (v.params.z==1) { rgb = indirect; }
+  var rgb = surface*(illumination*mix(1.0,contact,.8)+base*contact);
+  if (v.params.z==1) { rgb = illumination; }
   return vec4f(rgb*v.params.y,1);
 }
 `
@@ -278,6 +288,8 @@ export function camera(yaw, pitch, distance, aspect, target = [16, 7.3, 16]) {
 }
 
 export class Renderer {
+  skyFill = 1
+
   static async create(device, canvas, previewCanvas) {
     const renderer = new Renderer()
     renderer.device = device
@@ -315,6 +327,23 @@ export class Renderer {
       { arrayStride: 8, attributes: [{ shaderLocation: 3, offset: 0, format: 'float32x2' }] },
     ]
     renderer.createMapped = () => pipeline('mapped', 'mappedMaterial', uvBuffers)
+    renderer.prepareHybrid = async () => {
+      if (renderer.hybridDraw) return
+      const hybrid = device.createShaderModule({ code: geometry(false, true) })
+      const city = device.createShaderModule({ code: geometry(false, true, true) })
+      const [draw, mapped, shadows, cityDraw, cityMapped] = await Promise.all([
+        pipeline('vertex', 'material', meshBuffers, hybrid),
+        pipeline('mapped', 'mappedMaterial', uvBuffers, hybrid),
+        shadowPipelines(device),
+        pipeline('vertex', 'material', meshBuffers, city),
+        pipeline('mapped', 'mappedMaterial', uvBuffers, city),
+      ])
+      renderer.cityDraw = cityDraw
+      renderer.cityMapped = cityMapped
+      renderer.hybridDraw = draw
+      renderer.hybridMapped = mapped
+      renderer.shadowPipelines = shadows
+    }
     renderer.prepareImage = async () => {
       if (renderer.imageDraw) return
       const image = device.createShaderModule({ code: geometry(true) })
@@ -331,7 +360,7 @@ export class Renderer {
     renderer.smooth = await fullscreen('smoothBloom', hdr)
     renderer.ao = await fullscreen('ssao', 'rg16float')
     renderer.compose = await fullscreen('compose', format)
-    renderer.options = device.createBuffer({ size: 96, usage: GPUBufferUsage.UNIFORM | GPUBufferUsage.COPY_DST })
+    renderer.options = device.createBuffer({ size: 112, usage: GPUBufferUsage.UNIFORM | GPUBufferUsage.COPY_DST })
     renderer.sampler = device.createSampler({ magFilter: 'linear', minFilter: 'linear' })
     renderer.balls = renderer.upload(sphere())
     renderer.detailed = renderer.upload(sphere(24))
@@ -353,6 +382,11 @@ export class Renderer {
     return buf
   }
   setScene(scene, volume, sources) {
+    if (!volume.hybrid || this.scene !== scene || this.sources !== sources) {
+      this.shadows?.dispose()
+      this.shadows = null
+    }
+    if (volume.hybrid) this.shadows ??= new Shadows(this.device, this.shadowPipelines, scene, sources)
     this.mesh?.destroy()
     this.voxels?.destroy()
     this.mesh = this.upload(scene.mesh)
@@ -371,7 +405,11 @@ export class Renderer {
 
   bindLighting(view) {
     this.resources = [{ buffer: this.options }, view, this.sampler, { buffer: this.sources.lights }]
-    this.group = this.bind(this.image ? this.imageDraw : this.draw, ...this.resources, null, this.image?.surface)
+    this.activeDraw = this.image ? this.imageDraw : this.shadows ? this.hybridDraw : this.draw
+    this.extras = this.shadows?.resources ?? [this.image?.surface]
+    this.group = this.bind(this.activeDraw, ...this.resources, null, ...this.extras)
+    if (this.shadows?.cache)
+      this.shadows.cache.drawGroup = this.bind(this.cityDraw, ...this.resources, null, ...this.shadows.cache.resources)
     if (this.map) this.map.group = this.mapGroup(this.map.texture)
     if (this.image && this.previewCanvas) {
       const canvas = this.previewCanvas
@@ -392,12 +430,22 @@ export class Renderer {
     }
   }
 
+  get activeMapped() {
+    return this.image
+      ? this.imageMapped
+      : this.shadows?.cache
+        ? this.cityMapped
+        : this.shadows
+          ? this.hybridMapped
+          : this.mapped
+  }
+
   mapGroup(texture) {
     return this.bind(
-      this.image ? this.imageMapped : this.mapped,
+      this.activeMapped,
       ...this.resources,
       texture.createView(),
-      this.image?.surface,
+      ...(this.shadows?.cache?.resources ?? this.extras),
     )
   }
 
@@ -424,9 +472,8 @@ export class Renderer {
       image.close()
     }
   }
-  resize() {
+  resize(limit = document.fullscreenElement ? 1920 : 1500) {
     const { device, canvas } = this
-    const limit = document.fullscreenElement ? 1920 : 1500
     const dpr = Math.min(devicePixelRatio, 1.75, limit / Math.max(canvas.clientWidth, canvas.clientHeight))
     const size = [canvas.clientWidth, canvas.clientHeight].map(v => Math.max(64, Math.round(v * dpr)))
     if (this.msaa && size[0] === canvas.width && size[1] === canvas.height) return
@@ -472,10 +519,18 @@ export class Renderer {
       this.occlusion,
     )
   }
-  encode(encoder, view, lights, settings, ssao = false, smoothBloom = false, meshStrength = 0, imageOptions) {
+  encode(encoder, view, lights, settings, ssao = false, smoothBloom = false, meshStrength = 0, imageOptions, frameEnd) {
     const mapped = meshStrength > 0 && settings[2] === 0 && this.map
     const enableAO = !mapped && ssao && settings[2] !== 1
-    const uniforms = [...view.data, ...settings, meshStrength, this.scene.extent, this.canvas.width, this.canvas.height]
+    const uniforms = [
+      ...view.data,
+      ...settings,
+      meshStrength,
+      this.scene.extent,
+      this.canvas.width,
+      this.canvas.height,
+      this.skyFill,
+    ]
     uniforms[3] = Number(enableAO) // eye.w is unused by geometry
     uniforms[15] = Number(smoothBloom)
     this.device.queue.writeBuffer(this.options, 0, new Float32Array(uniforms))
@@ -485,20 +540,21 @@ export class Renderer {
         this.bindLighting(this.image.view)
       this.image.encode(encoder, this.mesh, bounce, contacts, stamp)
     }
-    const draw = this.image ? this.imageDraw : this.draw
+    const draw = this.activeDraw
     const main = encoder.beginRenderPass({
       colorAttachments: [
         { view: this.msaa, resolveTarget: this.mips[0], clearValue: [0, 0, 0, 0], loadOp: 'clear', storeOp: 'discard' },
       ],
       depthStencilAttachment: { view: this.depth, depthClearValue: 1, depthLoadOp: 'clear', depthStoreOp: 'store' },
     })
-    main.setPipeline(mapped ? (this.image ? this.imageMapped : this.mapped) : draw)
-    main.setBindGroup(0, mapped ? this.map.group : this.group)
+    const cache = settings[2] !== 2 && this.shadows?.cache
+    main.setPipeline(mapped ? this.activeMapped : cache ? this.cityDraw : draw)
+    main.setBindGroup(0, mapped ? this.map.group : cache ? cache.drawGroup : this.group)
     if (mapped) main.setVertexBuffer(1, this.map.uv)
     const buffer = settings[2] === 2 ? this.voxels : this.mesh
     main.setVertexBuffer(0, buffer)
     main.draw(buffer.size / 36)
-    if (mapped) {
+    if (mapped || cache) {
       main.setPipeline(draw)
       main.setBindGroup(0, this.group)
     }
@@ -506,8 +562,9 @@ export class Renderer {
     main.setVertexBuffer(0, lamps)
     main.draw(lamps.size / 36, lights.length)
     main.end()
-    const post = (target, pipeline, group) => {
+    const post = (target, pipeline, group, timestampWrites) => {
       const pass = encoder.beginRenderPass({
+        timestampWrites,
         colorAttachments: [{ view: target, clearValue: [0, 0, 0, 0], loadOp: 'clear', storeOp: 'store' }],
       })
       pass.setPipeline(pipeline)
@@ -522,6 +579,6 @@ export class Renderer {
       this.blur.forEach((g, i) => post(this.mips[i + 1], this.reduce, g))
       if (smoothBloom) post(this.mips[2], this.smooth, this.smoothGroup)
     }
-    post(this.context.getCurrentTexture().createView(), this.compose, this.final)
+    post(this.context.getCurrentTexture().createView(), this.compose, this.final, frameEnd)
   }
 }

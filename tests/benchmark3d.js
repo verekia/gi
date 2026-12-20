@@ -1,12 +1,12 @@
-import { lanterns } from '../src/3d/citadel.js'
+import { lanterns, orbitRadius } from '../src/3d/citadel.js'
 import { LightPass } from '../src/3d/lights.js'
 import { cubeDirections, directions, linearDirections } from '../src/3d/sweep.js'
 import { buildScene } from '../src/3d/scene.js'
 import { Volume, createKernels, sampling } from '../src/3d/volume.js'
 
-function citadelLights() {
+function citadelLights(count = 128) {
   return lanterns()
-    .slice(0, 128)
+    .slice(0, count)
     .map(lamp => ({
       ...lamp,
       color: lamp.hex.match(/[0-9a-f]{2}/gi).map(c => (parseInt(c, 16) / 255) ** 2.2 * lamp.power),
@@ -376,6 +376,90 @@ export async function compareShadows() {
     }
     return rows
   } finally {
+    device.destroy()
+  }
+}
+
+// Compare the complete GPU frame, from light injection to tone mapping.
+// Exclude scene construction, initial caster lists and pipeline compilation.
+export async function benchmarkHybrid(count = 128, samples = 31, width = 1280, distance = 158) {
+  const { Renderer, camera } = await import('../src/3d/render.js')
+  const adapter = await navigator.gpu.requestAdapter({ powerPreference: 'high-performance' })
+  if (!adapter?.features.has('timestamp-query')) throw Error('GPU timestamps unavailable')
+  const device = await adapter.requestDevice({ requiredFeatures: ['timestamp-query'] })
+  const canvas = document.createElement('canvas')
+  canvas.style.cssText =
+    'position:absolute;left:-3000px;top:0;width:' + width + 'px;height:' + Math.round((width * 9) / 16) + 'px'
+  document.body.append(canvas)
+  try {
+    const renderer = await Renderer.create(device, canvas)
+    renderer.resize(width)
+    await renderer.prepareHybrid()
+    const kernels = await createKernels(device)
+    const scene = buildScene('citadel', 32)
+    const emit = await LightPass.create(device)
+    const lights = citadelLights(count)
+    const origins = lights.map(l => l.position.slice())
+    const querySet = device.createQuerySet({ type: 'timestamp', count: 2 * samples })
+    const size = 16 * samples
+    const resolve = device.createBuffer({ size, usage: GPUBufferUsage.QUERY_RESOLVE | GPUBufferUsage.COPY_SRC })
+    const copy = device.createBuffer({ size, usage: GPUBufferUsage.COPY_DST | GPUBufferUsage.MAP_READ })
+    const rows = []
+    for (const solver of ['sweep', 'hybrid']) {
+      const volume = new Volume(device, kernels, 32, sampling('game', 32, solver))
+      emit.setScene(scene, volume)
+      renderer.setScene(scene, volume, emit)
+      for (let i = -6; i < samples; i++) {
+        const time = i / 30
+        const view = camera(0.32 + time * 0.15, 0.55, distance, canvas.width / canvas.height, [48, 17, 48])
+        lights.forEach((l, j) => {
+          const a = time * (0.5 + 0.04 * (j % 17)),
+            phase = j * 2.4,
+            r = orbitRadius(j)
+          l.position[0] = origins[j][0] + r * (Math.sin(phase + a) - Math.sin(phase))
+          l.position[2] = origins[j][2] + r * (Math.cos(phase + a) - Math.cos(phase))
+        })
+        const encoder = device.createCommandEncoder()
+        emit.encode(encoder, lights, i < 0 ? undefined : { querySet, beginningOfPassWriteIndex: 2 * i })
+        renderer.shadows?.encode(encoder, renderer.mesh, lights, 1000 / 60)
+        volume.encodeGPU(encoder, true)
+        renderer.encode(
+          encoder,
+          view,
+          lights,
+          [32, 0.44, 0, 0.34],
+          false,
+          true,
+          0,
+          null,
+          i < 0 ? undefined : { querySet, endOfPassWriteIndex: 2 * i + 1 },
+        )
+        if (i === samples - 1) {
+          encoder.resolveQuerySet(querySet, 0, 2 * samples, resolve, 0)
+          encoder.copyBufferToBuffer(resolve, 0, copy, 0, size)
+        }
+        device.queue.submit([encoder.finish()])
+      }
+      await copy.mapAsync(GPUMapMode.READ)
+      const stamps = new BigUint64Array(copy.getMappedRange())
+      const times = Array.from({ length: samples }, (_, i) => Number(stamps[2 * i + 1] - stamps[2 * i]) / 1e6).toSorted(
+        (a, b) => a - b,
+      )
+      copy.unmap()
+      rows.push({
+        solver,
+        count,
+        width: canvas.width,
+        height: canvas.height,
+        samples,
+        median: times[Math.floor(samples / 2)],
+        p95: times[Math.ceil(0.95 * samples) - 1],
+      })
+      volume.dispose()
+    }
+    return rows
+  } finally {
+    canvas.remove()
     device.destroy()
   }
 }

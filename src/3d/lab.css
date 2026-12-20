@@ -135,14 +135,12 @@
     cursor: grabbing;
   }
   #stats,
-  #hint,
   #bar,
   #message {
     position: absolute;
     font-size: 12px;
   }
-  #stats,
-  #hint {
+  #stats {
     color: var(--muted);
     pointer-events: none;
   }
@@ -198,14 +196,6 @@
     white-space: nowrap;
     min-width: 133px;
     font-size: 13px;
-  }
-  #hint {
-    bottom: 38px;
-    right: 28px;
-  }
-  em {
-    padding: 0 4px;
-    color: #6a6e78;
   }
   aside {
     border-left: 1px solid var(--edge);
@@ -346,11 +336,6 @@
     transform: translateX(15px);
     background: #261d17;
   }
-  @media (max-width: 960px) {
-    #hint {
-      display: none;
-    }
-  }
   @media (max-width: 760px) {
     header {
       height: 58px;
@@ -414,17 +399,6 @@
       padding-block: 16px;
       gap: 12px;
     }
-  }
-  #countLabel {
-    color: var(--accent);
-    font-variant-numeric: tabular-nums;
-  }
-  #many {
-    display: grid;
-    gap: 12px;
-  }
-  #count {
-    margin: 0;
   }
   .picker:has(#ao) {
     width: 156px;

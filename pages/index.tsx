@@ -12,7 +12,10 @@ export default function Lab() {
       <Header dimension="3D" />
       <main>
         <section id="stage" aria-label="3D viewport">
-          <canvas aria-label="Drag to orbit, scroll to zoom, Shift-drag to pan" tabIndex={0}></canvas>
+          <canvas
+            aria-label="Drag to orbit, drag with the middle or right button or use two fingers to pan, scroll or pinch to zoom"
+            tabIndex={0}
+          ></canvas>
           <div id="stats">
             <b></b>WebGPU<span></span>
             <output id="cost">Starting…</output>
@@ -32,9 +35,6 @@ export default function Lab() {
             <button id="expand" title="Full screen" aria-label="Full screen">
               <i data-icon="expand" />
             </button>
-          </div>
-          <div id="hint">
-            Drag to orbit <em>·</em> Scroll to zoom <em>·</em> <span id="dragHint">Shift-drag to pan</span>
           </div>
         </section>
         <aside>
@@ -58,51 +58,13 @@ export default function Lab() {
             </div>
           </section>
           <section>
-            <div className="row">
-              <h2>Lights</h2>
-              <output id="countLabel" htmlFor="count"></output>
-            </div>
-            <div id="many" hidden>
-              <input type="range" id="count" aria-label="Active lights" min="1" max="256" defaultValue="128" />
-              <div className="row">
-                <label htmlFor="pick">Edit light</label>
-                <div className="picker small">
-                  <select id="pick"></select>
-                  <i data-icon="down" />
-                </div>
-              </div>
-            </div>
-            <div className="tabs" role="group" aria-label="Select light">
-              <button data-light="0" aria-pressed="true">
-                <b></b>Light 1
-              </button>
-              <button data-light="1" aria-pressed="false">
-                <b></b>Light 2
-              </button>
-            </div>
-            <div className="row">
-              <label htmlFor="color">Color</label>
-              <label className="color">
-                <input type="color" id="color" />
-                <output htmlFor="color"></output>
-              </label>
-            </div>
-            <label className="range">
-              Height<output htmlFor="height"></output>
-              <input id="height" type="range" min="4.5" max="23" step=".1" />
-            </label>
-            <label className="range">
-              Power<output htmlFor="power"></output>
-              <input id="power" type="range" min="0" max="60" step="1" />
-            </label>
-          </section>
-          <section>
             <h2>Rendering</h2>
             <div className="row">
               <label htmlFor="solver">Solver</label>
               <div className="picker small">
                 <select id="solver" defaultValue="sweep">
                   <option value="sweep">Sweep RC</option>
+                  <option value="hybrid">Hybrid sweep</option>
                   <option value="image">Image sweep</option>
                   <option value="rhrc">Reciprocal HRC</option>
                 </select>
@@ -110,7 +72,9 @@ export default function Lab() {
               </div>
             </div>
             <div className="row">
-              <label htmlFor="mode">Ray sampling</label>
+              <label id="modeLabel" htmlFor="mode">
+                Ray sampling
+              </label>
               <div className="picker small">
                 <select id="mode">
                   <option value="game">Game</option>
@@ -164,7 +128,7 @@ export default function Lab() {
             <div className="row">
               <label htmlFor="ao">Occlusion</label>
               <div className="picker small">
-                <select id="ao" defaultValue="solver">
+                <select id="ao" defaultValue="mesh">
                   <option value="solver">Solver only</option>
                   <option value="horizon" hidden disabled>
                     Horizon
@@ -177,9 +141,13 @@ export default function Lab() {
             </div>
             <label id="meshControl" hidden className="range">
               AO strength<output htmlFor="strength"></output>
-              <input id="strength" type="range" min="0" max="100" defaultValue="85" />
+              <input id="strength" type="range" min="0" max="200" defaultValue="100" />
             </label>
             <div id="aoStatus" role="status" hidden></div>
+            <label id="skyControl" className="range">
+              Ambient lighting<output htmlFor="sky">20%</output>
+              <input id="sky" type="range" min="0" max="100" defaultValue="20" />
+            </label>
             <div className="row">
               <label htmlFor="bloom">Bloom</label>
               <div className="picker small">
@@ -192,18 +160,66 @@ export default function Lab() {
               </div>
             </div>
           </section>
+          <section>
+            <h2>Lights</h2>
+            <label className="range" id="many" hidden>
+              Lights<output id="countLabel" htmlFor="count"></output>
+              <input type="range" id="count" min="1" max="256" defaultValue="128" />
+            </label>
+            <label className="range">
+              Strength<output htmlFor="intensity">100%</output>
+              <input id="intensity" type="range" min="0" max="200" defaultValue="100" />
+            </label>
+            <div className="row" id="lightPicker" hidden>
+              <label htmlFor="pick">Edit light</label>
+              <div className="picker small">
+                <select id="pick"></select>
+                <i data-icon="down" />
+              </div>
+            </div>
+            <div className="tabs" role="group" aria-label="Select light">
+              <button data-light="0" aria-pressed="true">
+                <b></b>Light 1
+              </button>
+              <button data-light="1" aria-pressed="false">
+                <b></b>Light 2
+              </button>
+            </div>
+            <div className="row">
+              <label htmlFor="color">Color</label>
+              <label className="color">
+                <input type="color" id="color" />
+                <output htmlFor="color"></output>
+              </label>
+            </div>
+            <label className="range">
+              Height<output htmlFor="height"></output>
+              <input id="height" type="range" min="4.5" max="23" step=".1" />
+            </label>
+            <label className="range">
+              Power<output htmlFor="power"></output>
+              <input id="power" type="range" min="0" max="60" step="1" />
+            </label>
+          </section>
         </aside>
       </main>
       <Guide>
         <p>
           Look at the floor under an arch. Which lamps can reach it? How much light comes from the walls around it? The{' '}
-          <strong>Solver</strong> menu gives you three ways to work that out.
+          <strong>Solver</strong> menu gives you four ways to work that out.
         </p>
         <h3>Sweep RC</h3>
         <p>
           Imagine cutting the scene into thin slices. For each direction, light passes from one slice to the next. Lamps
           add light and walls block it. Repeating the sweep from many angles gives each spot a mix of light from all
           around it.
+        </p>
+        <h3>Hybrid sweep</h3>
+        <p>
+          Each lamp looks in six directions and records the first surface it sees. Anything farther away is in shadow
+          for that lamp. This lets a thin column cast a distinct shadow even if the light grid misses it. Sweep RC
+          supplies the light reflected by walls and floors. In the Citadel, we smooth direct light on the surfaces over
+          a few frames to reduce flicker as lamps move. Turn off diffuse bounce to isolate the lamps.
         </p>
         <h3>Image sweep</h3>
         <p>
@@ -226,8 +242,8 @@ export default function Lab() {
           <p>
             A voxel is a tiny box in a 3D grid. Choose <strong>Voxels</strong> to see the boxes the solver uses for
             walls and floors. A thin wall can fall between boxes and let light through. <strong>Fine</strong> uses
-            smaller boxes than <strong>Fast</strong> and takes more work. Both sweeps blend light from nearby boxes at
-            every step. That softens shadows, especially behind narrow objects.
+            smaller boxes than <strong>Fast</strong> and takes more work. Sweep RC and Image sweep blend light from
+            nearby boxes at every step. That softens shadows, especially behind narrow objects.
           </p>
           <p>
             In Image sweep, <strong>Sweep slices</strong> sets the grid detail. <strong>Light image</strong> sets the
@@ -247,13 +263,15 @@ export default function Lab() {
             to <strong>Quality</strong> or <strong>Full</strong> to check more directions.
           </p>
           <p>
-            For both sweeps, the number beside the preset counts directions. We aim more rays along the grid axes to
-            pick up distant lamps that are easy to miss. Reciprocal HRC adds directions as paths grow longer. Game and
+            For the sweeps, the number beside the preset counts directions. We aim more rays along the grid axes to pick
+            up distant lamps that are easy to miss. Reciprocal HRC adds directions as paths grow longer. Game and
             Quality stop adding them early. Full keeps going.
           </p>
           <p>
             <strong>ms solve</strong> measures the lighting calculation, excluding drawing. <strong>FPS</strong> counts
-            how many frames the app sends to the GPU each second.
+            how many frames the app sends to the GPU each second. Hybrid sweep shows <strong>ms frame</strong>
+            instead, including shadow maps and drawing. Its Bounce rays and Bounce grid settings only affect reflected
+            light.
           </p>
         </details>
         <details>
@@ -274,11 +292,16 @@ export default function Lab() {
             the crease when the grid misses it.
           </p>
           <p>
+            <strong>Ambient lighting</strong> adds cool light to the scene, especially on upward-facing surfaces. Set it
+            to zero to see how the lamps and reflected light illuminate the shadows.
+          </p>
+          <p>
             <strong>Solver only</strong> keeps the shadows the lighting calculation already found.
           </p>
           <p>
-            <strong>Mesh AO</strong> uses a texture made in advance from the shapes of the buildings. The shadows stay
-            put as you move. Adjust <strong>AO strength</strong> if corners look too dark.
+            The default, <strong>Solver + Mesh AO</strong>, uses a texture made in advance from the shapes of the
+            buildings. The shadows stay put as you move. At 100% you see the baked shading. Raise{' '}
+            <strong>AO strength</strong> up to 200% for deeper creases, or lower it for softer shading.
           </p>
           <p>
             <strong>SSAO</strong> compares the depth of nearby pixels to spot creases. It can miss objects outside the
@@ -300,11 +323,13 @@ export default function Lab() {
         <details>
           <summary>Camera and light controls</summary>
           <p>
-            Drag to orbit, Shift-drag to pan, and scroll or pinch to zoom. The arrow keys rotate the view. Press + or −
-            to zoom and Space to pause or resume the lights.
+            Drag to orbit. Drag with the middle or right mouse button to pan. Shift-drag also works. On a touchscreen,
+            slide two fingers to pan and pinch to zoom. The scroll wheel also zooms. The arrow keys rotate the view.
+            Press + or − to zoom and Space to pause or resume the lights.
           </p>
           <p>
-            In <strong>Lantern citadel</strong>, choose a lamp under <strong>Edit light</strong> to change its color,
+            <strong>Strength</strong> scales all lamps together. Each lamp keeps its own power setting. In{' '}
+            <strong>Lantern citadel</strong>, choose a lamp under <strong>Edit light</strong> to change its color,
             height or power. In the other scenes you can also drag a lamp directly.
           </p>
         </details>
