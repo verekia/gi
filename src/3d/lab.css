@@ -681,6 +681,28 @@
     margin-top: 12px;
     font-size: 13px;
   }
+  .lighting-errors {
+    table {
+      max-width: 860px;
+    }
+    tbody th {
+      font-weight: 500;
+    }
+    thead th:not(:first-child) {
+      text-align: right;
+    }
+    @media (max-width: 1150px) {
+      .metric-label {
+        white-space: normal;
+        max-width: 7ch;
+        line-height: 1.25;
+      }
+      tbody th {
+        grid-column: 1/-1;
+        padding: 4px 0;
+      }
+    }
+  }
   .references a {
     display: block;
     width: fit-content;

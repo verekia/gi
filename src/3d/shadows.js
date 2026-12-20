@@ -1,16 +1,12 @@
 import { solarFlux, solarLighting, SunMap } from './sun.js'
 import { shadowFaces, upload, models, movingLights, driftBounds } from './models.js'
 import { coordinates, layout } from './mesh-ao.js'
-import { lightTypes, maxLights } from './lights.js'
+import { cityRange, lightTypes, maxLights } from './lights.js'
 import { cacheResolution, faceBounds, surfacePoints, writeCharts, writeContacts } from './surface-sampling.js'
 import { orbitRadius } from './citadel.js'
 
 const columns = 96
 const outdoorColumns = 48
-// Use the same cutoff for the CPU caster bounds and GPU light lists.
-// Tiny lanterns still illuminate neighboring terraces on the Fine grid.
-const cityRange = 24
-
 // Six adjacent views per light. The depth pass and lookup use identical
 // cyclic axes, including at cube edges. Each tile has its own viewport.
 export const shadowProjection = `
@@ -95,7 +91,8 @@ fn visible(delta:vec3f,n:vec3f,index:u32,contact:vec3f) -> f32 {
   let major=max(max(abs(delta.x),abs(delta.y)),abs(delta.z));
   // Move the receiver toward the lit side by roughly one texel to
   // avoid self-shadowing on steep surfaces. Recompute the cube face.
-  let d=delta+n*(1.65*major/width+.003);
+  let biasScale=select(1.65,1.15,sources.info.y>32. && sources.info.w==0.);
+  let d=delta+n*(biasScale*major/width+.003);
   let a=abs(d);
   let axis=select(select(2u,1u,a.y>=a.z),0u,a.x>=max(a.y,a.z));
   let q=local(d,axis);
@@ -162,8 +159,8 @@ fn visible(delta:vec3f,n:vec3f,index:u32,contact:vec3f)->f32{
   }
   // Half coverage is the reconstructed face of an opaque wall. With
   // only eight taps the ray can graze that face without ever sampling
-  // the interior. Fade across the outer half-cell and stop at the face.
-  return 1.-smoothstep(0.,.5,occlusion);
+  // the interior. Expand the stop by .07 cell to catch sparse taps.
+  return 1.-smoothstep(0.,.43,occlusion);
 }
 `
 const surfaceLighting = `

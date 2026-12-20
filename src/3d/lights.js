@@ -37,7 +37,7 @@ export function adaptiveScore(lamp, view, extent, retained) {
     z = p[2] - v[2]
   const along = i => x * v[i] + y * v[i + 1] + z * v[i + 2]
   const depth = along(12)
-  const reach = extent > 32 ? 24 : 64
+  const reach = extent > 32 ? cityRange : 64
   const outside = (i, f) => Math.max(0, Math.abs(along(i)) * f - depth) / Math.hypot(f, 1)
   const miss = Math.max(-depth, outside(4, v[7]), outside(8, v[11]))
   const coverage = Math.max(0, 1 - miss / reach)
@@ -56,6 +56,26 @@ export function shadowMask(scores, budget, mask = new Uint32Array(maxLights / 32
     mask[index >> 5] |= 1 << (index & 31)
   }
   return mask
+}
+
+// The mesh path fades local lights to zero at 24 units in large
+// worlds. Once a volume mixes sources, it loses each lamp's distance.
+// Approximate that finite reach during propagation instead.
+export const cityRange = 24
+export const rangeUniform = `
+struct RangeSettings { step:f32, reciprocalStep:f32, inverseReach:f32, bounceScale:f32 }
+@group(0) @binding(7) var<uniform> lampRange:RangeSettings;
+`
+
+export function rangeSettings(extent, n, enabled) {
+  const inverseReach = enabled && extent > 32 ? extent / (n * cityRange) : 0
+  const step = 2 ** -inverseReach
+  // Mixed paths also lose energy on the way back from a reflector.
+  // Compensate half a reach, only on the diffuse term. This is a
+  // heuristic for the coarse isotropic bounce, not an exposure change.
+  // RHRC applies two half-cell transfers in *both* solves. Use a
+  // gentler loss there to avoid double-dimming the reflected light.
+  return new Float32Array([step, Math.cbrt(step), inverseReach, inverseReach ? Math.SQRT2 : 1])
 }
 
 export const lightTypes = `
@@ -164,6 +184,7 @@ export class LightPass {
     this.pipeline = this.pipelines[volume.split ? 1 : 0]
     this.scene = scene
     this.extent = scene.extent
+    volume.setRange?.(this.extent)
     this.n = volume.n
     this.solids?.destroy()
     if (scene.columns || volume.links || volume.probes || volume.surfaceOnly) {

@@ -1,6 +1,6 @@
 import { solarFlux, sunColor } from './sun.js'
 import { directions, receiverOffset } from './sweep.js'
-import { lightTypes, maxLights } from './lights.js'
+import { lightTypes, maxLights, cityRange } from './lights.js'
 
 // The alpha channel of the position buffer holds a 10-bit octahedral
 // normal plus one (zero denotes background), exactly representable in f16.
@@ -111,7 +111,9 @@ fn transport(pos:vec3u,incident:vec3f,travel:f32)->vec3f {
     rgb+=l.color.rgb*a;
     opacity=max(opacity,a);
   }
-  if(opacity==0){return incident;}
+  // A gentler decay here leaves some far light for the surfaces that
+  // provide the screen-space bounce. There is no second world sweep.
+  if(opacity==0){return incident*select(1.,exp2(-.5*lights.info.y/(f32(p.n)*${cityRange}.)),lights.info.y>32.);}
   return mix(rgb/opacity,incident,pow(1-opacity,travel));
 }
 
@@ -204,6 +206,10 @@ fn resolve(@builtin(global_invocation_id) id:vec3u) {
   if(s.w==0){textureStore(result,id.xy,vec4f(0));return;}
   let n=decodeNormal(s.w);
   let radius=lights.info.y/26;
+  // Space the same six samples farther apart for long-range bounce.
+  // The contact-only path retains its short-range kernel.
+  let wide=lights.info.y>32. && (p.flags&1)!=0;
+  let reach=select(radius,lights.info.y/8,wide);
   var indirect=vec3f(0);
   var covered=0.0;
   for(var a=0u;a<8 && p.flags!=0;a++){
@@ -211,13 +217,13 @@ fn resolve(@builtin(global_invocation_id) id:vec3u) {
     let dir=vec2f(cos(angle),sin(angle));
     var horizon=0.0;
     for(var k=1;k<=6;k++){
-      let q=vec2i(id.xy)+vec2i(round(dir*f32(k*(k+1)/2)));
+      let q=vec2i(id.xy)+vec2i(round(dir*f32(select(k*(k+1)/2,k*k,wide))));
       if(any(q<vec2i(0)) || any(q>=vec2i(i32(p.width),i32(p.height)))){break;}
       let other=textureLoad(surf,q,0);
       if(other.w==0){continue;}
       let d=other.xyz-s.xyz;
       let r=length(d);
-      if(r>=radius*2 || r<.001){continue;}
+      if(r>=reach*2 || r<.001){continue;}
       let h=max(0.0,(dot(n,d)-radius*.012)/r);
       let gain=max(0.0,h-horizon);
       horizon=max(horizon,h);
@@ -227,12 +233,12 @@ fn resolve(@builtin(global_invocation_id) id:vec3u) {
         let material=textureLoad(albedo,q,0);
         let incoming=direct(u32(q.x)+u32(q.y)*p.width)+sunlightColor(lights.sun.y)*(3.*material.a);
         indirect+=incoming*material.rgb*
-          (gain*facing*(1-smoothstep(0.0,2*radius,r)));
+          (gain*facing*(1-smoothstep(0.0,2*reach,r)));
       }
     }
   }
   let visibility=select(1.0,max(.42,1-covered*.19),(p.flags&2)!=0);
-  textureStore(result,id.xy,vec4f(direct(id.x+id.y*p.width)+indirect*.25,visibility));
+  textureStore(result,id.xy,vec4f(direct(id.x+id.y*p.width)+indirect*select(.25,.35,wide),visibility));
 }
 `
 
@@ -254,8 +260,10 @@ fn imageSample(p:vec3f,n:vec3f,screen:vec2f)->vec4f {
     let s=textureLoad(surfaces,id,0);
     if(s.w==0){continue;}
     let h=abs(dot(s.xyz-p,n))/sources.info.y;
-    let w=mix(1-f.x,f.x,f32(x))*mix(1-f.y,f.y,f32(y))*
-      (.01+max(0.0,dot(n,decodeNormal(s.w))))/(1+500000*h*h);
+    // At 1:1 the central sample can be empty at a partially covered
+    // edge. Keep compatible neighbors available to avoid black flashes.
+    let w=max(.002,mix(1-f.x,f.x,f32(x))*mix(1-f.y,f.y,f32(y)))*
+      (.001+max(0.0,dot(n,decodeNormal(s.w))))/(1+500000*h*h);
     value+=w*textureSampleLevel(lit,linearSampler,(vec2f(id)+.5)/vec2f(size),0);
     total+=w;
   }}

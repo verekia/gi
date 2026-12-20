@@ -24,7 +24,11 @@ fn lighting(p:vec3f, n:vec3f) -> vec3f {
     let r=textureSampleLevel(light,linearSampler,vec3f(uv.xy,uv.z/3.),0);
     let g=textureSampleLevel(light,linearSampler,vec3f(uv.xy,(uv.z+1.)/3.),0);
     let b=textureSampleLevel(light,linearSampler,vec3f(uv.xy,(uv.z+2.)/3.),0);
-    return max(vec3f(0),vec3f(dot(r,basis),dot(g,basis),dot(b,basis)));
+    // Truncating SH at L1 can turn the back lobe negative. In large
+    // cells retain a small fraction of the omnidirectional term in
+    // that tail. Smaller indoor cells need the original contrast.
+    let floorRGB=select(0.,.15,sources.info.y>32.)*vec3f(r.x,g.x,b.x);
+    return max(floorRGB,vec3f(dot(r,basis),dot(g,basis),dot(b,basis)));
   }
   let sq = n*n;
   return sq.x*sampleFace(uv,select(1,0,n.x>0)) +

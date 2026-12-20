@@ -1,5 +1,6 @@
 // Integrate widening beams through a mip pyramid of premultiplied
 // emission and opacity. Each level covers twice the path length.
+import { rangeUniform } from './lights.js'
 import { cubeDirections, directions } from './sweep.js'
 
 export function coneDirections(order) {
@@ -12,7 +13,9 @@ export function coneDirections(order) {
   ])
 }
 
-export const coneShader = `
+export const coneShader =
+  rangeUniform +
+  `
 struct Irradiance { faces:array<vec4f,6> }
 struct Direction { local:vec4f, world:vec4f }
 struct Settings { nearSteps:u32, diffuse:u32 }
@@ -75,7 +78,11 @@ fn traceCone(id:vec3u,direction:Direction,aligned:bool)->vec3f{
       let uv=(vec3f(id)+.5+distance*step)/f32(n);
       if(any(uv<vec3f(0)) || any(uv>vec3f(1)) || result.a<.001){break;}
       let c=textureSampleLevel(pyramid,linearFilter,uv,f32(level));
-      result=accumulate(result,c,length(step));
+      // A cone retains distance along the ray. Fade over the width
+      // of its coarse footprint instead of darkening the first tap.
+      let t=distance*length(step)*lampRange.inverseReach;
+      let fade=select(1.-smoothstep(.75,1.75,t),1.,settings.diffuse!=0);
+      result=accumulate(result,vec4f(c.rgb*fade,c.a),length(step));
       distance+=select(1.5*exp2(f32(level)),4.,level==2);
     }
     return result.rgb;
@@ -193,6 +200,7 @@ export function scheduleCones(volume, kernels, order, reflected, alloc) {
         4: { buffer: tables.get(k) },
         5: { buffer: field },
         6: { buffer: settings },
+        7: { buffer: volume.range },
       }),
     ]
   }

@@ -237,19 +237,19 @@ The dialog reports **still-image fidelity** for three Citadel views. We keep the
 
 | Method         | Stairs | Terraces | Arches | Fidelity |
 | -------------- | -----: | -------: | -----: | -------: |
-| Sweep RC       |  72.26 |    69.47 |  69.77 |       71 |
-| Hybrid sweep   |  89.23 |    87.68 |  82.74 |       87 |
-| Voxel cones    |  70.28 |    68.97 |  66.52 |       69 |
-| Split lighting |  87.73 |    81.55 |  79.74 |       83 |
-| Live SH probes |  87.99 |    87.54 |  83.56 |       86 |
-| Baked APV      |  89.79 |    88.75 |  83.26 |       87 |
-| Surface links  |  87.95 |    87.44 |  84.27 |       87 |
-| Image sweep    |  67.57 |    67.14 |  65.91 |       67 |
-| Reciprocal HRC |  73.56 |    71.76 |  70.66 |       72 |
+| Sweep RC       |  73.03 |    70.81 |  71.57 |       72 |
+| Hybrid sweep   |  89.45 |    87.85 |  83.39 |       87 |
+| Voxel cones    |  70.61 |    69.67 |  69.10 |       70 |
+| Split lighting |  87.83 |    81.26 |  80.26 |       83 |
+| Live SH probes |  88.25 |    87.57 |  83.52 |       86 |
+| Baked APV      |  90.03 |    88.92 |  83.87 |       88 |
+| Surface links  |  88.15 |    87.41 |  84.24 |       87 |
+| Image sweep    |  71.11 |    72.27 |  71.23 |       72 |
+| Reciprocal HRC |  74.19 |    72.79 |  71.82 |       73 |
 
 Each entry is 100 times the [structural similarity index](https://ece.uwaterloo.ca/~z70wang/publications/ssim.pdf) averaged over the three displayed RGB channels. [The implementation](../../tests/ssim.js) uses all complete 11 × 11 Gaussian windows with σ = 1.5, K1 = 0.01 and K2 = 0.03 after tone mapping. We average the three views equally and round to the nearest point. Identical images score 100. The score describes similarity, so 80 points does not mean that 80% of the light is physically correct.
 
-The [reference](reference.js) traces triangles at 2,048 samples per pixel. Raising the reference from 1,024 to 2,048 samples changed the three-view averages by 0.53 to 0.73 points. Treat one-point gaps cautiously. This benchmark includes direct shadows, indirect light and sampling differences at geometry edges. It says nothing about flicker, other levels or changing lights. The sequence test below measures changes between frames.
+The [reference](reference.js) traces triangles at 2,048 samples per pixel. Raising the reference from 1,024 to 2,048 samples changed the three-view averages by 0.58 to 0.73 points. Treat one-point gaps cautiously. This benchmark includes direct shadows, indirect light and sampling differences at geometry edges. It says nothing about flicker, other levels or changing lights. The sequence test below measures changes between frames.
 
 To reproduce a single view, run `bun run test:gpu`, open `http://127.0.0.1:4173/tests/` and run the following in the console. Repeat with `terraces` and `arches`. The benchmark reuses one reference for all nine solvers in each view.
 
@@ -258,7 +258,48 @@ const { fidelityView } = await import('./quality3d.js')
 console.table(await fidelityView('stairs'))
 ```
 
-### Optimization results
+### Light leaks, bounce error and flicker
+
+Open **Compare methods → Light leaks, bounce error and flicker**. The first four metrics are errors in displayed RGB levels out of 255. Lower is better within a column. The last column uses the higher-is-better fidelity test above. These are paired results before and after the range, shadow and reconstruction changes, with [009bcf3](https://github.com/verekia/gi/commit/009bcf3) as the baseline.
+
+| Method         |  Light leaks ↓ | Bounce error ↓ | Lamp flicker ↓ | Camera flicker ↓ |    Fidelity ↑ |
+| -------------- | -------------: | -------------: | -------------: | ---------------: | ------------: |
+| Sweep RC       | 111.42 → 86.97 |  17.35 → 16.31 |    1.38 → 1.39 |      6.94 → 6.94 | 70.50 → 71.80 |
+| Hybrid sweep   |  28.75 → 26.07 |  16.16 → 16.16 |    1.43 → 1.43 |      7.15 → 7.17 | 86.55 → 86.90 |
+| Voxel cones    | 115.12 → 79.36 |  24.51 → 19.75 |    1.40 → 1.40 |      7.25 → 7.24 | 68.59 → 69.80 |
+| Split lighting |  67.27 → 45.37 |  22.41 → 18.23 |    1.43 → 1.43 |      7.15 → 7.13 | 83.01 → 83.12 |
+| Live SH probes |  19.91 → 18.30 |  15.86 → 15.38 |    1.40 → 1.40 |      7.27 → 7.30 | 86.36 → 86.45 |
+| Baked APV      |  28.75 → 26.07 |  16.54 → 16.07 |    Fixed lamps |      7.20 → 7.22 | 87.27 → 87.61 |
+| Surface links  |  19.91 → 18.30 |  13.09 → 13.12 |    1.40 → 1.40 |      7.39 → 7.42 | 86.55 → 86.60 |
+| Image sweep    | 111.11 → 98.84 |  50.98 → 41.67 |    1.39 → 1.40 |     10.71 → 8.07 | 66.87 → 71.54 |
+| Reciprocal HRC | 103.20 → 84.82 |  20.32 → 17.89 |    1.39 → 1.40 |      7.10 → 7.12 | 71.99 → 72.93 |
+
+**Light leaks.** We render direct light with visibility, then ask the path tracer to sum every lamp with visibility disabled. We keep fully covered mesh pixels where the brightest unblocked channel reaches 0.05 in exposed linear RGB and the brightest visible channel is at most 2% of that. We measure excess direct light after tone mapping. The three views supplied 0, 165 and 485 qualifying pixels. We pool them so empty masks carry no weight. A soft penumbra can also score as a leak. The test does not identify which wall caused it.
+
+**Bounce error.** We capture the resolved HDR target twice, with bounce enabled and disabled. Subtracting before tone mapping isolates the change in light. The reference uses the same random sequence for zero and one bounce. We clamp negative differences to zero, apply the display curve to the two bounce images separately and average the absolute RGB difference over fully covered geometry. The three views have equal weight. Both lighting tests use 192 × 144, 256 reference samples per pixel and 32 samples for the unblocked pass. Only the benchmark reads HDR frames back.
+
+**Flicker.** We compare eight 128 × 96 frames at 64 samples per pixel. One sequence moves the lamps at 30 Hz with the camera still. The other rotates the camera by 0.006 radians per frame with the lamps fixed. For each channel and pixel let e be the difference from the corresponding path-traced frame. We average the absolute second difference |eₜ − 2eₜ₋₁ + eₜ₋₂|. A constant bias or steady drift cancels. This measures abrupt changes at screen coordinates and includes moving silhouettes, sampling noise and aliasing. It cannot isolate shimmer on a moving surface. Small changes in either direction are inconclusive. Image sweep showed the clearest improvement. Lamp flicker barely changed across methods.
+
+**Timing check.** All nine median GPU frame times matched their baselines at the timer resolution (about 0.066 ms). We ran nine paired comparisons, cycling the starting solver and reversing the middle run in each group of three. One group also warmed Sweep and Hybrid first. Early frames varied with GPU clock speed. This is one Apple M3 running the Citadel workload. A change on a different device or level could cost more.
+
+**What changed.** The direct mesh path limits lamp range to 24 world units in the large scenes. Voxel methods mixed the lamps together and carried that light much farther. At Game settings, Sweep now halves free-space transmission over one range along the sweep axis. RHRC uses a gentler decay because both passes cross two half cells per segment. Cones fade along their ray over a wide footprint centered at 1.25 ranges. These approximations also attenuate reflected light. We multiply the lamp contribution to diffuse emission by √2 to compensate for about half a range. The compensation excludes sunlight. These are approximations to the finite light budget. They cannot recover individual lamp distances after mixing. Hybrid uses shadow maps for every direct lamp and keeps its original bounce.
+
+The shadow pass moves receivers less in the Citadel, and the shared grid stops light just outside the reconstructed wall. For coarse SH cells we bound the negative tail of the directional estimate using 15% of the local constant term. This helps dark patches but can brighten fully occluded directions. We retained the old indoor lookup after the room test showed more error there. Image sweep uses six more widely spaced samples per spoke for large-scene bounce and keeps tiny reconstruction weights for adjacent pixels. This catches silhouettes that would otherwise blink black when the nearest light sample is missing. Offscreen bounce remains unavailable.
+
+To reproduce the diagnostic rows, run one view at a time in the local test page. Let the GPU cool between runs as needed.
+
+```js
+const { lightingView, summarizeLighting, motionView } = await import('./quality3d.js')
+const views = []
+views.push(await lightingView('stairs'))
+views.push(await lightingView('terraces'))
+views.push(await lightingView('arches'))
+console.table(summarizeLighting(views))
+console.table(await motionView('lamps'))
+console.table(await motionView('camera'))
+```
+
+### Earlier sweep and sampling optimizations
 
 We ran the same Citadel comparison before and after the changes, reversing the solver order on the second of three runs. Timings cover the whole GPU frame with moving lights and camera. Fidelity uses the three fixed views above. Values below keep two decimals to show small differences. The reference still has sampling noise.
 
@@ -339,7 +380,7 @@ console.table(await benchmarkHybrid(128, 13, 1280, 48, methods))
 
 ## Comparing methods
 
-Open **Compare methods** in the 3D header to see all nine methods and select one. The [table](SolverComparison.tsx) reports the median of three short run medians in Chrome on Apple M3. Each run uses six warmup frames and 13 timed frames. The GPU timer spans the first rendering pass through tone mapping. The camera moves in every test. The 128 lamps move except in Baked APV, where direct shadows and filtered probes are reused after the first frame.
+Open **Compare methods** in the 3D header to see all nine methods and select one. The [table](SolverComparison.tsx) reports the median of nine short run medians in Chrome on Apple M3. Each run uses six warmup frames and 13 timed frames. The GPU timer spans the first rendering pass through tone mapping. The camera moves in every test. The 128 lamps move except in Baked APV, where direct shadows and filtered probes are reused after the first frame.
 
 The Citadel test uses 1280 × 720, Game, 32³, one bounce, Smooth bloom and AO off. Split uses 64 mesh shadows, Live SH and Surface links use their shared shadow grid and Image sweep uses a 512 × 288 light image. With `bun run test:gpu` running, open `http://127.0.0.1:4173/tests/gpu.html` in a browser with GPU timestamps. Run this in the console, repeating in different orders for comparison.
 
@@ -444,7 +485,7 @@ The question behind this experiment is how much work can be shared between lamps
 3. When a lamp moves, [update direct lighting](shadows.js) on the surfaces, including those outside the camera view. Each probe follows its saved addresses to collect reflected light in six directions. Eight interleaved ray patterns give adjacent probes different views. A filter weights the center twice and each unobstructed axial neighbor once. Six short rays at setup determine which neighbors can exchange light.
 4. For multiple bounces each link also stores the nearest probe outside the hit and the dominant direction of the surface normal. Starting from zero each frame, each pass computes `B_next = T(D + B_previous / π)`, where D is current direct light and T gathers reflected light over the saved paths. Each pass replaces the previous estimate. This allows all four bounces to respond immediately when a lamp turns off.
 
-**Shared grid** tests every locally relevant lamp against one 192³ occupancy texture made from the scene solids. It uses the maximum of eight trilinear samples along the segment to the lamp. At a flat wall the reconstructed occupancy reaches 50% at the face. We fade from clear to fully blocked by that point. This catches paths that reach the wall without sampling deep inside it. A thin wall can still fall entirely between taps. This keeps the cost per test fixed and avoids a shadow atlas and temporal smoothing. Thin railings or stairs can fall between samples. **Mesh maps** uses Hybrid's depth maps and short history for direct light while keeping the same bounce algorithm. The **Voxels** view shows the coarse scene grid, separate from the 192³ shadow texture.
+**Shared grid** tests every locally relevant lamp against one 192³ occupancy texture made from the scene solids. It uses the maximum of eight trilinear samples along the segment to the lamp. At a flat wall the reconstructed occupancy reaches 50% at the face. We now reach full occlusion at 43% coverage, giving the surface a margin of 0.07 cell. This catches paths that reach the wall without sampling deep inside it. A thin wall can still fall entirely between taps. This keeps the cost per test fixed and avoids a shadow atlas and temporal smoothing. Thin railings or stairs can fall between samples. **Mesh maps** uses Hybrid's depth maps and short history for direct light while keeping the same bounce algorithm. The **Voxels** view shows the coarse scene grid, separate from the 192³ shadow texture.
 
 Both modes assume static diffuse surfaces. Changes to geometry, reflectance, ray count, grid resolution or shadow mode require new links. Camera motion and light edits do not. The neighbor filter respects walls, but the final interpolation between probes can still leak through them. Multiple bounces use a nearby probe and a single direction at each hit, so fine color detail can wash out.
 

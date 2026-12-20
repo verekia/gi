@@ -1,3 +1,5 @@
+import { rangeUniform } from './lights.js'
+
 // A plane-at-a-time 3D adaptation of https://jason.today/src-explainer.
 // Gauss-Legendre nodes and weights mapped to one unsigned slope interval.
 const rules = {
@@ -76,7 +78,9 @@ export function cubeDirections(first, second = first) {
   return rows
 }
 
-export const sweep = `
+export const sweep =
+  rangeUniform +
+  `
 struct Params { n:u32, count:u32, start:u32, diffuse:u32 }
 struct Direction { local:vec4f, world:vec4f }
 struct Irradiance { faces:array<vec4f,6> }
@@ -125,7 +129,8 @@ fn trace(@builtin(workgroup_id) group:vec3u,@builtin(local_invocation_index) lan
       let i=x*stride+q.x*side.x+q.y*side.y;
       incoming[group.x*area*n+i]=pack(light);
       let cell=cells[i];
-      var out=light;
+      // Apply range loss only to empty space on the final pass.
+      var out=light*select(lampRange.step,1.,p.diffuse!=0);
       if (cell.a>=1) { out=cell.rgb; }
       else if (cell.a>0) { out=mix(cell.rgb,light,pow(1-cell.a,distance)); }
       planes[1024-prev+laneIndex]=pack(out);
@@ -185,7 +190,10 @@ export function scheduleSweep(volume, order, reflected, alloc, step) {
       const params = alloc('Sweep parameters', 16, UNIFORM | COPY_DST)
       device.queue.writeBuffer(params, 0, new Uint32Array([n, count, start, +diffuse]))
       const buffers = { 0: params, 1: table, 2: source, 3: scratch }
-      steps.push(step('trace', buffers, [count]), step('gather', { ...buffers, 4: field }, [n ** 3 / 64]))
+      steps.push(
+        step('trace', { ...buffers, 7: volume.range }, [count]),
+        step('gather', { ...buffers, 4: field }, [n ** 3 / 64]),
+      )
     }
     return steps
   }

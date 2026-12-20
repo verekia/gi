@@ -18,6 +18,7 @@ export function qualityMetrics(frames, references) {
   let abs = 0,
     square = 0,
     temporal = 0,
+    flicker = 0,
     bright = 0,
     dark = 0,
     total = 0
@@ -37,6 +38,11 @@ export function qualityMetrics(frames, references) {
           dark++
           bright += Math.max(0, e)
         }
+        if (f >= 2) {
+          const previous = frames[f - 1][k] - references[f - 1][k]
+          const earlier = frames[f - 2][k] - references[f - 2][k]
+          flicker += Math.abs(e - 2 * previous + earlier)
+        }
         if (f) temporal += Math.abs(e - (frames[f - 1][k] - references[f - 1][k]))
       }
     }
@@ -46,6 +52,8 @@ export function qualityMetrics(frames, references) {
     rms: Math.sqrt(square / total),
     darkExcess: dark ? bright / dark : null,
     darkFraction: dark / total,
+    // Curvature of the error cancels constant bias and linear drift.
+    ...(frames.length >= 3 ? { flicker: flicker / (((frames.length - 2) * total) / frames.length) } : {}),
     deltaError: frames.length > 1 ? temporal / (((frames.length - 1) * total) / frames.length) : null,
   }
 }
@@ -63,17 +71,147 @@ const angles = {
 }
 export function fidelityView(shot = 'stairs', samples = 2048) {
   if (!Object.hasOwn(angles, shot)) throw Error('Unknown Citadel view')
-  const methods = ['sweep', 'hybrid', 'cones', 'split', 'sh', 'apv', 'links', 'image', 'rhrc'].map(solver => ({
+  const methods = allSolvers.map(solver => ({
     solver,
   }))
   return measureSequence('citadel', samples, 1, methods, 192, 0, angles[shot])
 }
 
+// A wall leak needs a receiver that would be lit with the blockers removed.
+// Compare linear HDR before and after bounce, then apply the same display
+// curve to each isolated contribution. Values are RGB levels out of 255.
+export function lightingErrors(direct, full, refDirect, refFull, unblocked) {
+  if (
+    !direct.length ||
+    direct.length % 4 ||
+    [full, refDirect, refFull, unblocked].some(a => a.length !== direct.length)
+  )
+    throw Error('Expected matching linear RGBA arrays')
+  let samples = 0,
+    shadowPixels = 0,
+    leak = 0,
+    bounce = 0,
+    bias = 0,
+    directError = 0
+  for (let i = 0; i < full.length; i += 4) {
+    // Omit background and partial MSAA coverage.
+    if (full[i + 3] < 1) continue
+    const peak = Math.max(unblocked[i], unblocked[i + 1], unblocked[i + 2])
+    const blocked = peak >= 0.05 && Math.max(refDirect[i], refDirect[i + 1], refDirect[i + 2]) <= 0.02 * peak
+    if (blocked) shadowPixels++
+    samples++
+    for (let j = i; j < i + 3; j++) {
+      const diff = displayLevel(direct[j]) - displayLevel(refDirect[j])
+      directError += Math.abs(diff)
+      if (blocked) leak += Math.max(0, diff)
+      const e = displayLevel(full[j] - direct[j]) - displayLevel(refFull[j] - refDirect[j])
+      bounce += Math.abs(e)
+      bias += e
+    }
+  }
+  if (!samples) throw Error('No covered surfaces')
+  return {
+    shadowPixels,
+    leak: shadowPixels ? leak / (3 * shadowPixels) : null,
+    directMAE: directError / (3 * samples),
+    bounceMAE: bounce / (3 * samples),
+    bounceBias: bias / (3 * samples),
+  }
+}
+
+// Read the resolved linear target only for diagnostics. The regular
+// renderer keeps its original texture usage and never copies frames.
+async function hdrReader(device, renderer) {
+  const { width, height } = renderer.canvas
+  const size = width * height * 16
+  const storage = device.createBuffer({ size, usage: GPUBufferUsage.STORAGE | GPUBufferUsage.COPY_SRC })
+  const readback = device.createBuffer({ size, usage: GPUBufferUsage.COPY_DST | GPUBufferUsage.MAP_READ })
+  const module = device.createShaderModule({
+    code: `
+    @group(0) @binding(0) var hdr:texture_2d<f32>;
+    @group(0) @binding(1) var<storage,read_write> result:array<vec4f>;
+    @compute @workgroup_size(8,8) fn read(@builtin(global_invocation_id) id:vec3u){
+      let dims=textureDimensions(hdr);
+      if(all(id.xy<dims)){result[id.x+id.y*dims.x]=textureLoad(hdr,id.xy,0);}
+    }`,
+  })
+  const pipeline = await device.createComputePipelineAsync({ layout: 'auto', compute: { module, entryPoint: 'read' } })
+  const group = device.createBindGroup({
+    layout: pipeline.getBindGroupLayout(0),
+    entries: [
+      { binding: 0, resource: renderer.mips[0] },
+      { binding: 1, resource: { buffer: storage } },
+    ],
+  })
+  return async () => {
+    const enc = device.createCommandEncoder()
+    const pass = enc.beginComputePass()
+    pass.setPipeline(pipeline)
+    pass.setBindGroup(0, group)
+    pass.dispatchWorkgroups(Math.ceil(width / 8), Math.ceil(height / 8))
+    pass.end()
+    enc.copyBufferToBuffer(storage, 0, readback, 0, size)
+    device.queue.submit([enc.finish()])
+    await readback.mapAsync(GPUMapMode.READ)
+    const out = new Float32Array(readback.getMappedRange().slice(0))
+    readback.unmap()
+    return out
+  }
+}
+
+const allSolvers = ['sweep', 'hybrid', 'cones', 'split', 'sh', 'apv', 'links', 'image', 'rhrc']
+
+export function lightingView(shot = 'stairs', samples = 256, solvers = allSolvers) {
+  if (!Object.hasOwn(angles, shot)) throw Error('Unknown Citadel view')
+  return measureSequence(
+    'citadel',
+    samples,
+    1,
+    solvers.map(solver => ({ solver })),
+    192,
+    0,
+    angles[shot],
+    'lighting',
+  )
+}
+
+export function motionView(motion = 'lamps', samples = 64, frames = 8, solvers = allSolvers) {
+  if (!['lamps', 'camera'].includes(motion) || frames < 3)
+    throw Error('Choose camera or lamps and at least three frames')
+  const methods = solvers.filter(s => s !== 'apv' || motion === 'camera').map(solver => ({ solver }))
+  return measureSequence('citadel', samples, frames, methods, 128, motion === 'camera' ? 0.006 : 0, null, motion)
+}
+
+function displayLevel(value) {
+  const x = Math.max(0, value)
+  return 255 * ((x * (2.51 * x + 0.03)) / (x * (2.43 * x + 0.59) + 0.14)) ** (1 / 2.2)
+}
+
+// Combine identical camera sets. Use the total number of shadow
+// pixels, since the stairs can have no fully occluded surfaces at all.
+export function summarizeLighting(views) {
+  if (!views.length || !views[0].length) throw Error('Need at least one lighting view')
+  return views[0].map(({ solver }) => {
+    const rows = views.map(view => view.find(row => row.solver === solver))
+    if (rows.some(row => !row)) throw Error('Missing solver in lighting view')
+    const mean = key => rows.reduce((sum, row) => sum + row[key], 0) / rows.length
+    const shadowPixels = rows.reduce((sum, row) => sum + row.shadowPixels, 0)
+    return {
+      solver,
+      shadowPixels,
+      leak: shadowPixels ? rows.reduce((sum, row) => sum + (row.leak ?? 0) * row.shadowPixels, 0) / shadowPixels : null,
+      directMAE: mean('directMAE'),
+      bounceMAE: mean('bounceMAE'),
+      bounceBias: mean('bounceBias'),
+      fidelity: 100 * mean('ssim'),
+    }
+  })
+}
+
 function displayPixels(sums, samples) {
   const pixels = new Uint8ClampedArray(sums.length)
   for (let j = 0; j < pixels.length; j++) {
-    const x = sums[j] / samples
-    pixels[j] = 255 * ((x * (2.51 * x + 0.03)) / (x * (2.43 * x + 0.59) + 0.14)) ** (1 / 2.2)
+    pixels[j] = displayLevel(sums[j] / samples)
   }
   return pixels
 }
@@ -89,11 +227,12 @@ export async function qualitySequence(
   return measureSequence(name, samples, frames, methods, width, yawStep, null)
 }
 
-async function measureSequence(name, samples, frames, methods, width, yawStep, fixedView) {
+async function measureSequence(name, samples, frames, methods, width, yawStep, fixedView, diagnostic) {
   if (!Number.isInteger(samples) || samples < 1 || !Number.isInteger(frames) || frames < 1 || !methods.length)
     throw Error('Need positive sample and frame counts and at least one method')
   if (
     !fixedView &&
+    !diagnostic &&
     methods.some(
       m =>
         !['split', 'cones', 'hybrid', 'sweep', 'rhrc', 'links', 'sh'].includes(m.solver) ||
@@ -118,10 +257,12 @@ async function measureSequence(name, samples, frames, methods, width, yawStep, f
     const lamps = sceneLamps(name).slice(0, city ? 128 : 2)
     for (const l of lamps) l.color = lampColor(l)
     let imageLevel, imagePipelines, preset, halfReference
-    if (fixedView) {
+    if (methods.some(m => m.solver === 'image')) {
       imageLevel = buildScene(name, 32, true)
       await renderer.prepareImage()
       imagePipelines = await imageKernels(device)
+    }
+    if (methods.some(m => m.solver === 'apv')) {
       const response = await fetch('/public/apv/' + assetStem(name) + '.bin')
       if (!response.ok) throw Error('Missing APV fixture')
       const raw = await new Response(response.body.pipeThrough(new DecompressionStream('gzip'))).arrayBuffer()
@@ -149,6 +290,18 @@ async function measureSequence(name, samples, frames, methods, width, yawStep, f
       return ctx.getImageData(0, 0, canvas.width, canvas.height).data
     }
     const job = createReference(device, output, scene, emit, await referencePipelines(device, false))
+    const readHDR = diagnostic === 'lighting' ? await hdrReader(device, renderer) : null
+    const exposure = city ? 0.44 : 1
+    let refFull, refDirect, unblocked
+    // Matching sample indices ensure the direct term cancels in the
+    // path-traced difference, including at silhouettes.
+    async function trace(view, bounces, count, open = false) {
+      for (let s = 0; s < count; s++) {
+        await job.sample(view, s, bounces, exposure, 0, true, undefined, open)
+        if (fixedView && !diagnostic && s + 1 === count / 2) halfReference = displayPixels(await job.read(), s + 1)
+      }
+      return (await job.read()).map(v => v / count)
+    }
     const refs = []
     const results = []
     // Identical random streams on adjacent frames reduce noise in differences.
@@ -163,38 +316,49 @@ async function measureSequence(name, samples, frames, methods, width, yawStep, f
       emit.setScene(level, volume)
       renderer.setScene(level, volume, emit, volume.baked ? preset : undefined)
       if (method.solver === 'apv' && volume.fileKey !== preset.key) throw Error('APV fixture was not used')
+      let isolated
       const images = []
       for (let i = 0; i < frames; i++) {
         const view = views[i]
-        if (!fixedView) move(i)
-        const enc = device.createCommandEncoder()
-        if (image) volume.upload(lamps)
-        else {
-          emit.encode(enc, lamps, undefined, view)
-          renderer.shadows?.encode(enc, renderer.mesh, lamps, i ? 1000 / 60 : 0)
-          volume.encodeGPU(enc, true)
+        if (!fixedView && diagnostic !== 'camera') move(i)
+        function render(bounce) {
+          const enc = device.createCommandEncoder()
+          if (image) volume.upload(lamps)
+          else {
+            emit.encode(enc, lamps, undefined, view)
+            renderer.shadows?.encode(enc, renderer.mesh, lamps, i ? 1000 / (diagnostic ? 30 : 60) : 0)
+            volume.encodeGPU(enc, bounce)
+          }
+          renderer.encode(
+            enc,
+            view,
+            [],
+            [32, exposure, 1, 0],
+            false,
+            false,
+            0,
+            image ? { bounce, contacts: false, limit: 512 } : null,
+          )
+          device.queue.submit([enc.finish()])
         }
-        renderer.encode(
-          enc,
-          view,
-          [],
-          [32, city ? 0.44 : 1, 1, 0],
-          false,
-          false,
-          0,
-          image ? { bounce: true, contacts: false, limit: 512 } : null,
-        )
-        device.queue.submit([enc.finish()])
+        render(true)
         images.push(pixels(canvas))
         if (!refs[i]) {
-          for (let s = 0; s < samples; s++) {
-            await job.sample(view, s, 1, city ? 0.44 : 1, 0, true)
-            if (fixedView && s + 1 === samples / 2) halfReference = displayPixels(await job.read(), s + 1)
+          const linear = await trace(view, 1, samples)
+          refs.push(displayPixels(linear, 1))
+          if (readHDR) {
+            refFull = linear
+            refDirect = await trace(view, 0, samples)
+            unblocked = await trace(view, 0, Math.min(32, samples), true)
           }
-          refs.push(displayPixels(await job.read(), samples))
+        }
+        if (readHDR) {
+          const full = await readHDR()
+          render(false)
+          isolated = lightingErrors(await readHDR(), full, refDirect, refFull, unblocked)
         }
       }
-      const result = { ...method, ...qualityMetrics(images, refs) }
+      const result = { ...method, ...qualityMetrics(images, refs), ...isolated }
       if (fixedView) {
         result.ssim = rgbSSIM(images[0], refs[0], canvas.width)
         if (halfReference) result.halfSSIM = rgbSSIM(images[0], halfReference, canvas.width)

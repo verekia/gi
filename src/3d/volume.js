@@ -1,5 +1,5 @@
 import { solarFlux, sunColor } from './sun.js'
-import { lightTypes } from './lights.js'
+import { lightTypes, rangeUniform, rangeSettings } from './lights.js'
 import { solidAngles } from './weights.js'
 import { sweep, directions, scheduleSweep } from './sweep.js'
 import { coneShader, scheduleCones } from './cones.js'
@@ -32,6 +32,7 @@ fn solarReflection(i:u32)->vec3f{
 `
 const resolve = solar =>
   (solar ? solarCells : '') +
+  rangeUniform +
   `
 struct Irradiance { faces:array<vec4f,6> }
 @group(0) @binding(0) var<storage,read> field:array<Irradiance>;
@@ -65,7 +66,7 @@ fn reflectCells(i:u32, secondaryOnly:bool) {
   if (c.a==1 && all(c.rgb==vec3f(0))) {
     let f = field[i];
     let phi = vec3f(f.faces[0].w,f.faces[1].w,f.faces[2].w);
-    reflected[i] = vec4f(albedo[i].rgb*(phi/6.2831853${solar ? ' + solarReflection(i)' : ''}),1);
+    reflected[i] = vec4f(albedo[i].rgb*(phi*(lampRange.bounceScale/6.2831853)${solar ? ' + solarReflection(i)' : ''}),1);
   } else { reflected[i] = select(c,vec4f(0),secondaryOnly); }
 }
 
@@ -222,11 +223,19 @@ export class Volume {
         pass.dispatchWorkgroups(...groups)
       }
     }
+    this.range = alloc('Lamp range', 16, GPUBufferUsage.UNIFORM | COPY_DST)
+    this.setRange = extent => {
+      // Hybrid already has individual lamp range tests. Its sweep
+      // carries only reflections. Leave the reference presets unchanged.
+      const limited = this.order ? this.order === 2 && (!hybrid || cones) : cap === 4 && firstCap === 2
+      device.queue.writeBuffer(this.range, 0, rangeSettings(extent, n, limited))
+    }
+    this.setRange(0)
     if (cones) scheduleCones(this, kernels, order, reflected, alloc)
     else if (order) scheduleSweep(this, order, reflected, alloc, step)
     else this.scheduleHierarchy(reflected, alloc, step)
     const entry = this.split ? 'bounceSplit' : hybrid ? 'bounceOnly' : 'bounce'
-    const inputs = { 0: this.field, 1: this.cells, 2: this.albedo, 4: reflected }
+    const inputs = { 0: this.field, 1: this.cells, 2: this.albedo, 4: reflected, 7: this.range }
     const groups = [n ** 3 / 64]
     const lamps = step(entry, inputs, groups)
     this.bounce = lamps
@@ -277,7 +286,7 @@ export class Volume {
               : [Math.ceil((n + 1) ** 2 / 64), (2 * s + 1) ** 2, name.startsWith('fused') ? 1 : n / s]
           steps.push(step(name, { 0: params, ...buffers }, groups))
         }
-        add('leaves', 1, { 1: source, 4: rays.get(1) })
+        add('leaves', 1, { 1: source, 4: rays.get(1), 7: this.range })
         for (let s = 2; s < limit; s *= 2) add('ascend', s, { 3: rays.get(s / 2), 4: rays.get(s) })
         let dest = 0
         if (limit < n) {
@@ -288,7 +297,7 @@ export class Volume {
           add('descend', s, { 2: angles, 3: rays.get(s), 4: scratch[dest], 5: scratch[1 - dest] }, s * 2)
           dest = 1 - dest
         }
-        add(projection, 1, { 1: source, 2: angles, 5: scratch[1 - dest], 6: this.field })
+        add(projection, 1, { 1: source, 2: angles, 5: scratch[1 - dest], 6: this.field, 7: this.range })
       }
       return steps
     }

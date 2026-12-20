@@ -85,7 +85,7 @@ export const citadelBenchmarks = {
   cones: { ms: 0.72, ram: 6.03, vram: 11.31 },
   split: { ms: 2.49, ram: 6.29, vram: 44.4 },
   sh: { ms: 1.57, ram: 12.78, vram: 27.34 },
-  apv: { ms: 0.52, ram: 6.29, vram: 42.76, firstFrame: 4.65, download: 159276 },
+  apv: { ms: 0.52, ram: 6.29, vram: 42.76, firstFrame: 4.78, download: 159276 },
   links: { ms: 1.51, ram: 12.78, vram: 29.95 },
   image: { ms: 2.03, ram: 0.05, vram: 6.81 },
   rhrc: { ms: 5.37, ram: 6.03, vram: 39.89 },
@@ -93,15 +93,15 @@ export const citadelBenchmarks = {
 // RGB SSIM × 100 against the path tracer. Stairs, terraces and arches
 // use the same fixed lamps for every solver. See tests/quality3d.js.
 const fidelity: Record<(typeof solvers)[number]['id'], [number, number, number]> = {
-  sweep: [72.26, 69.47, 69.77],
-  hybrid: [89.23, 87.68, 82.74],
-  cones: [70.28, 68.97, 66.52],
-  split: [87.73, 81.55, 79.74],
-  sh: [87.99, 87.54, 83.56],
-  apv: [89.79, 88.75, 83.26],
-  links: [87.95, 87.44, 84.27],
-  image: [67.57, 67.14, 65.91],
-  rhrc: [73.56, 71.76, 70.66],
+  sweep: [73.03, 70.81, 71.57],
+  hybrid: [89.45, 87.85, 83.39],
+  cones: [70.61, 69.67, 69.1],
+  split: [87.83, 81.26, 80.26],
+  sh: [88.25, 87.57, 83.52],
+  apv: [90.03, 88.92, 83.87],
+  links: [88.15, 87.41, 84.24],
+  image: [71.11, 72.27, 71.23],
+  rhrc: [74.19, 72.79, 71.82],
 }
 
 function Fidelity({ solver }: { solver: (typeof solvers)[number]['id'] }) {
@@ -183,6 +183,67 @@ function Feature({
         {detail}
       </span>
     </td>
+  )
+}
+
+// Citadel lightingView (256 spp) and motionView (8 frames, 64 spp).
+// Keep the four errors separate. Each test measures a different failure.
+const errorLabels = ['Light leaks', 'Bounce error', 'Lamp flicker', 'Camera flicker'] as const
+const errors: Record<(typeof solvers)[number]['id'], [number, number, number | null, number]> = {
+  sweep: [86.97, 16.31, 1.39, 6.94],
+  hybrid: [26.07, 16.16, 1.43, 7.17],
+  cones: [79.36, 19.75, 1.4, 7.24],
+  split: [45.37, 18.23, 1.43, 7.13],
+  sh: [18.3, 15.38, 1.4, 7.3],
+  apv: [26.07, 16.07, null, 7.22],
+  links: [18.3, 13.12, 1.4, 7.42],
+  image: [98.84, 41.67, 1.4, 8.07],
+  rhrc: [84.82, 17.89, 1.4, 7.12],
+}
+
+function LightingErrors() {
+  return (
+    <details className="lighting-errors">
+      <summary>Light leaks, bounce error and flicker</summary>
+      <p>
+        <strong>Lower is better in each column.</strong> Values are errors in RGB levels out of 255. Compare methods
+        within a column. Small gaps can come from noise in the path tracer.
+      </p>
+      <table aria-label="Lighting errors in Citadel">
+        <thead>
+          <tr>
+            <th scope="col">Solver</th>
+            {errorLabels.map(label => (
+              <th key={label} scope="col">
+                {label}
+              </th>
+            ))}
+          </tr>
+        </thead>
+        <tbody>
+          {solvers.map(({ id, name }) => (
+            <tr key={id}>
+              <th scope="row">{name}</th>
+              {errors[id].map((value, i) => (
+                <td key={errorLabels[i]} className="metric">
+                  <span className="metric-label">{errorLabels[i]}</span>
+                  {value === null ? <i data-icon="slash" role="img" aria-label="Fixed lamps" /> : value.toFixed(2)}
+                </td>
+              ))}
+            </tr>
+          ))}
+        </tbody>
+      </table>
+      <p>
+        <strong>Light leaks</strong> measure extra direct light in deep shadows. <strong>Bounce error</strong> measures
+        reflected light alone. Both use the three fidelity views with 256 samples per pixel.
+      </p>
+      <p>
+        <strong>Flicker</strong> measures sudden changes in the difference from path tracing as either lamps or the
+        camera move. It includes edge shimmer and reference noise. Each test uses eight frames at 128 × 96 with 64
+        samples per pixel. APV keeps its lamps fixed.
+      </p>
+    </details>
   )
 }
 
@@ -303,6 +364,7 @@ export function SolverComparison() {
         * APV measures camera movement with fixed lights. The first GPU frame took {citadelBenchmarks.apv.firstFrame} ms
         including direct shadows and probe filtering.
       </p>
+      <LightingErrors />
       <details>
         <summary>How we measured and rated each method</summary>
         <p>
@@ -339,7 +401,7 @@ export function SolverComparison() {
         </ul>
         <p>
           Chrome on Apple M3. Each run measured 13 GPU frames after six warmups, from the first GPU pass through tone
-          mapping. We show the median of three run medians. The camera moved in every test. Lamps moved in every test
+          mapping. We show the median of nine run medians. The camera moved in every test. Lamps moved in every test
           except APV. CPU setup and display time are excluded.
         </p>
         <p>

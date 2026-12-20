@@ -1,13 +1,45 @@
 import { expect, test } from 'bun:test'
-import { qualityMetrics } from './quality3d.js'
+import { lightingErrors, qualityMetrics, summarizeLighting } from './quality3d.js'
 import { rgbSSIM } from './ssim.js'
 import { buildScene } from '../src/3d/scene.js'
-import { adaptiveScore, shadowMask } from '../src/3d/lights.js'
+import { adaptiveScore, rangeSettings, shadowMask } from '../src/3d/lights.js'
 import { camera } from '../src/3d/render.js'
 import { DirtyRegions } from '../src/3d/surface-bounce.js'
 import { sunlight } from '../src/3d/sun.js'
 import { harborLamps } from '../src/3d/harbor.js'
 import { bakedScenes } from '../src/3d/routes.js'
+
+test('Local-lamp falloff follows world distance and leaves unlimited paths alone', () => {
+  for (const n of [16, 32]) {
+    const [step, reciprocal, inverse, gain] = rangeSettings(96, n, true)
+    expect(step ** (n / 4)).toBeCloseTo(0.5, 5)
+    expect(reciprocal ** 3).toBeCloseTo(step, 5)
+    expect(inverse).toBe(4 / n)
+    expect(gain).toBeCloseTo(Math.SQRT2, 5)
+  }
+  expect([...rangeSettings(32, 32, true)]).toEqual([1, 1, 0, 1])
+  expect([...rangeSettings(96, 32, false)]).toEqual([1, 1, 0, 1])
+})
+
+const pixel = (x, a = 1) => [x, x, x, a]
+test('Leak masks exclude unlit, partially covered and background pixels. Bounce is isolated in HDR', () => {
+  const r = lightingErrors(pixel(0.5), pixel(0.75), pixel(0), pixel(0.25), pixel(1))
+  expect(r.shadowPixels).toBe(1)
+  expect(r.leak).toBeGreaterThan(0)
+  expect(r.bounceMAE).toBe(0)
+  const changed = lightingErrors(pixel(0.5), pixel(0.5), pixel(0), pixel(0.25), pixel(0.01))
+  expect(changed.leak).toBeNull()
+  expect(changed.bounceBias).toBeLessThan(0)
+  const mixed = [...pixel(0, 0), ...pixel(0, 0.75), ...pixel(0)]
+  const open = [...pixel(1), ...pixel(1), ...pixel(1)]
+  expect(lightingErrors(mixed, mixed, mixed, mixed, open).shadowPixels).toBe(1)
+  const row = { ...r, solver: 'sh', ssim: 0.75 }
+  const [summary] = summarizeLighting([[row], [{ ...row, leak: 0, shadowPixels: 3 }], [{ ...row, ...changed }]])
+  expect(summary.leak).toBeCloseTo(r.leak / 4)
+  expect(summary.fidelity).toBe(75)
+  expect(() => lightingErrors([], [], [], [], [])).toThrow()
+  expect(() => summarizeLighting([[row], []])).toThrow()
+})
 
 const gray = x => new Uint8ClampedArray([x, x, x, 255])
 const lamp = position => ({ position, color: [1, 1, 1], radius: 1 })
@@ -44,6 +76,12 @@ test('A move, removal or mask change reaches every cache phase exactly once', ()
   expect(tracker.step([], [], 4, false).bits[15] >>> 31).toBe(1)
   tracker.step([], [], 2, true)
   expect(tracker.step([], [], 2, false).bits.some(Boolean)).toBe(false)
+})
+
+test('Temporal curvature rejects drift and measures alternating errors', () => {
+  const reference = [gray(10), gray(20), gray(30)]
+  expect(qualityMetrics([gray(10), gray(25), gray(40)], reference).flicker).toBe(0)
+  expect(qualityMetrics([gray(15), gray(15), gray(35)], reference).flicker).toBe(20)
 })
 
 test('Reference error ignores alpha, distinguishes bias from flicker and checks dimensions', () => {

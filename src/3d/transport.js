@@ -1,7 +1,11 @@
+import { rangeUniform } from './lights.js'
+
 // A ray is identified by a block on the major axis, two transverse
 // offsets and a point on the starting plane. Each axis reuses the same
 // pyramid. All arithmetic is f32. Only intermediate storage is packed.
-export const transport = `
+export const transport =
+  rangeUniform +
+  `
 struct Params { n:i32, axis:i32, span:i32, weights:i32 }
 struct Ray { f:vec3f, b:vec3f, t:f32 }
 struct Pair { low:vec3f, high:vec3f }
@@ -61,7 +65,7 @@ fn cell(x:i32,q:vec2i,d:vec2i) -> vec4f {
   let v = wrap(q);
   if (any(v == vec2i(p.n))) { return vec4f(0); }
   let m = cells[index(world(x,v))];
-  if (m.a == 0) { return vec4f(0,0,0,1); }
+  if (m.a == 0) { return vec4f(0,0,0,lampRange.reciprocalStep); }
   if (m.a == 1) { return vec4f(m.rgb,0); }
   let t = pow(1-m.a,0.5*length(vec3f(1,vec2f(d))));
   return vec4f((1-t)*m.rgb,t);

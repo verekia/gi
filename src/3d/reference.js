@@ -2,7 +2,7 @@ import { sunColor, skyBackground } from './sun.js'
 import { hierarchy } from './bvh.js'
 import { upload } from './models.js'
 import { materialCode } from './pbr.js'
-import { lightTypes } from './lights.js'
+import { cityRange, lightTypes } from './lights.js'
 
 const imported = `
 @group(0) @binding(6) var base:texture_2d_array<f32>;
@@ -112,7 +112,7 @@ fn directLight(p:vec3f,s:Surface,eye:vec3f,ng:vec3f)->vec3f{
  var weight=0.;var selectedWeight=0.;
  var value=vec3f(0);var chosen=vec3f(0);
  let many=lights.info.x>2.;
- let reach=select(64.,24.,lights.info.y>32.);
+ let reach=select(64.,${cityRange}.,lights.info.y>32.);
  for(var i=0u;i<u32(lights.info.x);i++){
   let lamp=lights.items[i];
   let d=lamp.sphere.xyz-p;
@@ -123,7 +123,11 @@ fn directLight(p:vec3f,s:Surface,eye:vec3f,ng:vec3f)->vec3f{
   if(nl<=0.){continue;}
   let fade=1.-smoothstep(select(38.4,20.,lights.info.y>32.)*select(38.4,20.,lights.info.y>32.),reach*reach,r2);
   let term=lamp.color.rgb*(nl*fade*min(1.,max(lights.info.z,lamp.sphere.w*lamp.sphere.w)/r2));
-  if(many){
+  // Diagnostic unoccluded direct light. Keep the same camera, falloff
+  // and normals, but sum every lamp without tracing visibility.
+  if(view.settings.w==2.){
+   result+=term*reflectance(s,eye,l);
+  }else if(many){
    let w=dot(term,vec3f(1));
    weight+=w;
    if(random()*weight<w){chosen=d;selectedWeight=w;value=term;}
@@ -252,7 +256,7 @@ export function createReference(device, canvas, scene, sources, { compute, show,
   const screen = bind(show, [sums, config])
   let disposed = false
   return {
-    async sample(view, step, bounces, exposure, sky, lighting, progress) {
+    async sample(view, step, bounces, exposure, sky, lighting, progress, unoccluded = false) {
       // Throttle expensive scenes. Keep at most one strip in flight
       // so an orbit or scene switch can cancel the remaining work.
       const rows = scene.model ? 24 : scene.extent > 32 ? 64 : height
@@ -273,7 +277,7 @@ export function createReference(device, canvas, scene, sources, { compute, show,
             scene.model ? 0.07 : scene.extent / 8,
             exposure,
             lighting ? 0 : sky * (scene.model ? 2.5 : 1),
-            Number(lighting),
+            unoccluded ? 2 : Number(lighting),
           ]),
         )
         const encoder = device.createCommandEncoder()
