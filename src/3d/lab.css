@@ -105,8 +105,12 @@
     color: white;
     box-shadow: 0 1px 4px #0005;
   }
-  #info {
+  #compare {
     margin-left: auto;
+  }
+  #compare,
+  #info {
+    white-space: nowrap;
     font-size: 13px;
     color: #cccfd5;
     padding: 9px 12px;
@@ -214,15 +218,12 @@
   .row {
     justify-content: space-between;
   }
-  #compare,
   #reset {
     gap: 6px;
     color: var(--muted);
     font-size: 12px;
     padding: 4px 6px;
   }
-  #compare i,
-  #compare svg,
   #reset i,
   #reset svg {
     width: 15px;
@@ -339,6 +340,16 @@
     transform: translateX(15px);
     background: #261d17;
   }
+  @media (min-width: 761px) and (max-width: 850px) {
+    header {
+      gap: 6px;
+      padding-inline: 16px;
+    }
+    #info,
+    #compare {
+      padding-inline: 6px;
+    }
+  }
   @media (max-width: 760px) {
     header {
       height: 58px;
@@ -358,10 +369,10 @@
     nav a {
       padding: 4px 9px;
     }
-    #info {
-      font-size: 0;
-      gap: 0;
-      padding: 7px;
+    #info,
+    #compare {
+      padding: 8px 6px;
+      gap: 6px;
     }
     main {
       display: block;
@@ -389,6 +400,44 @@
     }
     aside section {
       padding: 19px;
+    }
+  }
+  @media (max-width: 655px) {
+    header {
+      display: grid;
+      grid-template-columns: auto 1fr auto auto;
+      grid-template-rows: 44px 38px;
+      gap: 0 8px;
+      height: auto;
+      padding-block: 4px;
+    }
+    header h1 {
+      grid-area: 1/2;
+    }
+    nav {
+      grid-area: 1/3;
+    }
+    header .repo {
+      grid-area: 1/4;
+    }
+    #compare {
+      grid-area: 2/1/3/3;
+      margin: 0;
+      justify-self: start;
+    }
+    #info {
+      grid-area: 2/3/3/5;
+      justify-self: end;
+    }
+  }
+  @media (max-width: 365px) {
+    header h1 {
+      grid-column: 1/3;
+    }
+    #info,
+    #compare {
+      font-size: 12px;
+      padding-inline: 2px;
     }
   }
   .row:has(#ao:disabled) {
@@ -429,7 +478,7 @@
 }
 
 .lab .comparison {
-  width: min(880px, 95vw);
+  width: min(1250px, 96vw);
   padding: 0 22px 18px;
   font-size: 14px;
   line-height: 1.4;
@@ -445,7 +494,7 @@
   }
   th,
   td {
-    padding: 13px 12px;
+    padding: 10px 7px;
   }
   thead th {
     font-size: 12px;
@@ -488,6 +537,92 @@
       }
     }
   }
+  .conditions {
+    display: flex;
+    align-items: center;
+    flex-wrap: wrap;
+    justify-content: space-between;
+    gap: 8px;
+    margin: 0 0 12px;
+  }
+  caption,
+  .bake-note {
+    text-align: left;
+    color: var(--muted);
+    font-size: 13px;
+  }
+  caption {
+    caption-side: bottom;
+    padding-top: 14px;
+  }
+  .metric {
+    text-align: right;
+    white-space: nowrap;
+    font-variant-numeric: tabular-nums;
+  }
+  .metric-label {
+    display: none;
+  }
+  .metric small {
+    color: var(--muted);
+    font-size: 11px;
+  }
+  .reading,
+  .signal-key {
+    display: inline-flex;
+    align-items: center;
+    gap: 7px;
+  }
+  .signal-key .signal:not(:first-child) {
+    margin-left: 6px;
+  }
+  .signal {
+    display: inline-flex;
+    gap: 2px;
+    align-items: flex-end;
+    height: 14px;
+    flex-shrink: 0;
+    span {
+      background: #454850;
+      border-radius: 1px;
+      width: 4px;
+      height: 5px;
+    }
+    span:nth-child(2) {
+      height: 9px;
+    }
+    span:nth-child(3) {
+      height: 13px;
+    }
+    &[data-bars='1'] span:first-child {
+      background: #ff7878;
+    }
+    &[data-bars='2'] span:nth-child(-n + 2) {
+      background: #edca58;
+    }
+    &[data-bars='3'] span {
+      background: #68dba6;
+    }
+  }
+  .amount {
+    order: -1;
+  }
+  .frame .amount {
+    color: #f4f4f6;
+    font-weight: 600;
+  }
+  .frame sup {
+    color: var(--accent);
+    line-height: 0;
+  }
+  .cutoffs {
+    padding-left: 18px;
+    margin-block: 8px;
+  }
+  details {
+    margin-top: 12px;
+    font-size: 13px;
+  }
   .references a {
     display: block;
     width: fit-content;
@@ -503,9 +638,9 @@
   p {
     font-size: 13px;
     color: var(--muted);
-    margin-top: 15px;
+    margin-top: 6px;
   }
-  @media (max-width: 700px) {
+  @media (max-width: 1030px) {
     padding: 0 12px 14px;
     max-height: 94dvh;
     font-size: 13px;
@@ -515,9 +650,15 @@
     h2 {
       font-size: 18px;
     }
-    table,
+    table {
+      display: flex;
+      flex-direction: column;
+    }
     tbody {
       display: block;
+    }
+    caption {
+      order: 1;
     }
     thead {
       position: absolute;
@@ -528,8 +669,8 @@
     }
     tbody tr {
       display: grid;
-      grid-template-columns: 1fr 1fr;
-      gap: 1px 12px;
+      grid-template-columns: repeat(12, minmax(0, 1fr));
+      gap: 2px 6px;
       border-bottom: none;
       padding: 2px 10px 6px;
     }
@@ -540,6 +681,61 @@
     tbody th,
     .references {
       grid-column: 1/-1;
+    }
+    .metric {
+      grid-column: span 3;
+      text-align: left;
+      padding-bottom: 6px;
+    }
+    .reading {
+      display: grid;
+      grid-template-columns: auto auto;
+      justify-content: start;
+      gap: 3px 5px;
+    }
+    .signal {
+      gap: 1.5px;
+      height: 12px;
+    }
+    .signal span {
+      width: 3px;
+    }
+    .metric-label {
+      display: inline;
+      color: var(--muted);
+      font-size: 11px;
+    }
+    .amount {
+      grid-column: 1/-1;
+      order: 0;
+      font-size: 12px;
+    }
+    @media (max-width: 365px) {
+      .metric-label,
+      .metric small {
+        font-size: 10px;
+      }
+      .amount {
+        font-size: 11px;
+      }
+      tbody tr {
+        column-gap: 3px;
+        padding-inline: 5px;
+      }
+      .signal-key {
+        font-size: 11px;
+      }
+    }
+    .strength,
+    .weakness {
+      grid-column: span 6;
+    }
+    .conditions {
+      margin: 0 8px 8px;
+    }
+    caption {
+      display: block;
+      padding: 4px 8px 10px;
     }
     tbody button {
       font-size: 14px;

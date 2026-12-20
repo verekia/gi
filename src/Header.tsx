@@ -2,7 +2,7 @@ import Head from 'next/head'
 
 export function Header({ dimension }: { dimension: '3D' | '2D' }) {
   const lab = dimension === '3D'
-  const title = lab ? 'RC experiments · 3D Lighting Lab' : 'RC experiments · 2D Lighting Playground'
+  const title = lab ? 'GI experiments · 3D Lighting Lab' : 'GI experiments · 2D Lighting Playground'
 
   return (
     <>
@@ -11,7 +11,7 @@ export function Header({ dimension }: { dimension: '3D' | '2D' }) {
       </Head>
       <header>
         <img src="/mark.svg" alt="" width="32" height="32" />
-        <h1>RC experiments</h1>
+        <h1>GI experiments</h1>
         {/* Full-page navigation releases the current renderer and its GPU resources. */}
         <nav aria-label="Playground">
           <a href="/" aria-current={lab ? 'page' : undefined}>
@@ -21,16 +21,22 @@ export function Header({ dimension }: { dimension: '3D' | '2D' }) {
             2D
           </a>
         </nav>
+        {lab && (
+          <button id="compare" aria-haspopup="dialog" aria-controls="comparison">
+            <i data-icon="table" />
+            Compare methods
+          </button>
+        )}
         <button id="info" aria-haspopup="dialog" className="quiet" aria-label="How it works">
           <i data-icon="book" />
           How it works
         </button>
         <a
           className="repo"
-          href="https://github.com/verekia/rc"
+          href="https://github.com/verekia/gi"
           target="_blank"
           rel="noopener noreferrer"
-          aria-label="RC experiments on GitHub"
+          aria-label="GI experiments on GitHub"
           title="View source on GitHub"
         >
           <svg aria-hidden="true" viewBox="0 0 24 24" fill="currentColor">

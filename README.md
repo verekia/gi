@@ -1,19 +1,19 @@
-# RC experiments
+# GI experiments
 
-Interactive experiments in real-time global illumination with WebGPU.
+Interactive experiments in real-time global illumination with WebGPU. Choose **Compare methods** in the [3D lab](https://gi.verekia.com/) to compare GPU time, lighting memory, baked downloads and trade-offs for nine methods. [Reproduce the measurements](src/3d/README.md#comparing-methods) or [regenerate the APV files](src/3d/README.md#what-the-apv-file-saves).
 
-- [3D lighting lab](https://rc.verekia.com/) · Compare RHRC and [Sweep RC](https://rc.verekia.com/?solver=sweep&mode=quality) in a custom WebGPU renderer with up to 256 moving lights. Try [baked mesh occlusion](https://rc.verekia.com/?ao=mesh) for contact shadows. See the [3D implementation and benchmarks](src/3d/README.md).
-- [Hybrid sweep](https://rc.verekia.com/?solver=hybrid) · Cast sharp shadows from moving lamps using mesh depth maps. Sweep RC handles the bounced light.
-- [Split lighting](https://rc.verekia.com/?solver=split&budget=64) · Give the strongest lamps mesh shadows and use voxel cones for the rest. Try 32, 64 and 128 under **Mesh shadows**. See the [speed and image comparisons](src/3d/README.md#voxel-cones-and-split-lighting).
+- [3D lighting lab](https://gi.verekia.com/) · Compare RHRC and [Sweep RC](https://gi.verekia.com/?solver=sweep&mode=quality) in a custom WebGPU renderer with up to 256 moving lights. Try [baked mesh occlusion](https://gi.verekia.com/?ao=mesh) for contact shadows. See the [3D implementation and benchmarks](src/3d/README.md).
+- [Hybrid sweep](https://gi.verekia.com/?solver=hybrid) · Cast sharp shadows from moving lamps using mesh depth maps. Sweep RC handles the bounced light.
+- [Split lighting](https://gi.verekia.com/?solver=split&budget=64) · Give the strongest lamps mesh shadows and use voxel cones for the rest. Try 32, 64 and 128 under **Mesh shadows**. See the [speed and image comparisons](src/3d/README.md#voxel-cones-and-split-lighting).
 - [Live SH probes and Baked APV](src/3d/README.md#spherical-harmonic-probes) · Reuse visibility paths to follow moving lights with `?solver=sh`. Try `?solver=apv` for a fixed bake with more probes near surfaces.
 - [Surface links](src/3d/README.md#surface-links) · Trace paths through a static level once, then reuse them for up to four bounces from moving lights. Try `/room/?solver=links&reflections=4&sky=0` on the local server.
-- [Voxel cones](https://rc.verekia.com/?solver=cones) · Trace broad beams through progressively coarser grids. Game is fast and soft. Quality tracks which side of a wall the light comes from.
-- [Image sweep](https://rc.verekia.com/?solver=image&count=256) · Trace through the world and store light on visible surfaces. Compare the memory cost and contact shadows with Sweep RC.
-- [2D playground](https://rc.verekia.com/2d/) · Paint lights, walls and fog using Reciprocal Holographic Radiance Cascades (RHRC). Includes a WebGL 2 fallback.
+- [Voxel cones](https://gi.verekia.com/?solver=cones) · Trace broad beams through progressively coarser grids. Game is fast and soft. Quality tracks which side of a wall the light comes from.
+- [Image sweep](https://gi.verekia.com/?solver=image&count=256) · Trace through the world and store light on visible surfaces. Compare the memory cost and contact shadows with Sweep RC.
+- [2D playground](https://gi.verekia.com/2d/) · Paint lights, walls and fog using Reciprocal Holographic Radiance Cascades (RHRC). Includes a WebGL 2 fallback.
 
 ## Textured scenes and reference images
 
-Open [Sponza](https://rc.verekia.com/sponza/) or [Bistro](https://rc.verekia.com/bistro/) to load a textured level on demand. Both start with five lights. The first two move through open space. Increase **Lights** to add up to twelve stationary lamps, for fourteen lights in total. Turn on **Show lamps** to drag them. Use **Trace frame** to compare any scene with a progressive triangle path tracer. See [materials and reference limits](src/3d/README.md#textured-levels).
+Open [Sponza](https://gi.verekia.com/sponza/) or [Bistro](https://gi.verekia.com/bistro/) to load a textured level on demand. Both start with five lights. The first two move through open space. Increase **Lights** to add up to twelve stationary lamps, for fourteen lights in total. Turn on **Show lamps** to drag them. Use **Trace frame** to compare any scene with a progressive triangle path tracer. See [materials and reference limits](src/3d/README.md#textured-levels).
 
 Both [scene packages](scripts/scenes/README.md) ship in the Docker image under `/scenes/`. Each is about 12 MiB. The browser downloads a package only when you select that scene, so the default Citadel page loads neither file.
 
@@ -56,7 +56,7 @@ Next.js exports the Pages Router views as static HTML. Each page loads its own b
 
 - `bun run all` checks formatting, lint, types, Warden and CPU tests.
 - `bun run build` produces `out/`. Run `bun start` to serve that export locally.
-- `./deploy.sh` builds the ARM64 `verekia/rc` image, streams it to the `midgar` SSH host and starts only the `rc` Compose service. Midgar's Traefik routes `rc.verekia.com` to Nginx on port 80. The Compose definition lives in the separate cloud repository.
+- `./deploy.sh` builds the ARM64 `verekia/rc` image, streams it to the `midgar` SSH host and starts only the `rc` Compose service. Midgar's Traefik routes `gi.verekia.com` to Nginx on port 80. The previous host redirects to the same path and query on the new domain. The Compose definition lives in the separate cloud repository.
 
 ## 2D playground
 
@@ -68,7 +68,7 @@ Try **Pixel light** in **Banded** view, then toggle **Tent filter** to inspect d
 
 On WebGPU, choose **1024 × 1024** to reveal **Ray sampling**. **Grouped** is the faster default at this size. **Full** runs the original hierarchy for comparison. Grouping can soften shadows, change brightness near occluders and alter the pattern around a one-pixel source. Both options rasterize the scene and compute light for every pixel each frame.
 
-Direct links open [1024 Full](https://rc.verekia.com/2d/?resolution=1024&sampling=full) or [2048 Full](https://rc.verekia.com/2d/?resolution=2048). The experimental 2048 size is only available through its link. It starts paused and needs over 1 GiB of GPU memory. Press Play to animate. Check the resolution and backend if the browser switches to the 512 WebGL fallback.
+Direct links open [1024 Full](https://gi.verekia.com/2d/?resolution=1024&sampling=full) or [2048 Full](https://gi.verekia.com/2d/?resolution=2048). The experimental 2048 size is only available through its link. It starts paused and needs over 1 GiB of GPU memory. Press Play to animate. Check the resolution and backend if the browser switches to the 512 WebGL fallback.
 
 ## Use the solver
 

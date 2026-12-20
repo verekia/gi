@@ -1,4 +1,4 @@
-RC experiments • Scene credits
+GI experiments • Scene credits
 
 Intel New Sponza
 Sponza 2022 was commissioned by Frank Meinl and sponsored by Anton Kaplanyan.
@@ -21,7 +21,7 @@ https://github.com/zeux/niagara_bistro
 AVIF and metallic-roughness conversion by Ignacio Castaño, Ludicon.
 https://github.com/Ludicon/bistro-gltf
 
-RC experiments combines Sponza and its curtains, crops Bistro to the café
+GI experiments combines Sponza and its curtains, crops Bistro to the café
 block, simplifies and quantizes meshes, removes decals and transparent
 materials, resizes and repacks texture channels, and provides new lighting.
 The model assets have their own terms separate from the renderer.

@@ -74,13 +74,7 @@ export default function Lab({ initialScene = 'citadel' }: { initialScene?: strin
             </p>
           </section>
           <section>
-            <div className="row">
-              <h2>Rendering</h2>
-              <button id="compare" aria-haspopup="dialog" aria-controls="comparison">
-                <i data-icon="table" />
-                Compare solvers
-              </button>
-            </div>
+            <h2>Rendering</h2>
             <div className="row">
               <label htmlFor="solver">Solver</label>
               <div className="picker small">
@@ -315,8 +309,9 @@ export default function Lab({ initialScene = 'citadel' }: { initialScene?: strin
         <h3>Baked APV</h3>
         <p>
           Adaptive Probe Volumes put probes close together near walls and farther apart in open air. Lamps start at
-          fixed spots in each scene. We bake the bounce once and reuse it as you move the camera. Editing a light
-          updates the bake. Switch to Live SH probes to animate the lamps.
+          fixed spots in each scene. Game with a Fine grid loads the saved bounce for the default lights. Other settings
+          and light edits bake on your device. Moving the camera reuses the result. Switch to Live SH probes to animate
+          the lamps.
         </p>
         <h3>Path reference</h3>
         <p>

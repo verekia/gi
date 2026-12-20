@@ -230,16 +230,15 @@ export class ProbeVolume {
     })
     this.view = this.atlas.createView()
   }
-  setScene(scene, shadows) {
-    if (this.shadows === shadows && this.scene === scene) return
+  setScene(scene, shadows, preset) {
+    if (this.shadows === shadows && this.scene === scene && this.fileKey === preset?.key) return
+    this.fileKey = preset?.key
     this.shadows = shadows
     this.scene = scene
     for (const b of this.buffers) b.destroy()
     this.buffers = []
     const { device, pipelines, n, order, view } = this
-    const { probes, faces, lookup, owners, shared } = probeLayout(scene, n, this.baked)
-    const count = (this.count = probes.length / 4)
-    this.coarse = shared
+
     const alloc = (data, usage = GPUBufferUsage.STORAGE, temporary = false) => {
       const bytes = typeof data === 'number' ? data : data.byteLength
       const buffer = device.createBuffer({
@@ -264,6 +263,22 @@ export class ProbeVolume {
         pass.dispatchWorkgroups(...groups)
       }
     }
+    const groups = [n / 4, n / 4, n / 4]
+    this.clear = bind('clearSH', { 13: view }, [n / 4, n / 4, (3 * n) / 4])
+    if (preset) {
+      this.relight = this.project = this.coefficients = null
+      this.count = preset.count
+      const cfg = alloc(new Uint32Array([n, order, this.count, 0]), GPUBufferUsage.UNIFORM)
+      this.resolve = bind(
+        'resolveSH',
+        { 0: cfg, 11: alloc(preset.coefficients), 12: alloc(preset.owners), 13: view },
+        groups,
+      )
+      this.bytes = this.buffers.reduce((sum, b) => sum + b.size, 24 * n ** 3)
+      return
+    }
+    const { probes, faces, lookup, owners } = probeLayout(scene, n, this.baked)
+    const count = (this.count = probes.length / 4)
     const pair = faces.length / 4 <= 65536 && order % 2 === 0 ? 2 : 1
     const words = (count * order) / pair
     const cfg = alloc(new Uint32Array([n, order, count, pair]), GPUBufferUsage.UNIFORM)
@@ -271,8 +286,8 @@ export class ProbeVolume {
     for (let i = 0; i < 8; i++) dirs.set(linkDirections(order, i), 4 * i * order)
     const paths = { 0: cfg, 4: alloc(probes), 8: alloc(dirs), 10: alloc(words * 4) }
     const light = alloc(faces.byteLength)
-    const sh = alloc((count + 1) * 48)
-    const groups = [n / 4, n / 4, n / 4]
+    const sh = alloc((count + 1) * 48, GPUBufferUsage.STORAGE | GPUBufferUsage.COPY_SRC)
+    this.coefficients = sh.buffer
     const [depth, sampler, blocks] = shadows.gridResources ?? shadows.resources
     this.relight = bind(
       this.shared ? 'relightGrid' : 'relightFaces',
@@ -281,7 +296,6 @@ export class ProbeVolume {
     )
     this.project = bind('projectSH', { ...paths, 2: light, 11: sh }, [Math.ceil(count / 64)])
     this.resolve = bind('resolveSH', { 0: cfg, 11: sh, 12: alloc(owners), 13: view }, groups)
-    this.clear = bind('clearSH', { 13: view }, [n / 4, n / 4, (3 * n) / 4])
     const table = alloc(lookup, GPUBufferUsage.STORAGE, true)
     const trace = bind('traceProbes', { ...paths, 9: table }, [
       Math.min(1024, Math.ceil(words / 64)),
@@ -299,8 +313,10 @@ export class ProbeVolume {
   encodeGPU(encoder, bounce) {
     const pass = encoder.beginComputePass({ label: this.baked ? 'Bake adaptive probes' : 'Relight SH probes' })
     if (bounce) {
-      this.relight(pass)
-      this.project(pass)
+      if (this.fileKey === undefined) {
+        this.relight(pass)
+        this.project(pass)
+      }
       this.resolve(pass)
     } else this.clear(pass)
     pass.end()

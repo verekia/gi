@@ -1,6 +1,6 @@
-# RC experiments · 3D lighting lab
+# GI experiments · 3D lighting lab
 
-Open [the 3D lab](https://rc.verekia.com/) or follow the [local setup](../../README.md#run). This experimental extension uses WebGPU and WGSL directly. The 2D playground retains its WebGL fallback.
+Open [the 3D lab](https://gi.verekia.com/) or follow the [local setup](../../README.md#run). This experimental extension uses WebGPU and WGSL directly. The 2D playground retains its WebGL fallback.
 
 The 3D lab opens on Lantern citadel with Sweep RC and Solver + Mesh AO selected. Shared links set the starting controls. Choosing a scene updates the path and adds a history entry. Back and Forward switch scenes on the same canvas. Other controls leave the URL alone. Every scene starts animating on load and reset except when using Baked APV. Press Space or use **Pause lights** to freeze the scene. Drag to orbit. Pan with the middle or right mouse button, Shift-drag or slide two fingers. Pinch or scroll to zoom. With the lights paused, the volume solvers reuse the cached illumination as you move the camera. [Image sweep](#image-sweep) recomputes visible lighting. In the three smaller scenes, drag either orb to move it horizontally. **Voxels** displays the actual solid cells. Toggle **Diffuse bounce** to compare lighting with and without reflections.
 
@@ -31,11 +31,11 @@ The long edge is capped at 480 pixels for procedural scenes and 320 for textured
 
 ## Lantern citadel
 
-[Open the large scene](https://rc.verekia.com/citadel/?solver=sweep&mode=quality&count=128). The **Lights** slider activates 1–256 sources. **Strength** scales all lamps from 0 to 200% without changing their individual power settings. The first 64 light architectural features. The remaining 192 drift above the terraces. Choose a lamp in **Edit light** to change its height, color or power. Dragging over any lamp in the citadel controls the camera. Lowering the count preserves edits until you reset or leave the scene. The home button restores the overview.
+[Open the large scene](https://gi.verekia.com/citadel/?solver=sweep&mode=quality&count=128). The **Lights** slider activates 1–256 sources. **Strength** scales all lamps from 0 to 200% without changing their individual power settings. The first 64 light architectural features. The remaining 192 drift above the terraces. Choose a lamp in **Edit light** to change its height, color or power. Dragging over any lamp in the citadel controls the camera. Lowering the count preserves edits until you reset or leave the scene. The home button restores the overview.
 
 The world spans 96 units on each axis. At 32³ each voxel covers three units per side. Each 4³ voxel block constructs a bitset of intersecting sources, then each empty cell accumulates local emission weighted by coverage. Overlaps add emitted energy with the greatest coverage used as opacity. The solver sees the same size input regardless of source count. The **ms solve** timer excludes lamp injection and rendering. Hybrid sweep, Split lighting, Live SH probes and Surface links show **ms frame** for GPU work through tone mapping. Surface links and the probe modes skip volume injection and start timing at light clustering. The larger grid spacing can soften shadows and miss thin walls.
 
-**[Fast (16³)](https://rc.verekia.com/?grid=16)** uses six-unit voxels in the citadel. A tiny lamp needs a minimum footprint to stay visible between cell centers. Without compensation that footprint covers four times as much world area as in **[Fine (32³)](https://rc.verekia.com/?grid=32)**. [Light injection](lights.js) scales each lamp’s coverage using the cell face area and the integral of its radial falloff. This matches average emission in open space while keeping the visible lamp, exposure and bloom unchanged. Fast can still lose thin barriers and blur nearby shadows.
+**[Fast (16³)](https://gi.verekia.com/?grid=16)** uses six-unit voxels in the citadel. A tiny lamp needs a minimum footprint to stay visible between cell centers. Without compensation that footprint covers four times as much world area as in **[Fine (32³)](https://gi.verekia.com/?grid=32)**. [Light injection](lights.js) scales each lamp’s coverage using the cell face area and the integral of its radial falloff. This matches average emission in open space while keeping the visible lamp, exposure and bloom unchanged. Fast can still lose thin barriers and blur nearby shadows.
 
 ## Volume transport
 
@@ -47,11 +47,11 @@ The world spans 96 units on each axis. At 32³ each voxel covers three units per
 
 [render.js](render.js) rasterizes triangle meshes into a multisampled HDR target. It samples the directional field through a linearly filtered 3D texture. Ambient lighting, optional contact shading, bloom and tone mapping are display effects. Lighting only removes surface color, sky and screen-space contact shading.
 
-**Ambient lighting** defaults to 20% and is strongest on upward-facing surfaces. At 100% it matches the original sky brightness. Set it to [0%](https://rc.verekia.com/?sky=0) to see the lamps and reflections without any sky light. Lighting only always excludes sky fill.
+**Ambient lighting** defaults to 20% and is strongest on upward-facing surfaces. At 100% it matches the original sky brightness. Set it to [0%](https://gi.verekia.com/?sky=0) to see the lamps and reflections without any sky light. Lighting only always excludes sky fill.
 
-On procedural levels all solvers default to **Solver + Mesh AO** at 100% strength. Choose [Solver only](https://rc.verekia.com/?ao=solver) to see the shadows calculated by the lighting method alone. [Solver + SSAO](https://rc.verekia.com/?ao=ssao) can help with visible mesh details smaller than the grid spacing. It reconstructs surface positions from depth at half resolution and uses depth-aware upsampling to limit halos. Off-screen geometry cannot contribute to SSAO. Switching modes while paused reuses the solved field. Solver only and Lighting only skip the SSAO pass entirely.
+On procedural levels all solvers default to **Solver + Mesh AO** at 100% strength. Choose [Solver only](https://gi.verekia.com/?ao=solver) to see the shadows calculated by the lighting method alone. [Solver + SSAO](https://gi.verekia.com/?ao=ssao) can help with visible mesh details smaller than the grid spacing. It reconstructs surface positions from depth at half resolution and uses depth-aware upsampling to limit halos. Off-screen geometry cannot contribute to SSAO. Switching modes while paused reuses the solved field. Solver only and Lighting only skip the SSAO pass entirely.
 
-[Solver + Mesh AO](https://rc.verekia.com/?ao=mesh&solver=sweep&mode=quality) adds view-independent contact shading to the static architecture. Use **AO strength** to adjust it from 0 to 200%. The first 100% blends in the baked visibility. The second 100% blends toward its square for deeper creases. Try pausing and orbiting the stairs to see how the shadows stay on the surfaces. It is an artistic approximation. The renderer attenuates the sky fill and applies 80% of that attenuation to the combined lighting, so excessive strength can double-darken occluded areas. The baked map leaves emitters, Lighting only and Voxels unchanged.
+[Solver + Mesh AO](https://gi.verekia.com/?ao=mesh&solver=sweep&mode=quality) adds view-independent contact shading to the static architecture. Use **AO strength** to adjust it from 0 to 200%. The first 100% blends in the baked visibility. The second 100% blends toward its square for deeper creases. Try pausing and orbiting the stairs to see how the shadows stay on the surfaces. It is an artistic approximation. The renderer attenuates the sky fill and applies 80% of that attenuation to the combined lighting, so excessive strength can double-darken occluded areas. The baked map leaves emitters, Lighting only and Voxels unchanged.
 
 The [offline baker](../../scripts/bake-ao.mjs) casts 64 cosine-weighted rays from each sample on the mesh. It tests the nearest triangle hit within one world unit in the smaller scenes and three in the citadel, with a smooth falloff. A [per-face texture layout](mesh-ao.js) keeps adjacent faces separate. The renderer loads the selected scene’s grayscale map on demand and uses a single filtered texture lookup in the mesh draw. There is no camera-depth sampling or additional AO render pass. The lighting solvers and the diffuse bounce operate independently of the map.
 
@@ -63,13 +63,13 @@ In separate four-second 1920 × 1080 Chrome runs on the M3 with 256 animated lig
 
 ## Choosing a game budget
 
-The [live demo](https://rc.verekia.com/) starts with **Sweep RC** in **Game** at 32³ with one bounce. Change **Ray sampling** without moving the camera to compare illumination. **Animate lights** displays the submitted frame rate. The GPU timer measures the lighting passes alone when timestamp queries are available. The full-screen canvas supports up to 1920 pixels on the longest side.
+The [live demo](https://gi.verekia.com/) starts with **Sweep RC** in **Game** at 32³ with one bounce. Change **Ray sampling** without moving the camera to compare illumination. **Animate lights** displays the submitted frame rate. The GPU timer measures the lighting passes alone when timestamp queries are available. The full-screen canvas supports up to 1920 pixels on the longest side.
 
 | RHRC sampling at 32³                                        | Final span limit | Diffuse prepass limit |  Direct | With bounce | Solver memory |
 | ----------------------------------------------------------- | ---------------: | --------------------: | ------: | ----------: | ------------: |
-| [Game](https://rc.verekia.com/?solver=rhrc&mode=game)       |                4 |                     2 |  3.5 ms |      5.2 ms |        35 MiB |
-| [Quality](https://rc.verekia.com/?solver=rhrc&mode=quality) |                8 |                     4 |  6.3 ms |      9.3 ms |        58 MiB |
-| [Full](https://rc.verekia.com/?solver=rhrc&mode=full)       |               32 |                    32 | 15.9 ms |     31.5 ms |       139 MiB |
+| [Game](https://gi.verekia.com/?solver=rhrc&mode=game)       |                4 |                     2 |  3.5 ms |      5.2 ms |        35 MiB |
+| [Quality](https://gi.verekia.com/?solver=rhrc&mode=quality) |                8 |                     4 |  6.3 ms |      9.3 ms |        58 MiB |
+| [Full](https://gi.verekia.com/?solver=rhrc&mode=full)       |               32 |                    32 | 15.9 ms |     31.5 ms |       139 MiB |
 
 Numbers are median GPU times from 18 warmed solves per configuration on an Apple M3 in Chrome, using the stone arcade. They exclude light injection, display, mesh drawing and CPU time. Solver memory includes the directional texture but excludes the demo's geometry, static voxel copy and screen targets. Allow for contention when the rest of the game is running. Performance varies with hardware and power state.
 
@@ -81,7 +81,7 @@ A fixed angular grid can miss small faraway sources or produce bands as lights m
 
 ## Sweep RC experiment
 
-Sweep RC is the default. Try [Sweep RC at Quality](https://rc.verekia.com/?solver=sweep&mode=quality). Switching solvers keeps the camera, materials, emitters and display settings.
+Sweep RC is the default. Try [Sweep RC at Quality](https://gi.verekia.com/?solver=sweep&mode=quality). Switching solvers keeps the camera, materials, emitters and display settings.
 
 [sweep.js](sweep.js) extends the straight/diagonal interpolation in [Jason’s Radiance Sweeping explainer](https://jason.today/src-explainer) to four upstream voxels per slice. The 3D extension splits each of six cube faces into four slope-sign regions. The 24 regions cover eight octants. Small, distant lamps near a grid axis can fall between rays. Both sweeps now place more directions near those axes. The ray counts, storage and shader passes stay the same.
 
@@ -139,7 +139,7 @@ In the Arcade, Wells and Cornell room, Quality is a useful starting point. Over 
 
 ### Where the shadows go
 
-[Inspect direct light in the Cornell room](https://rc.verekia.com/room/?solver=sweep&mode=quality&view=1&bounce=off&bloom=off). Pause, set Light 2 to zero power and drag Light 1 past the tall box. Compare Sweep RC with Reciprocal HRC. In Shaded view an unshadowed sky term lights the floor even when a lamp is fully blocked. Bounce and other lamps can also fill a shadow.
+[Inspect direct light in the Cornell room](https://gi.verekia.com/room/?solver=sweep&mode=quality&view=1&bounce=off&bloom=off). Pause, set Light 2 to zero power and drag Light 1 past the tall box. Compare Sweep RC with Reciprocal HRC. In Shaded view an unshadowed sky term lights the floor even when a lamp is fully blocked. Bounce and other lamps can also fill a shadow.
 
 The Citadel spans 96 units across 32 cells on Fine. A thin column may miss every cell center. Even when it occupies a cell, the sweeps blend four neighbors at each step, so light spreads around the edges. More directions improve angular coverage but leave this spread in place.
 
@@ -147,7 +147,7 @@ In a 32³ test with a single emitting cell, we placed a square blocker halfway t
 
 ## Voxel cones and Split lighting
 
-Sweep RC in this project moves light across a single grid with a fixed set of angles. Reciprocal HRC builds a hierarchy of paths. [Voxel cones](https://rc.verekia.com/?solver=cones) use a different kind of hierarchy. As the beam widens, we read progressively coarser versions of the source volume. The number of directions stays fixed over distance.
+Sweep RC in this project moves light across a single grid with a fixed set of angles. Reciprocal HRC builds a hierarchy of paths. [Voxel cones](https://gi.verekia.com/?solver=cones) use a different kind of hierarchy. As the beam widens, we read progressively coarser versions of the source volume. The number of directions stays fixed over distance.
 
 [The cone shader](cones.js) builds a 3D texture of emitted light multiplied by opacity. Each probe traces outwards and accumulates light through whatever visibility remains. The result uses the same six directional lobes and surface shading as Sweep. With bounce enabled, a first pass gathers light on solid cells. They emit reflected light in a second pass.
 
@@ -156,7 +156,7 @@ Sweep RC in this project moves light across a single grid with a fixed set of an
 
 For a stress test we placed a white 16 × 16 emitter 15 cells above a receiver in a 32³ grid. We slid a one-cell opaque floor across the 12 intermediate heights from 2 to 13 cells above the receiver and repeated at receiver heights 3 through 6. Game transmitted up to 66% of the unblocked light in this deliberately difficult test. Quality and Sweep measured zero to three decimal places in all 48 placements. Close to a light even Quality can leak. At four cells of separation with a wall three cells above the receiver, it transmitted about 10%.
 
-[Split lighting](https://rc.verekia.com/?solver=split&budget=64) spends a fixed number of shadow maps on the most prominent lamps. The Citadel's **Mesh shadows** menu defaults to 64. Lamps are ranked by their largest linear RGB component times radius squared, with ties in original order. Moving the camera or a lamp does not change its rank. Editing brightness or radius can switch a lamp between methods. This simple rule can overlook a dim lamp next to the player. Both lamps in a small scene always get mesh shadows.
+[Split lighting](https://gi.verekia.com/?solver=split&budget=64) spends a fixed number of shadow maps on the most prominent lamps. The Citadel's **Mesh shadows** menu defaults to 64. Lamps are ranked by their largest linear RGB component times radius squared, with ties in original order. Moving the camera or a lamp does not change its rank. Editing brightness or radius can switch a lamp between methods. This simple rule can overlook a dim lamp next to the player. Both lamps in a small scene always get mesh shadows.
 
 [Light injection](lights.js) writes all lamps to one grid and the remaining lamps to a second grid, reusing the existing bounce buffer. The bounce sees every lamp. The second grid keeps only the remaining direct light and reflections from solid cells. The two grids track opacity independently so overlapping lamps keep their own contributions. The same selection mask drives shadow draws and direct shading. Turning off bounce skips the cone work when every lamp has a shadow map.
 
@@ -192,6 +192,22 @@ console.table(await benchmarkHybrid(256, 7, 1600, 49, [...many, { solver: 'cones
 console.table(await compareGI(many, 6, 256))
 ```
 
+## Comparing methods
+
+Open **Compare methods** in the 3D header to see all nine methods and select one. The [table](SolverComparison.tsx) reports the median of three short run medians in Chrome on Apple M3. Each run uses six warmup frames and 13 timed frames. The GPU timer spans the first rendering pass through tone mapping. The camera moves in every test. The 128 lamps move except in Baked APV, where direct shadows and filtered probes are reused after the first frame.
+
+The Citadel test uses 1280 × 720, Game, 32³, one bounce, Smooth bloom and AO off. Split uses 64 mesh shadows, Live SH and Surface links use their shared shadow grid and Image sweep uses a 512 × 288 light image. With `bun run test:gpu` running, open `http://127.0.0.1:4173/tests/gpu.html` in a browser with GPU timestamps. Run this in the console, repeating in different orders for comparison.
+
+```js
+const { benchmarkHybrid } = await import('./benchmark3d.js')
+const methods = ['sweep', 'hybrid', 'cones', 'split', 'sh', 'apv', 'links', 'image', 'rhrc'].map(solver => ({ solver }))
+console.table(await benchmarkHybrid(128, 13, 1280, 158, methods))
+```
+
+RAM estimates retained CPU typed arrays for lighting. VRAM estimates allocated lighting buffers and textures, counting four bytes per depth texel. The estimates include lighting caches, shadows and voxel preview data. They exclude shared scene geometry, screen targets, temporary setup allocations, driver padding and browser overhead. On unified memory systems both use the same physical memory pool. The GI file column covers only the baked lighting download. Citadel's optional Mesh AO adds 132 KiB for any solver.
+
+Three green bars mark low cost, two yellow bars mark medium cost and one red bar marks high cost. The dialog lists our cutoffs for each column. These ratings describe the cost of this workload. They do not measure image quality or predict phone performance.
+
 ## Spherical harmonic probes
 
 Try `/room/?solver=sh&sky=0` for moving lamps or `/sponza/?solver=apv` for a fixed bake. Both work in all six scenes. They use direct shadows and one diffuse bounce. Turn off **Diffuse bounce** to isolate the direct contribution.
@@ -200,9 +216,35 @@ Try `/room/?solver=sh&sky=0` for moving lamps or `/sponza/?solver=apv` for a fix
 
 **Baked APV** uses a two-level layout inspired by [Adaptive Probe Volumes](https://docs.unity3d.com/6000.0/Documentation/Manual/urp/probevolumes-concept.html). Each 2 × 2 × 2 block touching a solid voxel or an exposed face keeps a probe per open cell. Other blocks share one center probe. The Fine Citadel drops from 29,113 to 7,231 probes. Game, Quality and Full use 96, 160 and 256 rays per probe.
 
-The browser bakes at scene setup using mesh shadows. It uses the scene's lamp anchors, including the Citadel lanterns, Sponza aisle and Bistro street lights. The animation control disappears. You can still reposition a lamp or edit its color and power to update the bake. Moving the camera reuses the result. **ms bake + draw** includes updating shadows, projecting light and drawing. **ms draw** measures a camera-only frame. Both exclude layout and initial visibility tracing. There are no extra downloadable lightmaps.
+Baked APV freezes the lamps at their scene anchors. The default Game preset at 32³ downloads one [precomputed file](../../public/apv) when selected. Orbiting the camera reuses the result. Changing a lamp, the light count or strength switches to a local bake. Other sampling presets and grids also bake locally. Missing, damaged or incompatible files fall back to the same path.
+
+### What the APV file saves
+
+The file skips placing probes, tracing visibility paths, lighting reflectors and projecting their light into spherical harmonics. The browser still loads and voxelizes the scene, decodes the file, uploads the data, builds direct shadow maps and filters probes into the final texture. Network and decode time depend on the device and connection. The GPU frame timer excludes both.
+
+| Scene        | Download in bytes |
+| ------------ | ----------------: |
+| Citadel      |           159,276 |
+| Stone Arcade |           144,268 |
+| Room         |           132,060 |
+| Wells        |           134,378 |
+| Sponza       |            94,525 |
+| Bistro       |           191,051 |
+
+Each valid probe stores 12 signed half-precision coefficients. [The encoder](../../scripts/bake-apv.mjs) groups high and low bytes separately, delta-encodes the 16-bit grid indices and reserves tags for wall padding. Each `.bin` contains its own gzip stream. Nginx caches these versioned files for seven days and skips recompression. [The loader](apv.js) validates the lamp settings and expands coefficients to float32. Across sampled views of all six scenes the largest difference from a local bake was one 8-bit color step per channel with bloom off and Solver only.
+
+To regenerate all scenes, use Node 25 or newer with Chrome and Playwright Core. The baker also accepts scene names like `room sponza` as arguments.
+
+```sh
+npm install --prefix /tmp/gi-baker playwright-core@1.65.1
+PLAYWRIGHT_CORE=/tmp/gi-baker/node_modules/playwright-core/index.mjs node scripts/bake-apv.mjs
+```
+
+When changing geometry, light anchors or the solver, bump `apvVersion` in [apv.js](apv.js), update the Dockerfile's file check and regenerate all six files. Commit the versioned binaries with the code.
 
 ### How the probes work
+
+Live SH and local APV use all four steps. With a matching file the browser starts at step 4.
 
 1. [Build the layout](probes.js) on the CPU. Each exposed voxel face gets a separate address so opposite sides of a wall can reflect different light. A voxel counts as solid at 50% coverage. Textured geometry uses the voxelizer's average diffuse color.
 2. Trace rays through the voxel grid once on the GPU. Each ray remembers the first face it hits. Two 16-bit addresses fit into a word on these levels. Geometry, sampling or resolution changes rebuild this cache. Lamp changes reuse it.
@@ -211,7 +253,9 @@ The browser bakes at scene setup using mesh shadows. It uses the scene's lamp an
 
 Light can leak around corners or through walls the voxelizer misses. The filter softens local detail and the first-order fit can go negative, so we clamp the evaluated irradiance to zero. A version sampling only the average light lost directionality without a measurable improvement to the live median in a short close-up test.
 
-### Probe measurements
+### Probe measurements with on-device baking
+
+These earlier runs used a local APV bake. Loading the Citadel file reduces the solver allocation from 2.74 MiB to 1.21 MiB. The comparison dialog above also counts lighting resources outside the solver.
 
 Short Chrome runs on Apple Metal, Citadel overview, 128 lamps, 1280 × 720, Game, Fine, Smooth bloom and no AO. The ranges below span the medians of two or three runs in different orders, with six warmups and 13–17 timed frames. The working memory column covers solver buffers and the output volume only. It excludes shadow maps, the shared grid, surface cache, scene and display resources.
 
@@ -232,7 +276,12 @@ From the console of `/tests/gpu.html` on the local test server, run
 
 ```js
 const { benchmarkHybrid, compareProbeReference } = await import('./benchmark3d.js')
-const methods = [{ solver: 'split' }, { solver: 'sh' }, { solver: 'sh', visibility: 'mesh' }, { solver: 'apv' }]
+const methods = [
+  { solver: 'split' },
+  { solver: 'sh' },
+  { solver: 'sh', visibility: 'mesh' },
+  { solver: 'apv', file: false },
+]
 console.table(await benchmarkHybrid(128, 17, 1280, 158, methods))
 console.table(await compareProbeReference(64))
 ```
@@ -300,7 +349,7 @@ await benchmarkLinkSetup()
 
 ## Hybrid sweep
 
-[Watch the projected shadows in the Cornell room](https://rc.verekia.com/room/?solver=hybrid&view=1&bounce=off&bloom=off). Drag a lamp past the tall box and watch the far wall. Switch to Shaded and enable Diffuse bounce to see how reflected light fills the shadows. [Try 256 moving lamps in the Citadel](https://rc.verekia.com/?solver=hybrid&count=256).
+[Watch the projected shadows in the Cornell room](https://gi.verekia.com/room/?solver=hybrid&view=1&bounce=off&bloom=off). Drag a lamp past the tall box and watch the far wall. Switch to Shaded and enable Diffuse bounce to see how reflected light fills the shadows. [Try 256 moving lamps in the Citadel](https://gi.verekia.com/?solver=hybrid&count=256).
 
 Each lamp casts shadows from its center. [The shadow pass](shadows.js) draws the mesh from six directions into a shared depth texture. The surface shader compares its distance to the nearest surface seen by each nearby lamp. We use linear depth comparison filtering, clamp samples inside each tile and offset the receiver along its normal to limit self-shadowing. The two-lamp scenes use 640 × 640 texels per face, about 18.75 MiB at four bytes per depth sample. The Citadel uses 64 × 64 for up to 256 lamps, about 24 MiB at four bytes per depth sample. Fine edges can shimmer, particularly at grazing angles. Lamp radius scales the light intensity. The filter softens the edges slightly, but increasing the lamp radius does not widen the penumbra.
 
@@ -310,9 +359,9 @@ In the Citadel we compute direct light on a texture attached to the mesh. Each q
 
 We redraw the shadow maps every frame that the lamps move. With the map aligned to the buildings, an entire row of depth samples could switch from lit to shadow at once. This made a column's shadow appear to pause and jump as the lamp moved. We now rotate each face's sampling grid by about 22 degrees. All surfaces use nine depth comparisons with a correction for the receiving surface's slope. Farther from the lamp, a shadow texel covers more ground. Hybrid moves the samples closer together in the shadow map to keep the footprint more consistent on the mesh.
 
-Look at the [central stairs with 14 lights](https://rc.verekia.com/?solver=hybrid&count=14). Most of each vertical face is hidden behind the next step. Blending that hidden lighting onto the visible strip used to produce moving dents. The same problem can occur on a ledge or the trim of a column. Hybrid now detects these strips from the mesh and pulls samples toward the middle of the exposed width. It keeps full detail along the length and a minimum filter width across the joint. When the lamp faces both surfaces, a small depth allowance limits false shadows. This can soften fine contact shadows. The mesh and baked AO stay unchanged.
+Look at the [central stairs with 14 lights](https://gi.verekia.com/?solver=hybrid&count=14). Most of each vertical face is hidden behind the next step. Blending that hidden lighting onto the visible strip used to produce moving dents. The same problem can occur on a ledge or the trim of a column. Hybrid now detects these strips from the mesh and pulls samples toward the middle of the exposed width. It keeps full detail along the length and a minimum filter width across the joint. When the lamp faces both surfaces, a small depth allowance limits false shadows. This can soften fine contact shadows. The mesh and baked AO stay unchanged.
 
-In [Stone Arcade](https://rc.verekia.com/arcade/?solver=hybrid), the stair outline on the floor moves with the orange lamp. We followed one edge for 41 frame intervals on the lamp's default orbit at 448 × 336. With 256 × 256 axis-aligned maps it briefly reversed direction six times. With the denser rotated maps and filtering it never reversed in this test. The largest single-frame jump fell from 3.85 to 1.22 pixels. The two-lamp depth texture grew from 3 to 18.75 MiB.
+In [Stone Arcade](https://gi.verekia.com/arcade/?solver=hybrid), the stair outline on the floor moves with the orange lamp. We followed one edge for 41 frame intervals on the lamp's default orbit at 448 × 336. With 256 × 256 axis-aligned maps it briefly reversed direction six times. With the denser rotated maps and filtering it never reversed in this test. The largest single-frame jump fell from 3.85 to 1.22 pixels. The two-lamp depth texture grew from 3 to 18.75 MiB.
 
 With bounce enabled, a Sweep RC prepass estimates the light that hits the walls. The second sweep uses only the reflected light from those surfaces. This avoids counting direct light twice. Bounce rays and Bounce grid control these two passes. The shadow maps are independent of both settings. With bounce off the renderer skips the sweeps and clears the previous indirect light.
 
@@ -383,7 +432,7 @@ In paired close-up runs, generalizing the filter added about 0.46 ms at 128 lamp
 
 ## Image sweep
 
-[Try the Citadel with 256 lights](https://rc.verekia.com/?solver=image&count=256&ao=horizon) or choose **Solver → Image sweep**. Pause the lights, zoom in on the stairs, then switch **Occlusion** between Horizon and Solver only. Toggle **Screen bounce** separately to see the color reflected by nearby visible surfaces.
+[Try the Citadel with 256 lights](https://gi.verekia.com/?solver=image&count=256&ao=horizon) or choose **Solver → Image sweep**. Pause the lights, zoom in on the stairs, then switch **Occlusion** between Horizon and Solver only. Toggle **Screen bounce** separately to see the color reflected by nearby visible surfaces.
 
 [Image sweep](image-sweep.js) uses the same world-space directions and interpolation as Sweep RC. The change is where radiance is stored. The original sweep streams two planes but saves incident radiance for every voxel in batches of 96 directions. That scratch buffer alone uses 24 MiB at 32³. The new path has no dense 3D arrays, probe volume or 3D texture.
 

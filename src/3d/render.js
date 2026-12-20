@@ -416,7 +416,7 @@ export class Renderer {
     buf.unmap()
     return buf
   }
-  setScene(scene, volume, sources) {
+  setScene(scene, volume, sources, preset) {
     if (
       !volume.hybrid ||
       this.scene !== scene ||
@@ -428,7 +428,7 @@ export class Renderer {
       this.shadows = null
     }
     if (volume.hybrid) this.shadows ??= new Shadows(this.device, this.shadowPipelines, scene, sources)
-    if (volume.probes) volume.setScene(scene, this.shadows)
+    if (volume.probes) volume.setScene(scene, this.shadows, preset)
     if (volume.links) volume.setScene(scene, this.shadows.cache)
     this.mesh?.destroy()
     this.voxels?.destroy()
@@ -621,11 +621,11 @@ export class Renderer {
       const { bounce, contacts, stamp, limit } = imageOptions
       if (this.image.resize(this.canvas.width, this.canvas.height, limit) || this.resources?.[1] !== this.image.view)
         this.bindLighting(this.image.view)
-      this.image.encode(encoder, this.mesh, bounce, contacts, stamp)
+      this.image.encode(encoder, this.mesh, bounce, contacts, stamp, frameStart)
     }
     const draw = this.activeDraw
     const main = encoder.beginRenderPass({
-      timestampWrites: frameStart,
+      timestampWrites: this.image ? undefined : frameStart,
       colorAttachments: [
         { view: this.msaa, resolveTarget: this.mips[0], clearValue: [0, 0, 0, 0], loadOp: 'clear', storeOp: 'discard' },
       ],

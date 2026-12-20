@@ -1,3 +1,5 @@
+import { decodeAPV, lampKey, apvVersion } from '../src/3d/apv.js'
+import { ImageSweep, imageKernels } from '../src/3d/image-sweep.js'
 import { lanterns, orbitRadius } from '../src/3d/citadel.js'
 import { LightPass, minimumRadiusSquared } from '../src/3d/lights.js'
 import { cubeDirections, directions, linearDirections } from '../src/3d/sweep.js'
@@ -275,7 +277,6 @@ function denseDirections(order) {
 // Each solver gets its own dense reference so bounce models never mix.
 export async function compareSweepSampling(n = 32) {
   const { Renderer, camera } = await import('../src/3d/render.js')
-  const { ImageSweep, imageKernels } = await import('../src/3d/image-sweep.js')
   const device = await (await navigator.gpu.requestAdapter()).requestDevice()
   const canvas = document.createElement('canvas')
   canvas.style.cssText = 'width:800px;height:600px;position:absolute;left:-900px;top:0'
@@ -434,6 +435,29 @@ function comparisonVolume(device, kernels, renderer, method, n, scene) {
   return volume
 }
 
+// Count retained lighting data, not JS heap size or driver residency.
+// A regular scene keeps a pristine copy of cells inside scene.update.
+// Image sweep replaces the dense CPU grid and voxel mesh with columns.
+export function lightingMemory(scene, volume, renderer, emit) {
+  const { shadows, voxels } = renderer
+  let ram = emit.data.byteLength
+  if (scene.columns) ram += scene.columns.byteLength + volume.indices.byteLength
+  else ram += 2 * scene.cells.byteLength + scene.albedo.byteLength + scene.voxels.byteLength
+  let vram = volume.bytes + emit.lights.size + (emit.solids?.size ?? 0) + (voxels?.size ?? 0)
+  if (shadows) {
+    const { cache, texture, blocks, casters, lists, shared } = shadows
+    if (shared) ram += scene.blockers.byteLength
+    if (casters) ram += casters.boxes.byteLength + casters.starts.byteLength
+    // R8 shared visibility or depth24plus estimated at 4 bytes per texel.
+    vram += blocks.size + texture.width * texture.height * texture.depthOrArrayLayers * (shared ? 1 : 4)
+    for (const list of lists) if (list) vram += list.buffer.size
+    if (cache) {
+      vram += cache.texture.width * cache.texture.height * 8 + cache.charts.size + (cache.points?.size ?? 0)
+    }
+  }
+  return { ramMiB: ram / 2 ** 20, vramMiB: vram / 2 ** 20 }
+}
+
 // Compare the complete GPU frame, from light injection to tone mapping.
 // Exclude scene construction, initial caster lists and pipeline compilation.
 export async function benchmarkHybrid(
@@ -456,21 +480,46 @@ export async function benchmarkHybrid(
     renderer.resize(width)
     const scene = await prepareComparison(renderer, methods)
     const kernels = await createKernels(device)
+    let streamed, imagePipelines
+    if (methods.some(method => method.solver === 'image')) {
+      streamed = buildScene('citadel', 32, true)
+      await renderer.prepareImage()
+      imagePipelines = await imageKernels(device)
+    }
     const emit = await LightPass.create(device)
     const lights = citadelLights(count)
     const origins = lights.map(l => l.position.slice())
-    const querySet = device.createQuerySet({ type: 'timestamp', count: 2 * samples })
-    const size = 16 * samples
+    // Reserve the last pair for the first update before warming up.
+    const querySet = device.createQuerySet({ type: 'timestamp', count: 2 * (samples + 1) })
+    const size = 16 * (samples + 1)
     const resolve = device.createBuffer({ size, usage: GPUBufferUsage.QUERY_RESOLVE | GPUBufferUsage.COPY_SRC })
     const copy = device.createBuffer({ size, usage: GPUBufferUsage.COPY_DST | GPUBufferUsage.MAP_READ })
     const rows = []
     for (const method of methods) {
       const { solver, mode = 'game', budget = 64 } = method
       await device.queue.onSubmittedWorkDone()
+      let preset,
+        downloadBytes = 0
+      if (solver === 'apv' && count === 128 && mode === 'game' && method.file !== false) {
+        const file = await (await fetch('/public/apv/citadel-v' + apvVersion + '.bin')).blob()
+        downloadBytes = file.size
+        const raw = await new Response(file.stream().pipeThrough(new DecompressionStream('gzip'))).arrayBuffer()
+        preset = decodeAPV(
+          raw,
+          lampKey(
+            'citadel',
+            lights.map((l, i) => ({ ...l, position: origins[i] })),
+          ),
+        )
+      }
       const setupStart = performance.now()
-      const volume = comparisonVolume(device, kernels, renderer, method, 32, scene)
-      emit.setScene(scene, volume)
-      renderer.setScene(scene, volume, emit)
+      const image = solver === 'image'
+      const level = image ? streamed : scene
+      const volume = image
+        ? new ImageSweep(device, imagePipelines, 32, sampling(mode, 32, 'sweep').order)
+        : comparisonVolume(device, kernels, renderer, method, 32, scene)
+      emit.setScene(level, volume)
+      renderer.setScene(level, volume, emit, preset)
       await device.queue.onSubmittedWorkDone()
       const setupMs = performance.now() - setupStart
       let firstFrameMs
@@ -484,8 +533,11 @@ export async function benchmarkHybrid(
             l.position = origins[j].slice()
           })
         const encoder = device.createCommandEncoder()
-        const start = i < 0 ? undefined : { querySet, beginningOfPassWriteIndex: 2 * i }
-        if (!volume.baked || i === -6) {
+        const pair = i === -6 ? samples : i
+        const start = pair < 0 ? undefined : { querySet, beginningOfPassWriteIndex: 2 * pair }
+        const drawOnly = volume.baked && i !== -6
+        if (image) volume.upload(lights)
+        else if (!drawOnly) {
           emit.encode(encoder, lights, start)
           renderer.shadows?.encode(
             encoder,
@@ -504,12 +556,12 @@ export async function benchmarkHybrid(
           false,
           true,
           0,
-          null,
-          i < 0 ? undefined : { querySet, endOfPassWriteIndex: 2 * i + 1 },
-          volume.baked ? start : undefined,
+          image ? { bounce: true, contacts: false, limit: 512 } : null,
+          pair < 0 ? undefined : { querySet, endOfPassWriteIndex: 2 * pair + 1 },
+          drawOnly || image ? start : undefined,
         )
         if (i === samples - 1) {
-          encoder.resolveQuerySet(querySet, 0, 2 * samples, resolve, 0)
+          encoder.resolveQuerySet(querySet, 0, 2 * (samples + 1), resolve, 0)
           encoder.copyBufferToBuffer(resolve, 0, copy, 0, size)
         }
         device.queue.submit([encoder.finish()])
@@ -523,6 +575,7 @@ export async function benchmarkHybrid(
       const times = Array.from({ length: samples }, (_, i) => Number(stamps[2 * i + 1] - stamps[2 * i]) / 1e6).toSorted(
         (a, b) => a - b,
       )
+      const firstGpuMs = Number(stamps[2 * samples + 1] - stamps[2 * samples]) / 1e6
       copy.unmap()
       rows.push({
         solver,
@@ -531,7 +584,10 @@ export async function benchmarkHybrid(
         visibility: volume.links || volume.probes ? (volume.shared ? 'grid' : 'mesh') : undefined,
         reflections: volume.reflections,
         volumeMiB: volume.bytes / 2 ** 20,
-        probes: volume.count,
+        ...lightingMemory(level, volume, renderer, emit),
+        firstGpuMs,
+        downloadBytes,
+        probes: volume.probes ? volume.count : undefined,
         setupMs,
         firstFrameMs,
         cameraOnly: !!volume.baked,

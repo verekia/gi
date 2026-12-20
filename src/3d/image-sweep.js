@@ -407,13 +407,14 @@ export class ImageSweep {
     indices[n * n] = next
     this.device.queue.writeBuffer(this.lamps, 0, indices, 0, next)
   }
-  encode(encoder, mesh, bounce, contacts, timestampWrites) {
+  encode(encoder, mesh, bounce, contacts, timestampWrites, frameStart) {
     this.device.queue.writeBuffer(
       this.params,
       0,
       new Uint32Array([this.n, this.width, this.height, +bounce + 2 * contacts]),
     )
     const raster = encoder.beginRenderPass({
+      timestampWrites: frameStart,
       colorAttachments: [this.surface, this.albedo].map(view => ({
         view,
         loadOp: 'clear',

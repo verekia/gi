@@ -1,6 +1,8 @@
 import { sceneFromURL, sceneURL, scenes } from './routes.js'
-import { models, loadModel, modelLightCount, moveModelLight } from './models.js'
-import { lanterns, orbitRadius } from './citadel.js'
+import { models, loadModel, moveModelLight } from './models.js'
+import { lampKey, loadAPV } from './apv.js'
+import { defaultCount, lampColor, sceneLamps } from './lamps.js'
+import { orbitRadius } from './citadel.js'
 import { ImageSweep, imageKernels } from './image-sweep.js'
 import { icon } from '../icons.js'
 import { Renderer, camera } from './render.js'
@@ -67,21 +69,6 @@ const stage = $('#stage')
 const guide = $('#guide-title').closest('dialog')
 const comparison = $('#comparison')
 const message = $('#message')
-const defaults = {
-  arcade: [
-    [11.3, 6.1, 16],
-    [23, 11.2, 17.7],
-  ],
-  wells: [
-    [10, 6, 15.5],
-    [22, 7.5, 17],
-  ],
-  room: [
-    [11, 15, 14],
-    [21, 11, 20],
-  ],
-}
-
 let device, kernels, renderer, solver, scene, view, lights, timer, sources
 let imageReady,
   buildId = 0
@@ -145,7 +132,15 @@ function gpuTimer() {
             (volume instanceof ImageSweep ? volume.width + '×' + volume.height : volume.n + '³') +
             ' · ' +
             (Number(t[1] - t[0]) / 1e6).toFixed(1) +
-            (cameraOnly ? ' ms draw' : volume.baked ? ' ms bake + draw' : volume.hybrid ? ' ms frame' : ' ms solve')
+            (cameraOnly
+              ? ' ms draw'
+              : volume.fileKey !== undefined
+                ? ' ms resolve + draw'
+                : volume.baked
+                  ? ' ms bake + draw'
+                  : volume.hybrid
+                    ? ' ms frame'
+                    : ' ms solve')
       } finally {
         copy.unmap()
         pending = false
@@ -240,7 +235,7 @@ for (const event of ['input', 'change', 'click']) {
   $('aside').addEventListener(
     event,
     e => {
-      if (capture && ![referenceButton, $('#compare')].includes(e.target.closest('button'))) leaveReference()
+      if (capture && e.target.closest('button') !== referenceButton) leaveReference()
     },
     true,
   )
@@ -275,7 +270,7 @@ function redraw(relight = false) {
 }
 function frame(time) {
   requested = false
-  if (loading || stopped || guide.open || comparison.open) return
+  if ($('main').inert || loading || stopped || guide.open || comparison.open) return
   if (queued >= 2) return redraw()
   const historyMs = running && !dirty ? time - previous : 0
   if (running) {
@@ -310,6 +305,11 @@ function frame(time) {
   } else if (dirty) {
     stamp = timer?.start(time)
     const start = stamp && solver.hybrid ? { querySet: stamp.querySet, beginningOfPassWriteIndex: 0 } : undefined
+    if (solver.fileKey !== undefined && lampKey(scene.name, lights) !== solver.fileKey) {
+      // Only edited lamps need ray paths. Rebuild once, before encoding shadows.
+      solver.setScene(scene, renderer.shadows)
+      showProbeMemory()
+    }
     sources.encode(encoder, lights, start)
     renderer.shadows?.encode(
       encoder,
@@ -376,8 +376,7 @@ function toggle(on) {
   redraw()
 }
 function updateLight(l) {
-  const power = l.power * (+$('#intensity').value / 100)
-  l.color = l.hex.match(/[0-9a-f]{2}/gi).map(c => (parseInt(c, 16) / 255) ** 2.2 * power)
+  l.color = lampColor(l, +$('#intensity').value)
 }
 function controls(i) {
   selected = i
@@ -509,8 +508,7 @@ async function changeScene(initial = false, restoring = false) {
       if ($('#ao').value === 'ssao') $('#ao').value = 'mesh'
     }
     restrictControls(imported)
-    await prepareSolver()
-    build(true)
+    await build(true)
     if (!pendingHistory) {
       if (!initial && !restoring) sceneAddress(name, false)
       else if (new URL(location.href).searchParams.has('scene')) sceneAddress(name, true)
@@ -521,8 +519,7 @@ async function changeScene(initial = false, restoring = false) {
     select.value = last
     if (!scene) {
       restrictControls(false)
-      await prepareSolver()
-      build(true)
+      await build(true)
     }
     if (!pendingHistory && (initial || restoring)) sceneAddress(last, true)
     const failure = 'Could not load ' + name + ' · ' + error.message
@@ -533,7 +530,7 @@ async function changeScene(initial = false, restoring = false) {
   } finally {
     $('main').inert = false
     loading = false
-    document.title = 'RC experiments · ' + scenes[select.value]
+    document.title = 'GI experiments · ' + scenes[select.value]
     if (pendingHistory) {
       pendingHistory = false
       queueMicrotask(restoreScene)
@@ -543,7 +540,7 @@ async function changeScene(initial = false, restoring = false) {
   }
 }
 
-function build(reset) {
+async function build(reset) {
   const id = ++buildId
   const hybrid = surfaceLighting()
   const image = algorithm.value === 'image'
@@ -563,15 +560,10 @@ function build(reset) {
         : hybrid
           ? 'Preparing hybrid shadows…'
           : 'Preparing image sweep…'
-    prepareSolver()
-      .then(() => {
-        if (id !== buildId) return
-        build(reset)
-        message.hidden = true
-        $('main').inert = false
-      })
-      .catch(fail)
-    return
+    await prepareSolver()
+    if (id !== buildId) return
+    message.hidden = true
+    $('main').inert = false
   }
   samplingControls()
   const method = image ? 'sweep' : algorithm.value
@@ -587,19 +579,10 @@ function build(reset) {
     $('.tabs').hidden = hasLightPicker()
     $('#height').min = model ? 2.5 : 4.5
     $('#height').max = isCity() ? 64 : 23
-    allLights = isCity()
-      ? lanterns()
-      : model
-        ? models[name].lamps.map(l => ({ ...l, position: l.position.slice() }))
-        : defaults[name].map((p, i) => ({
-            position: p.slice(),
-            radius: i ? 1.05 : 1.15,
-            power: 32,
-            hex: i ? '#1d90ff' : '#ff6c22',
-          }))
+    allLights = sceneLamps(name)
     if (hasLightPicker()) {
       $('#count').max = allLights.length
-      $('#count').value = lightCounts.get(name) ?? (model ? modelLightCount : 128)
+      $('#count').value = lightCounts.get(name) ?? defaultCount(name)
     }
     allLights.forEach(l => {
       updateLight(l)
@@ -620,6 +603,31 @@ function build(reset) {
     }
     controls(selected)
   } else if (!baked && (reset || solver?.baked)) toggle(reset || resumeAfterBake)
+  let preset
+  if (
+    baked &&
+    n === 32 &&
+    mode.value === 'game' &&
+    lights.length === defaultCount(name) &&
+    +$('#intensity').value === 100
+  ) {
+    const key = lampKey(name, lights)
+    const anchors = sceneLamps(name).slice(0, defaultCount(name))
+    for (const l of anchors) l.color = lampColor(l)
+    if (key === lampKey(name, anchors)) {
+      $('main').inert = true
+      message.hidden = false
+      message.textContent = 'Loading baked probes…'
+      try {
+        preset = await loadAPV(name, key)
+      } catch (error) {
+        console.warn('Using an on-device bake.', error)
+      }
+      if (id !== buildId) return
+      message.hidden = true
+      $('main').inert = false
+    }
+  }
   const config = sampling(mode.value, n, method)
   for (const option of mode.options) {
     const level = option.value[0].toUpperCase() + option.value.slice(1)
@@ -658,17 +666,18 @@ function build(reset) {
     scene.name = name
   }
   sources.setScene(scene, solver)
-  renderer.setScene(scene, solver, sources)
-  if (solver.probes) {
-    $('#memory').value =
-      (baked ? 'Fixed lights · ' : '') +
-      solver.count.toLocaleString() +
-      ' probes · ' +
-      (solver.bytes / 1048576).toFixed(1) +
-      ' MiB'
-  }
+  renderer.setScene(scene, solver, sources, preset)
+  if (solver.probes) showProbeMemory()
   syncOcclusion()
   redraw(true)
+}
+function showProbeMemory() {
+  $('#memory').value =
+    (solver.fileKey !== undefined ? 'From file · ' : solver.baked ? 'Local bake · ' : '') +
+    solver.count.toLocaleString() +
+    ' probes · ' +
+    (solver.bytes / 1048576).toFixed(1) +
+    ' MiB'
 }
 function updatePercent(bar) {
   bar.previousElementSibling.value = bar.value + '%'
@@ -899,14 +908,14 @@ function interaction() {
   $('#scene').addEventListener('change', () => changeScene().catch(fail))
   $('#reset').addEventListener('click', () => {
     lightCounts.delete($('#scene').value)
-    build(true)
+    build(true).catch(fail)
   })
   $('#motion').addEventListener('click', () => toggle(!running))
   $('#home').addEventListener('click', home)
   for (const control of [algorithm, mode, reflections, visibility, $('#grid')]) {
     control.addEventListener('change', e => {
       if (e.target === algorithm) imageControls()
-      build(false)
+      build(false).catch(fail)
     })
   }
   $('#view').addEventListener('change', () => {

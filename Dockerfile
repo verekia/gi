@@ -11,7 +11,8 @@ RUN bun install --frozen-lockfile --ignore-scripts
 
 COPY . .
 
-RUN bun run build && test -s out/scenes/sponza-v1.rcz && test -s out/scenes/bistro-v1.rcz
+RUN bun run build && test -s out/scenes/sponza-v1.rcz && test -s out/scenes/bistro-v1.rcz && \
+    for scene in citadel arcade room wells sponza bistro; do test -s "out/apv/$scene-v1.bin" || exit 1; done
 
 # Production stage
 
