@@ -2,11 +2,11 @@
 
 Open [the 3D lab](http://127.0.0.1:4173/3d/) after running `bun run dev` from the project root. This experimental extension uses WebGPU and WGSL directly. The 2D playground retains its WebGL fallback.
 
-Drag the model to orbit, pinch or scroll to zoom and drag either orb to move it horizontally. Change its elevation in the side panel. **Animate lights** moves all active emitters. The camera can move independently while illumination stays cached. **Voxels** displays the actual solid cells. Toggle **Diffuse bounce** to compare the direct and twice-solved fields.
+The 3D lab opens on Lantern citadel. Every scene starts animating on load and reset. Press Space or use **Pause lights** to freeze the scene. Drag to orbit and pinch or scroll to zoom. With the lights paused, moving the camera reuses the cached illumination. In the three smaller scenes, drag either orb to move it horizontally. **Voxels** displays the actual solid cells. Toggle **Diffuse bounce** to compare the direct and twice-solved fields.
 
 ## Lantern citadel
 
-[Open the large scene](https://reciprocal-hrc.alive-lemur-6345.chatgpt.site/3d/?scene=citadel&solver=sweep&mode=quality&count=128). The light count slider activates 1–256 sources. The first 64 light architectural features. The remaining 192 drift above the terraces. Choose a lamp in **Edit light** or drag it directly. Lowering the count preserves edits until you reset or leave the scene. Shift-drag pans the camera. The home button restores the overview.
+[Open the large scene](https://reciprocal-hrc.alive-lemur-6345.chatgpt.site/3d/?scene=citadel&solver=sweep&mode=quality&count=128). The light count slider activates 1–256 sources. The first 64 light architectural features. The remaining 192 drift above the terraces. Choose a lamp in **Edit light** to change its height, color or power. Dragging over any lamp in the citadel controls the camera. Lowering the count preserves edits until you reset or leave the scene. Shift-drag pans the camera. The home button restores the overview.
 
 The world spans 96 units on each axis. At 32³ each voxel covers three units per side. Each 4³ voxel block constructs a bitset of intersecting sources, then each empty cell accumulates local emission weighted by coverage. Overlaps add emitted energy with the greatest coverage used as opacity. The solver sees the same size input regardless of source count. The diagnostic solve timer excludes lamp injection and rendering, so use whole-frame timings to compare light counts. The larger grid spacing can soften shadows and miss thin walls.
 

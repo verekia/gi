@@ -24,6 +24,7 @@ for(const control of presets) {
   const value=params.get(control.id)
   if([...control.options].some(o=>o.value===value)) control.value=value
 }
+const animationSpeed=2
 const clamp = (v,a,b)=>Math.max(a,Math.min(b,v))
 const tabs = [...document.querySelectorAll('[data-light]')]
 const stage = $('#stage')
@@ -93,7 +94,7 @@ function frame(time) {
   if(stopped) return
   if(queued>=2) return redraw()
   if(running) {
-    elapsed+=Math.min(.06,(time-previous)*.001)
+    elapsed+=animationSpeed*clamp((time-previous)*.001,0,.06)
     const city=isCity()
     lights.forEach((l,i)=>{
       const a=(elapsed-l.start)*(city ? .5+.04*(i%17) : i?-.68:.79)
@@ -187,7 +188,10 @@ function build(reset) {
     selected=0
     elapsed=0
     $('#many').hidden=!isCity()
-    $('#panHint').hidden=!isCity()
+    pointer=null
+    canvas.style.cursor=''
+    $('#dragHint').textContent=isCity()?'Shift-drag to pan':'Drag a light to move'
+    canvas.setAttribute('aria-label','Drag to orbit, scroll to zoom, '+$('#dragHint').textContent)
     $('.tabs').hidden=isCity()
     $('#height').max=isCity()?64:23
     allLights=isCity()?lanterns():defaults[name].map((p,i)=>({
@@ -199,7 +203,7 @@ function build(reset) {
       l.start=0
     })
     setCount()
-    toggle(false)
+    toggle(true)
   }
   const config=sampling(mode.value,n,algorithm.value)
   for(const option of mode.options) {
@@ -240,13 +244,14 @@ function coords(e) {
   return [(e.clientX-rect.left)*2/rect.width-1,1-(e.clientY-rect.top)*2/rect.height]
 }
 function hit(e) {
+  if(isCity()) return -1
   const [x,y]=coords(e)
   let best=-1, closest=Infinity
   for(const [i,l] of lights.entries()) {
     const depth=l.position.reduce((sum,v,k)=>sum+(v-view.data[k])*view.data[12+k],0)
     if(depth<scene.extent/8) continue
     const [a,b]=view.project(l.position)
-    const r=Math.max(isCity()?7:15,view.data[7]*l.radius*canvas.clientWidth/(2*depth))
+    const r=Math.max(15,view.data[7]*l.radius*canvas.clientWidth/(2*depth))
     const d=Math.hypot((a-x)*canvas.clientWidth,(b-y)*canvas.clientHeight)*.5
     if(d<r && d<closest) { best=i; closest=d }
   }
