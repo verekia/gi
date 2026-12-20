@@ -21,11 +21,32 @@ const rules = {
   ],
 }
 
-export function directions(order, secondOrder = order) {
+// Slopes near a face normal occupy more solid angle and spread less
+// per slice than steep rays. Sample them more closely, especially when
+// there are only two nodes per axis. The derivative keeps the integral
+// over [0,1] unchanged. See compareDistance in tests/benchmark3d.js.
+const warp = { 2: 0.86, 4: 0.73, 6: 0.55 }
+
+export function directions(order) {
+  const angle = warp[order]
+  const scale = 1 / Math.tan(angle)
+  const nodes = rules[order].map(([t, w]) => {
+    const x = Math.tan(angle * t)
+    return [scale * x, w * scale * angle * (1 + x * x)]
+  })
+  return cubeDirections(nodes)
+}
+
+// Keep the original product rule for reference and mixed-order experiments.
+export function linearDirections(order, secondOrder = order) {
+  return cubeDirections(rules[order], rules[secondOrder])
+}
+
+export function cubeDirections(first, second = first) {
   const rows = []
   let total = 0
-  for (const [u, a] of rules[order])
-    for (const [v, b] of rules[secondOrder]) {
+  for (const [u, a] of first)
+    for (const [v, b] of second) {
       const length = Math.hypot(1, u, v)
       // Jacobian of the projection from the cube face to the unit sphere.
       const weight = (a * b) / length ** 3

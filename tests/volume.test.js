@@ -1,6 +1,7 @@
 import { lanterns } from '../src/3d/citadel.js'
 import { maxLights } from '../src/3d/lights.js'
-import { directions } from '../src/3d/sweep.js'
+import { sweepReference } from './benchmark3d.js'
+import { directions, linearDirections } from '../src/3d/sweep.js'
 import { test } from 'node:test'
 import assert from 'node:assert/strict'
 import { solidAngles } from '../src/3d/weights.js'
@@ -70,6 +71,22 @@ for (const name of ['arcade', 'wells', 'room']) {
     assert.deepEqual(world.cells, initial)
   })
 }
+
+test('Both sweeps recover more of a distant lamp at the same ray count', () => {
+  const distance = 24
+  const target = sweepReference(distance + 1)[distance]
+  // On the axis, only paths that never stepped sideways reach the lamp.
+  function error(rows) {
+    let light = 0
+    for (const [axis, sign, u, v, , , , weight] of rows) {
+      if (axis === 0 && sign === -1) light += weight * ((1 - Math.abs(u)) * (1 - Math.abs(v))) ** distance
+    }
+    return Math.abs(light - target)
+  }
+  for (const order of [2, 4, 6]) {
+    assert.ok(error(directions(order)) < error(linearDirections(order)), 'sweep order ' + order)
+  }
+})
 
 for (const order of [2, 4, 6]) {
   test('3D sweep integrates a sphere at order ' + order, () => {

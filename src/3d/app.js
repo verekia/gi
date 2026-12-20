@@ -12,12 +12,16 @@ const preview = $('#lightPreview')
 const params = new URLSearchParams(location.search)
 const mode = $('#mode')
 const algorithm = $('#solver')
-const presets = [mode, algorithm, $('#grid'), $('#scene'), $('#bloom'), $('#ao'), $('#size')]
+const presets = [mode, algorithm, $('#view'), $('#grid'), $('#scene'), $('#bloom'), $('#ao'), $('#size')]
+if (params.get('bounce') === 'off') $('#bounce').checked = false
 if (params.get('strength')) $('#strength').value = params.get('strength')
 if (params.get('count')) $('#count').value = params.get('count')
 function updateURL() {
   const url = new URL(location.href)
   for (const control of presets) url.searchParams.set(control.id, control.value)
+  if ($('#view').value === '0') url.searchParams.delete('view')
+  if ($('#bounce').checked) url.searchParams.delete('bounce')
+  else url.searchParams.set('bounce', 'off')
   if (algorithm.value !== 'image') url.searchParams.delete('size')
   if ($('#ao').value === 'mesh') url.searchParams.set('strength', $('#strength').value)
   else url.searchParams.delete('strength')
@@ -543,7 +547,10 @@ function interaction() {
       build(false)
     })
   }
-  $('#view').addEventListener('change', syncOcclusion)
+  $('#view').addEventListener('change', () => {
+    updateURL()
+    syncOcclusion()
+  })
   $('#strength').addEventListener('input', updateStrength)
   $('#strength').addEventListener('change', updateURL)
   $('#ao').addEventListener('change', () => {
@@ -558,7 +565,10 @@ function interaction() {
     updateURL()
     redraw()
   })
-  $('#bounce').addEventListener('change', () => redraw(true))
+  $('#bounce').addEventListener('change', () => {
+    updateURL()
+    redraw(true)
+  })
   $('#expand').hidden = !document.fullscreenEnabled
   $('#expand').addEventListener('click', () =>
     document.fullscreenElement ? document.exitFullscreen() : stage.requestFullscreen(),

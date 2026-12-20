@@ -103,8 +103,8 @@ export default function Lab() {
               <div className="picker small">
                 <select id="solver" defaultValue="sweep">
                   <option value="sweep">Sweep RC</option>
-                  <option value="rhrc">Reciprocal HRC</option>
                   <option value="image">Image sweep</option>
+                  <option value="rhrc">Reciprocal HRC</option>
                 </select>
                 <i data-icon="down" />
               </div>
@@ -205,28 +205,29 @@ export default function Lab() {
           add light and walls block it. Repeating the sweep from many angles gives each spot a mix of light from all
           around it.
         </p>
+        <h3>Image sweep</h3>
+        <p>
+          Like Sweep RC, Image sweep accounts for lamps and walls behind you, but saves light only where the camera can
+          see a surface. That can save memory. Moving the camera means doing the work again.
+        </p>
         <h3>Reciprocal HRC</h3>
         <p>
           Start with short rays between neighbors. Join them into longer paths, then follow the same paths back to share
           the light with each spot. “Reciprocal” means a path lets the same fraction of light through in either
           direction.
         </p>
-        <h3>Image sweep</h3>
-        <p>
-          The first two methods save lighting throughout the scene. Image sweep still accounts for lamps and walls
-          behind you, but saves light only where the camera can see a surface. That can save memory. Moving the camera
-          means doing the work again.
-        </p>
         <p className="try">
           <strong>Try it</strong> Pause the lights, choose <strong>Lighting only</strong> and switch solvers. With the
-          surface colors and sky light gone, compare the shadows under the arches.
+          surface colors and sky light gone, compare the shadows under the arches. Turn off bounce and bloom to see
+          direct light alone.
         </p>
         <details>
           <summary>Light grid, sweep slices and views</summary>
           <p>
             A voxel is a tiny box in a 3D grid. Choose <strong>Voxels</strong> to see the boxes the solver uses for
             walls and floors. A thin wall can fall between boxes and let light through. <strong>Fine</strong> uses
-            smaller boxes than <strong>Fast</strong> and takes more work.
+            smaller boxes than <strong>Fast</strong> and takes more work. Both sweeps blend light from nearby boxes at
+            every step. That softens shadows, especially behind narrow objects.
           </p>
           <p>
             In Image sweep, <strong>Sweep slices</strong> sets the grid detail. <strong>Light image</strong> sets the
@@ -246,8 +247,9 @@ export default function Lab() {
             to <strong>Quality</strong> or <strong>Full</strong> to check more directions.
           </p>
           <p>
-            For both sweeps, the number beside the preset counts directions. Reciprocal HRC adds directions as paths
-            grow longer. Game and Quality stop adding them early. Full keeps going.
+            For both sweeps, the number beside the preset counts directions. We aim more rays along the grid axes to
+            pick up distant lamps that are easy to miss. Reciprocal HRC adds directions as paths grow longer. Game and
+            Quality stop adding them early. Full keeps going.
           </p>
           <p>
             <strong>ms solve</strong> measures the lighting calculation, excluding drawing. <strong>FPS</strong> counts

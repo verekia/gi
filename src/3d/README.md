@@ -56,7 +56,9 @@ A fixed angular grid can miss small faraway sources or produce bands as lights m
 
 Sweep RC is the default. Try [Sweep RC at Quality](https://rc.verekia.com/?solver=sweep&mode=quality). Switching solvers keeps the camera, materials, emitters and display settings.
 
-[sweep.js](sweep.js) extends the straight/diagonal interpolation in [Jason’s Radiance Sweeping explainer](https://jason.today/src-explainer) to four upstream voxels per slice. The 3D extension splits each of six cube faces into four slope-sign regions. The 24 regions cover eight octants. Each has a tensor product of Gauss–Legendre nodes on [0,1]². We multiply the quadrature weights by (1 + u² + v²)⁻³ᐟ² and normalize the sum to 4π. The nodes and weights here are choices for this prototype. There is no angular prefilter.
+[sweep.js](sweep.js) extends the straight/diagonal interpolation in [Jason’s Radiance Sweeping explainer](https://jason.today/src-explainer) to four upstream voxels per slice. The 3D extension splits each of six cube faces into four slope-sign regions. The 24 regions cover eight octants. Small, distant lamps near a grid axis can fall between rays. Both sweeps now place more directions near those axes. The ray counts, storage and shader passes stay the same.
+
+Each region starts with a product of Gauss–Legendre nodes on [0,1]². For each slope we map t to tan(at)/tan(a) and multiply its weight by the derivative a(1 + tan²(at))/tan(a). We chose a = 0.86, 0.73 and 0.55 radians for orders 2, 4 and 6 from the distance tests below. The cube projection adds a factor of (1 + u² + v²)⁻³ᐟ². The resulting weights are positive and normalized to 4π. We build the table once per order at setup.
 
 Each workgroup follows one direction through all slices. Its two alternating planes of packed RGB occupy 16 KiB of shared memory. Each cell records the arriving radiance before adding its own emission and attenuating the beam. The projection combines up to 96 directions at a time into the same six lobes and fluence used by RHRC. More directions require more dispatches while keeping scratch space fixed. Complexity is proportional to the number of directions times N³. A single workgroup covers a whole slice, so this implementation tops out at 32³.
 
@@ -84,14 +86,37 @@ The vacuum test uses a single unit emitter in one corner. At each slice a slope 
 
 | Angular rule           | 1–4 cells |   5–12 |   13–24 |   25–31 |
 | ---------------------- | --------: | -----: | ------: | ------: |
-| Game                   |     3.58% | 43.91% | 104.49% | 145.88% |
-| Quality                |     0.02% |  2.34% |  22.12% |  49.22% |
-| Full                   |    <0.01% |  0.04% |   2.51% |  10.28% |
+| Game, original         |     3.58% | 43.91% | 104.49% | 145.88% |
+| Game                   |     2.97% | 35.08% |  91.74% | 133.32% |
+| Quality, original      |     0.02% |  2.34% |  22.12% |  49.22% |
+| Quality                |     0.01% |  2.16% |  18.84% |  42.65% |
+| Full, original         |    <0.01% |  0.04% |   2.51% |  10.28% |
+| Full                   |    <0.01% |  0.04% |   2.11% |   8.90% |
 | Signed, 480 directions |     0.19% | 14.01% |  55.89% |  87.04% |
 
 The signed experiment adds two one-axis refinements and subtracts the double-counted coarse estimate, Q₂×₄ + Q₄×₂ − Q₂×₂. The GPU preserves signed contributions until the last batch and clamps final light to zero from below. This tests signed integration weights only. It leaves the transport recurrence unchanged and does not implement a Galerkin moment solver. It lost to Quality at every tested distance, so it remains in the benchmark.
 
-For these three default views Quality is a useful starting point. Over 99% of RGB components were within two levels of Sweep Full at 800 × 600 with bounce. The largest difference was 10 out of 255. Game differed by up to 58. The comparison includes the background. Use Full to inspect distant compact sources. A dense sweep can still soften shadows because each step spreads light across adjacent cells.
+### Rendered accuracy at the same ray count
+
+We compared each solver with its own 3,456-direction reference on a fixed 800 × 600 Citadel frame with 128 lights, a 32³ grid, bounce on and bloom off. Sweep RC used 2,400 directions for the reference bounce prepass. Image sweep used its usual screen bounce and horizon shading. The table shows mean absolute RGB error on a 0–255 scale across the entire frame, including the background. This isolates the change in directional sampling. The reference shares the same geometry and spatial blur.
+
+| Preset  | Sweep RC before | Sweep RC now | Image sweep before | Image sweep now |
+| ------- | --------------: | -----------: | -----------------: | --------------: |
+| Game    |         0.36835 |      0.26443 |            0.38357 |         0.27733 |
+| Quality |         0.02877 |      0.01829 |            0.02379 |         0.01689 |
+| Full    |         0.00200 |      0.00133 |            0.00396 |         0.00370 |
+
+In Game, the largest error dropped from 19 to 16 levels for Sweep RC and from 20 to 16 for Image sweep. Sweep RC Game took 1.90 ms with either table on an Apple M3 in Chrome (median of four alternating runs of 21 warmed GPU solves, bounce enabled). A single tiny emitter directly along a grid axis at 24 cells remains difficult. Game recovers only 2.2% of the reference there, up from 0.16%. Quality recovers 77% and Full recovers over 99%.
+
+In the Arcade, Wells and Cornell room, Quality is a useful starting point. Over 99% of RGB components were within two levels of Sweep Full at 800 × 600 with bounce. The largest difference was 8 out of 255. Game differed by up to 52. The comparison includes the background. Use Full to inspect distant compact sources. A dense sweep can still soften shadows because each step spreads light across adjacent cells.
+
+### Where the shadows go
+
+[Inspect direct light in the Cornell room](https://rc.verekia.com/?scene=room&solver=sweep&mode=quality&view=1&bounce=off&bloom=off). Pause, set Light 2 to zero power and drag Light 1 past the tall box. Compare Sweep RC with Reciprocal HRC. In Shaded view an unshadowed sky term lights the floor even when a lamp is fully blocked. Bounce and other lamps can also fill a shadow.
+
+The Citadel spans 96 units across 32 cells on Fine. A thin column may miss every cell center. Even when it occupies a cell, the sweeps blend four neighbors at each step, so light spreads around the edges. More directions improve angular coverage but leave this spread in place.
+
+In a 32³ test with a single emitting cell, we placed a square blocker halfway to a receiver 20 slices away. Sweep RC blocked 12% of the direct light at 1 × 1 cells, 67% at 3 × 3 and 95% at 5 × 5, with less than one percentage point of variation across presets. A complete wall blocked all light. Reciprocal HRC Full blocked 69% at 1 × 1 and 100% at 3 × 3. Each percentage uses that solver's own unobstructed brightness for this particular path. The test measures shadow contrast, not absolute lighting accuracy.
 
 ## Image sweep
 
@@ -119,7 +144,7 @@ With P light-image pixels, N slices and D directions, persistent solver storage 
 
 Separate four-second Chrome runs on an Apple M3 at 1920 × 1080 with 256 animated lamps, camera motion, bounce and Smooth bloom. Image sweep used Horizon and Sweep RC used Solver only. Queue time covers submission through completion of the whole frame. The on-screen timer covers only compute passes. A 60 Hz display limits the average frame rate, and several configurations exceeded 16.7 ms at the 95th percentile.
 
-The [GPU checks](../../tests/volume.js) compare direct lighting in the Cornell room with bounce, contact shading, bloom and lamp meshes disabled. Mean absolute RGB differences across the entire frame were 0.89 at 16 slices and 0.70 at 32 on a 0–255 scale. These checks also cover illumination from a lamp behind the camera, clearing previous light, contact attenuation and reflected light.
+The [GPU checks](../../tests/volume.js) compare direct lighting in the Cornell room with bounce, contact shading, bloom and lamp meshes disabled. Mean absolute RGB differences across the entire frame were 0.90 at 16 slices and 0.69 at 32 on a 0–255 scale. These checks also cover illumination from a lamp behind the camera, clearing previous light, contact attenuation and reflected light.
 
 ## Integrating the volume solvers with a WebGPU game
 
@@ -152,7 +177,9 @@ The output is a filterable rgba16float 3D texture shaped N × N × 6N. Its Z sla
 Run `bun run test` in the project root. Start `bun run test:gpu` and open [GPU checks](http://127.0.0.1:4173/tests/gpu.html) for vacuum, symmetry, source swaps, barriers, moving geometry, GPU injection, bounce and history tests. Run this in the console of that page for solve timings and rendered image comparisons.
 
 ```js
-const { benchmark3d, compare3d, compareDistance } = await import('./benchmark3d.js')
+const { linearDirections } = await import('../src/3d/sweep.js')
+const { benchmark3d, compare3d, compareDistance, compareSweepSampling, compareShadows } =
+  await import('./benchmark3d.js')
 for (const mode of ['game', 'quality', 'full']) {
   for (const bounce of [false, true]) console.table(await benchmark3d(32, bounce, 18, mode))
 }
@@ -161,7 +188,11 @@ for (const mode of ['game', 'quality', 'full']) {
   for (const bounce of [false, true]) console.table(await benchmark3d(32, bounce, 18, mode, 'sweep'))
 }
 console.table(await compare3d('sweep'))
+console.table(await compareDistance(linearDirections))
 console.table(await compareDistance())
+console.table(await compareSweepSampling())
+console.table(await compareShadows())
+console.table(await benchmark3d(32, true, 21, 'game', 'sweep', 'citadel', linearDirections))
 for (const mode of ['game', 'quality', 'full']) {
   for (const algorithm of ['sweep', 'rhrc']) {
     for (const bounce of [false, true]) console.table(await benchmark3d(32, bounce, 21, mode, algorithm, 'citadel'))

@@ -1,8 +1,17 @@
 import { lanterns } from '../src/3d/citadel.js'
 import { LightPass } from '../src/3d/lights.js'
-import { directions } from '../src/3d/sweep.js'
+import { cubeDirections, directions, linearDirections } from '../src/3d/sweep.js'
 import { buildScene } from '../src/3d/scene.js'
 import { Volume, createKernels, sampling } from '../src/3d/volume.js'
+
+function citadelLights() {
+  return lanterns()
+    .slice(0, 128)
+    .map(lamp => ({
+      ...lamp,
+      color: lamp.hex.match(/[0-9a-f]{2}/gi).map(c => (parseInt(c, 16) / 255) ** 2.2 * lamp.power),
+    }))
+}
 
 // Time the light field (including the optional bounce and texture write)
 // with no mesh drawing, display synchronization or CPU readback in the loop.
@@ -13,22 +22,18 @@ export async function benchmark3d(
   mode = 'full',
   algorithm = 'rhrc',
   sceneName = 'arcade',
+  quadrature = directions,
 ) {
   const adapter = await navigator.gpu.requestAdapter({ powerPreference: 'high-performance' })
   if (!adapter?.features.has('timestamp-query')) throw Error('GPU timestamps unavailable')
   const device = await adapter.requestDevice({ requiredFeatures: ['timestamp-query'] })
   try {
-    const volume = new Volume(device, await createKernels(device), n, sampling(mode, n, algorithm))
+    const volume = new Volume(device, await createKernels(device), n, { ...sampling(mode, n, algorithm), quadrature })
     if (sceneName !== 'arcade' && sceneName !== 'citadel') throw RangeError('Choose arcade or citadel')
     const scene = buildScene(sceneName, n)
     const lights =
       sceneName === 'citadel'
-        ? lanterns()
-            .slice(0, 128)
-            .map(lamp => ({
-              ...lamp,
-              color: lamp.hex.match(/[0-9a-f]{2}/gi).map(c => (parseInt(c, 16) / 255) ** 2.2 * lamp.power),
-            }))
+        ? citadelLights()
         : [
             { position: [11.3, 6.1, 16], radius: 1.15, color: [32, 5, 0.35] },
             { position: [23, 11.2, 17.7], radius: 1.05, color: [0.25, 9, 32] },
@@ -193,12 +198,12 @@ export function sweepReference(n, resolution = 128) {
 // Sparse tensor combination. Add each one-axis refinement, then remove
 // the coarse term counted twice. Keep signed sums until the last batch.
 export function signedDirections() {
-  const coarse = directions(2)
+  const coarse = linearDirections(2)
   for (const row of coarse) row[7] *= -1
-  return [...directions(2, 4), ...directions(4, 2), ...coarse]
+  return [...linearDirections(2, 4), ...linearDirections(4, 2), ...coarse]
 }
 
-export async function compareDistance() {
+export async function compareDistance(quadrature = directions) {
   const n = 32
   const device = await (await navigator.gpu.requestAdapter()).requestDevice()
   try {
@@ -208,7 +213,8 @@ export async function compareDistance() {
     const ref = sweepReference(n)
     const rows = []
     for (const mode of ['game', 'quality', 'full', 'signed']) {
-      const config = mode === 'signed' ? { order: 4, quadrature: signedDirections } : sampling(mode, n, 'sweep')
+      const config =
+        mode === 'signed' ? { order: 4, quadrature: signedDirections } : { ...sampling(mode, n, 'sweep'), quadrature }
       const volume = new Volume(device, kernels, n, config)
       const encoder = device.createCommandEncoder()
       volume.encode(encoder, { cells })
@@ -230,6 +236,142 @@ export async function compareDistance() {
           energy += ref[i] ** 2
         }
         rows.push({ mode, lo, hi, rms: Math.sqrt(error / energy), axisRatio: data[24 * hi + 3] / ref[hi] })
+      }
+    }
+    return rows
+  } finally {
+    device.destroy()
+  }
+}
+
+// Generate an independent higher-order Gauss-Legendre reference on [0,1].
+// Full uses 12 x 12 per region here, with 10 x 10 for the bounce prepass.
+function denseDirections(order) {
+  const n = order + 6
+  const nodes = Array.from({ length: n }, (_, i) => {
+    let x = Math.cos((Math.PI * (i + 0.75)) / (n + 0.5))
+    let derivative
+    for (let step = 0; step < 10; step++) {
+      let current = 1,
+        previous = 0
+      for (let j = 1; j <= n; j++) {
+        const next = ((2 * j - 1) * x * current - (j - 1) * previous) / j
+        previous = current
+        current = next
+      }
+      derivative = (n * (x * current - previous)) / (x * x - 1)
+      x -= current / derivative
+    }
+    return [(x + 1) / 2, 1 / ((1 - x * x) * derivative ** 2)]
+  })
+  return cubeDirections(nodes)
+}
+
+// Compare the same Citadel frame before and after redistributing rays.
+// Each solver gets its own dense reference so bounce models never mix.
+export async function compareSweepSampling(n = 32) {
+  const { Renderer, camera } = await import('../src/3d/render.js')
+  const { ImageSweep, imageKernels } = await import('../src/3d/image-sweep.js')
+  const device = await (await navigator.gpu.requestAdapter()).requestDevice()
+  const canvas = document.createElement('canvas')
+  canvas.style.cssText = 'width:800px;height:600px;position:absolute;left:-900px;top:0'
+  document.body.append(canvas)
+  const ctx = new OffscreenCanvas(800, 600).getContext('2d', { willReadFrequently: true })
+  try {
+    const renderer = await Renderer.create(device, canvas)
+    renderer.resize()
+    await renderer.prepareImage()
+    const emit = await LightPass.create(device)
+    const view = camera(0.32, 0.55, 158, 4 / 3, [48, 17, 48])
+    const lights = citadelLights()
+    const rows = []
+    for (const image of [false, true]) {
+      const scene = buildScene('citadel', n, image)
+      const kernels = await (image ? imageKernels(device) : createKernels(device))
+      const render = (order, quadrature) => {
+        const solver = image
+          ? new ImageSweep(device, kernels, n, order, quadrature)
+          : new Volume(device, kernels, n, { order, quadrature })
+        emit.setScene(scene, solver)
+        renderer.setScene(scene, solver, emit)
+        const encoder = device.createCommandEncoder()
+        if (image) solver.upload(lights)
+        else {
+          emit.encode(encoder, lights)
+          solver.encodeGPU(encoder, true)
+        }
+        renderer.encode(encoder, view, lights, [n, 0.44, 0, 0], false, false, 0, { bounce: true, contacts: true })
+        device.queue.submit([encoder.finish()])
+        ctx.drawImage(canvas, 0, 0, 800, 600)
+        solver.dispose()
+        return ctx.getImageData(0, 0, 800, 600).data
+      }
+      const ref = render(6, denseDirections)
+      if (!ref.some((x, i) => i % 4 !== 3 && x > 180)) throw Error('Empty reference')
+      for (const mode of ['game', 'quality', 'full']) {
+        const { order } = sampling(mode, n, 'sweep')
+        for (const rule of [linearDirections, directions]) {
+          const frame = render(order, rule)
+          let total = 0,
+            squared = 0,
+            peak = 0
+          for (let i = 0; i < frame.length; i++) {
+            if (i % 4 === 3) continue
+            const delta = Math.abs(frame[i] - ref[i])
+            total += delta
+            squared += delta * delta
+            peak = Math.max(peak, delta)
+          }
+          const count = 800 * 600 * 3
+          rows.push({
+            solver: image ? 'image' : 'sweep',
+            mode,
+            rule: rule === directions ? 'warped' : 'linear',
+            mean: total / count,
+            rms: Math.sqrt(squared / count),
+            peak,
+          })
+        }
+      }
+    }
+    return rows
+  } finally {
+    canvas.remove()
+    device.destroy()
+  }
+}
+
+// Measure visibility independently of sky fill, bounce and display filtering.
+// A square occluder cuts the line from one emitting voxel to a +Y receiver.
+export async function compareShadows() {
+  const n = 32
+  const index = (x, y, z) => x + n * (y + n * z)
+  const device = await (await navigator.gpu.requestAdapter()).requestDevice()
+  try {
+    const kernels = await createKernels(device)
+    const rows = []
+    for (const algorithm of ['sweep', 'rhrc']) {
+      for (const mode of ['game', 'quality', 'full']) {
+        const volume = new Volume(device, kernels, n, sampling(mode, n, algorithm))
+        const cells = new Float32Array(4 * n ** 3)
+        cells.set([1, 0, 0, 1], 4 * index(4, 14, 7))
+        let open
+        for (const width of [0, 1, 3, 5, 32]) {
+          // The squares are nested, so each one covers the previous one.
+          for (let y = 0; y < n; y++)
+            for (let z = 0; z < n; z++)
+              if (width === n || Math.max(Math.abs(y - 9), Math.abs(z - 12)) < width / 2)
+                cells[4 * index(14, y, z) + 3] = 1
+          const encoder = device.createCommandEncoder()
+          volume.encode(encoder, { cells }, false)
+          device.queue.submit([encoder.finish()])
+          const light = (await volume.read())[24 * index(24, 4, 17) + 8]
+          if (!width) {
+            if (!(light > 0)) throw Error('No light reached the receiver')
+            open = light
+          } else rows.push({ algorithm, mode, width, open, blocked: 1 - light / open })
+        }
+        volume.dispose()
       }
     }
     return rows

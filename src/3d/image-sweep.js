@@ -290,14 +290,14 @@ export async function imageKernels(device) {
 }
 
 export class ImageSweep {
-  constructor(device, kernels, n, order) {
+  constructor(device, kernels, n, order, quadrature = directions) {
     if (n !== 16 && n !== 32) throw RangeError('Image sweep needs 16 or 32 slices')
     this.device = device
     this.kernels = kernels
     this.n = n
     this.order = order
     this.objects = []
-    const rays = directions(order)
+    const rays = quadrature(order)
     this.count = rays.length
     this.table = this.buffer('Sweep directions', rays.length * 32)
     device.queue.writeBuffer(this.table, 0, new Float32Array(rays.flat()))
