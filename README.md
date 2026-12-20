@@ -1,0 +1,91 @@
+# Reciprocal HRC
+
+An interactive WebGPU implementation of Orion Reed’s Reciprocal Holographic Radiance Cascades for 2D lighting. It follows the [volumetric demo](https://orionreed.github.io/radiance/reciprocal-hrc/) and the [energy formulation](https://x.com/OrionReedOne/status/2134462444299014165). The animated pegboard is inspired by [the original clip](https://x.com/OrionReedOne/status/2134462440645808482).
+
+## Run
+
+Run `bun run dev` or `python3 -m http.server 4173 --bind 127.0.0.1` and open [localhost:4173](http://127.0.0.1:4173/). There are no packages to install. The playground uses WebGPU by default on HTTPS or localhost. If WebGPU is unavailable or the device is lost, it switches to WebGL 2 with `EXT_color_buffer_float`. The active backend appears beside the frame rate.
+
+Drag to paint, right-drag to erase, and press ⌘/Ctrl Z to undo. Space toggles animation, R restarts the scene and clears the drawing, and F toggles full screen. The brush sizes and opacity use a 256 × 256 reference grid. Switching resolution preserves the drawing. Switching scenes clears it. The brush changes light transport only. Pegboard collisions use the original pegs.
+
+Try **Pixel light** in **Banded** view, then toggle **Tent filter** to inspect directional artifacts. **Materials** marks emitters in red, solid occluders in blue and media with a blue tint. Export saves the current display at the simulation resolution.
+
+On WebGPU, choose **1024 × 1024** to reveal **Ray sampling**. **Grouped** is the faster default at this size. **Full** runs the original hierarchy for comparison. Grouping can soften shadows, change brightness near occluders and alter the pattern around a one-pixel source. Both options rasterize the scene and compute light for every pixel each frame.
+
+Direct links on the development server open [1024 Full](http://127.0.0.1:4173/?resolution=1024&sampling=full) or [2048 Full](http://127.0.0.1:4173/?resolution=2048). The experimental 2048 size is only available through its link. It starts paused and needs over 1 GiB of GPU memory. Press Play to animate. Check the resolution and backend if the browser switches to the 512 WebGL fallback.
+
+## Use the solver
+
+```js
+import { WebGPURHRC } from './src/webgpu.js'
+
+const n = 256
+const solver = await WebGPURHRC.create(document.querySelector('canvas'), n)
+const scene = new Float32Array(4 * n * n)
+scene.set([16, 6, 1, 1], 4 * (128 * n + 128))
+
+const buffer = solver.solve(scene, true) // true enables the tent filter
+solver.display(3) // exposure in stops
+const fluence = await solver.read() // optional diagnostic readback
+```
+
+The solver owns the canvas context. Use `resize(n)` for a new power-of-two grid and `dispose()` to release GPU resources. Pixels are in row-major order with the first row at the top. RGB is nonnegative linear source radiance and alpha is opacity from zero to one. A black opaque cell blocks light. A partially opaque cell absorbs and emits according to optical depth. In a medium with extinction σ, emission density is σ times source radiance.
+
+The returned GPU storage buffer contains RGB fluence integrated over the full circle. Divide by 2π to obtain mean radiance. Tone mapping and material overlays affect only the display.
+
+### Integrating with a WebGPU game
+
+Create a canvas-free solver on the game’s device once. Each frame, write the scene into the solver’s storage buffer, encode the solve, then use its output in the next pass on the same command encoder.
+
+```js
+const lighting = await WebGPURHRC.create(null, 256, { device })
+
+function frame() {
+  const encoder = device.createCommandEncoder()
+  // The game's own passes produce and consume arrays of vec4f.
+  encodeMaterials(encoder, lighting.scene)
+  const fluence = lighting.encode(encoder, true)
+  encodeShading(encoder, fluence)
+  device.queue.submit([encoder.finish()])
+}
+```
+
+The two game passes in the example are supplied by the caller. Both buffers hold N² pixels. Rebuild bindings that reference them after resizing. The caller retains ownership of a supplied device. Avoid `read()` in the frame loop.
+
+The default compact mode packs intermediate radiance and opacity into half floats. The arithmetic and final output use 32-bit floats. Incoming light uses a fixed scale of 128 for dim transfers. For HDR inputs that exceed the playground’s range or for precision-sensitive measurements, pass `{ compact: false }` to `create` to keep all storage in full precision.
+
+The standalone solver defaults to full ray sampling. For the fast 1024 mode, use `WebGPURHRC.create(null, 1024, { device, bundled: true })` or `solver.resize(1024, true)`. Call `solver.resize(1024)` to switch back to full sampling. The compact solver buffers at this size use about 46 MiB grouped or 259 MiB full, excluding the scene editor and display.
+
+## Implementation
+
+- [Weights](src/weights.js) integrates angular measure at the longest span, then propagates it to shorter spans with the same path weights used by the shaders.
+- [Scene rasterization](src/raster.js) sends a short list of preset shapes to the GPU each frame. The paint layer only uploads when edited.
+- [WGSL shaders](src/compute.js) compose two half cells into each leaf. Longer rays store the radiance exiting both ends and their common transmittance. Odd rises split between two paths. The optional tent filter distributes eligible even rises over three paths.
+- [WebGPU passes](src/webgpu.js) traverse the hierarchy in reverse to gather the transpose of each merge. Each orientation handles both directions. A black guard row absorbs wrapped paths. The final pass combines the two orientations and accounts for emission within each cell.
+- [Grouped rays](src/bundles.js) trace parallel paths through four columns of the 1024 grid at a time, in each orientation. They project the endpoints into a 256 × 256 hierarchy for longer paths. The return pass uses the same weights and wall visibility checks, then traces back to individual pixels using shared workgroup memory. The approximation mixes radiance between nearby paths at each join.
+
+Compact storage splits a ray into separately addressed words. A flag in the unused sign bit of the nonnegative opacity records whether the extra words are needed. A similar flag handles the two directions of incoming radiance. Each pass overwrites its flags, so a dark ray never reads previous-frame data. The leaf pixel pass uses densely stored pairs. Shape masks cull primitives outside each 64 × 64 tile while preserving paint order.
+
+The dispatch count is fixed by resolution. Timing depends on how many paths carry light. Each orientation uses O(N² log N) work and storage for an N × N scene. The solver keeps only the inward radiance for each level and reuses temporary buffers across passes and axes. For hierarchies of 512 and above, the WebGPU solver visits independent 64-column strips before merging the long rays across the whole grid. The reverse pass follows the opposite order. This keeps the short-range scratch buffers small without dropping directions, reducing resolution or reusing earlier frames. Compact mode packs the six incoming RGB components into 12 bytes per ray. Solver buffers use about 16 MiB at 256 and 61 MiB at 512. The [WebGL 2 fallback](src/rhrc.js) uses full precision. The display and scene editor are independent of the solve.
+
+## Full mode performance
+
+On the test Apple M3 in Chrome, the median GPU solve for the static pegboard with tent filtering at 1024 fell from 35.39 ms to 22.68 ms (30 samples). At 2048 the optimized median was 93.59 ms (12 samples) and the solver used 1095 MiB. These are observations from one machine. Power state, concurrent GPU activity, scene and device affect timings.
+
+At 60 FPS the entire frame has 16.67 ms. Even if lighting had the entire budget, 2048 would need a 5.6× improvement from the measured solve. The two orientations process about 201 million ray records per traversal at 2048, up from 46 million at 1024. A first experiment for a higher-bandwidth GPU is to repeat both benchmarks below, then time the animated scene including presentation. For a further software optimization, profile the downward merges first. Fusing the last reverse merge with the pixel pass could avoid a write and read of the dense lighting pairs. This requires preserving the half-float round trip and neighbor samples at workgroup boundaries. Compare the unmodified linear output before accepting changes.
+
+## Verification
+
+Run `bun run test` with Node.js installed to check path distributions, angular normalization, opacity scaling and rasterization. Open [the GPU checks](http://127.0.0.1:4173/tests/gpu.html) on the same server for vacuum, furnace, barrier, edge, reciprocity and resize tests. A separate CPU implementation computes the scalar energy of a small scene. Finite differences of that energy verify the GPU downward pass for both filter settings.
+
+The GPU test page checks both WebGPU precisions, WebGL 2 and all nine presets at both 256 and 512. At 1024 it checks the grouped solver’s uniform enclosure, one-pixel barrier and reciprocity, then compares the pegboard against full sampling. A browser without a WebGPU adapter skips the WebGPU checks. To time the compute pass, open the GPU test page and run this in the browser console on a device supporting timestamp queries.
+
+```js
+const { benchmark } = await import('./benchmark.js')
+console.table(await benchmark(256, true, true, 100))
+console.table(await benchmark(1024, true, true, 40, true)) // grouped
+console.table(await benchmark(1024, true, true, 40)) // full
+console.table(await benchmark(2048, true, true, 12)) // full, needs over 1 GiB
+```
+
+The result gives median and 95th-percentile GPU milliseconds after warmup. It excludes scene preparation, uploads, rasterization, presentation and readback. It measures a single solve on a fixed pegboard scene, so use a frame profiler for end-to-end timing.
