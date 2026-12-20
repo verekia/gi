@@ -380,6 +380,16 @@ export async function compareShadows() {
   }
 }
 
+function moveLanterns(lights, origins, time) {
+  lights.forEach((l, j) => {
+    const a = time * (0.5 + 0.04 * (j % 17)),
+      phase = j * 2.4,
+      r = orbitRadius(j)
+    l.position[0] = origins[j][0] + r * (Math.sin(phase + a) - Math.sin(phase))
+    l.position[2] = origins[j][2] + r * (Math.cos(phase + a) - Math.cos(phase))
+  })
+}
+
 // Compare the complete GPU frame, from light injection to tone mapping.
 // Exclude scene construction, initial caster lists and pipeline compilation.
 export async function benchmarkHybrid(count = 128, samples = 31, width = 1280, distance = 158) {
@@ -412,13 +422,7 @@ export async function benchmarkHybrid(count = 128, samples = 31, width = 1280, d
       for (let i = -6; i < samples; i++) {
         const time = i / 30
         const view = camera(0.32 + time * 0.15, 0.55, distance, canvas.width / canvas.height, [48, 17, 48])
-        lights.forEach((l, j) => {
-          const a = time * (0.5 + 0.04 * (j % 17)),
-            phase = j * 2.4,
-            r = orbitRadius(j)
-          l.position[0] = origins[j][0] + r * (Math.sin(phase + a) - Math.sin(phase))
-          l.position[2] = origins[j][2] + r * (Math.cos(phase + a) - Math.cos(phase))
-        })
+        moveLanterns(lights, origins, time)
         const encoder = device.createCommandEncoder()
         emit.encode(encoder, lights, i < 0 ? undefined : { querySet, beginningOfPassWriteIndex: 2 * i })
         renderer.shadows?.encode(encoder, renderer.mesh, lights, 1000 / 60)
@@ -464,10 +468,9 @@ export async function benchmarkHybrid(count = 128, samples = 31, width = 1280, d
   }
 }
 
-// Track the right edge of a front column's shadow while its lamp moves
-// at constant speed. Use the displayed image, excluding indirect light,
-// lamp meshes, ambient, bloom and AO. Readback time is irrelevant here.
-export async function compareShadowMotion() {
+// Use the displayed image, excluding indirect light, lamp meshes,
+// ambient, bloom and AO. Readback time is irrelevant here.
+async function shadowScene(name, measure) {
   const { Renderer, camera } = await import('../src/3d/render.js')
   const device = await (await navigator.gpu.requestAdapter()).requestDevice()
   const canvas = document.createElement('canvas')
@@ -477,43 +480,93 @@ export async function compareShadowMotion() {
     const renderer = await Renderer.create(device, canvas)
     renderer.resize(448)
     await renderer.prepareHybrid()
-    const scene = buildScene('citadel', 32)
+    const scene = buildScene(name, 32)
     const emit = await LightPass.create(device)
     const volume = new Volume(device, await createKernels(device), 32, sampling('game', 32, 'hybrid'))
     emit.setScene(scene, volume)
     renderer.setScene(scene, volume, emit)
-    const view = camera(0, Math.PI / 2, 16, 4 / 3, [12, 6.06, 84.6])
-    const ctx = new OffscreenCanvas(448, 1).getContext('2d', { willReadFrequently: true })
-    const edges = []
     const exposure = 0.44
-    const area = minimumRadiusSquared(scene.extent)
-    for (let frame = 0; frame <= 60; frame++) {
-      const lampX = 9.55 - (1.1 * frame) / 60
-      const lights = [{ position: [lampX, 12, 84], radius: 0.82, color: [11, 0, 0] }]
+    function draw(view, lights) {
       const encoder = device.createCommandEncoder()
       emit.encode(encoder, lights)
       renderer.shadows.encode(encoder, renderer.mesh, lights, 1000 / 60)
       volume.encodeGPU(encoder, false)
       renderer.encode(encoder, view, [], [32, exposure, 1, 0])
       device.queue.submit([encoder.finish()])
+    }
+    return measure({ draw, canvas, camera, exposure, scene })
+  } finally {
+    canvas.remove()
+    device.destroy()
+  }
+}
+
+// Find 50% visibility using the renderer's film curve. Interpolate
+// between pixels to resolve motion smaller than a display pixel.
+function shadowEdge(pixels, first, end, unblocked) {
+  let last
+  const direction = Math.sign(end - first)
+  for (let i = first; i !== end; i += direction) {
+    const l = 0.5 * unblocked(i)
+    const half = (l * (2.51 * l + 0.03)) / (l * (2.43 * l + 0.59) + 0.14)
+    const value = pixels[i * 4] - 255 * half ** (1 / 2.2)
+    if (last <= 0 && value > 0) return i - direction + (direction * last) / (last - value)
+    last = value
+  }
+  throw Error('Lost shadow edge')
+}
+
+// Follow the first Arcade lamp along its normal orbit until a different
+// step starts casting the shadow across the measurement row.
+export function compareArcadeMotion() {
+  return shadowScene('arcade', ({ draw, canvas, camera, exposure }) => {
+    const view = camera(0, Math.PI / 2, 8, 4 / 3, [15, 3, 24.1])
+    const ctx = new OffscreenCanvas(448, 1).getContext('2d', { willReadFrequently: true })
+    let prev,
+      peak = 0,
+      backwards = 0
+    for (let frame = 0; frame <= 41; frame++) {
+      const a = (0.79 * frame) / 30
+      const x = 11.3 + 1.9 * Math.sin(a),
+        z = 16 + 1.8 * (Math.cos(a) - 1)
+      draw(view, [{ position: [x, 6.1, z], radius: 1.15, color: [32, 0, 0] }])
       ctx.drawImage(canvas, 0, -168)
       const pixels = ctx.getImageData(0, 0, 448, 1).data
-      // Find 50% visibility using the same falloff and film curve as the
-      // renderer. Interpolate between pixels to resolve subpixel motion.
-      let last
-      for (let i = 201; i < 288; i++) {
-        const x = 12 + ((i + 0.5 - 224) * 32) / (336 * 2.36)
-        const d2 = 5.94 ** 2 + 0.6 ** 2 + (x - lampX) ** 2
-        const l = (exposure * 0.5 * 11 * area * 5.94) / d2 ** 1.5
-        const half = (l * (2.51 * l + 0.03)) / (l * (2.43 * l + 0.59) + 0.14)
-        const value = pixels[i * 4] - 255 * half ** (1 / 2.2)
-        if (last <= 0 && value > 0) {
-          edges.push(i - 1 + last / (last - value))
-          break
-        }
-        last = value
+      const edge = shadowEdge(pixels, 184, 104, i => {
+        const dx = 15 + ((i + 0.5 - 224) * 16) / (336 * 2.36) - x
+        const dz = 24.1 + (0.5 * 16) / (336 * 2.36) - z
+        return (exposure * 32 * 1.15 ** 2 * 3.1) / (3.1 ** 2 + dx ** 2 + dz ** 2) ** 1.5
+      })
+      if (frame) {
+        if (edge > prev) backwards++
+        peak = Math.max(peak, Math.abs(edge - prev))
       }
-      if (edges.length !== frame + 1) throw Error('Lost shadow edge on frame ' + frame)
+      prev = edge
+    }
+    return { backwards, maxStepPx: peak }
+  })
+}
+
+// Track a front column's shadow edge while its lamp moves at constant speed.
+export function compareShadowMotion() {
+  return shadowScene('citadel', ({ draw, canvas, camera, exposure, scene }) => {
+    const view = camera(0, Math.PI / 2, 16, 4 / 3, [12, 6.06, 84.6])
+    const ctx = new OffscreenCanvas(448, 1).getContext('2d', { willReadFrequently: true })
+    const edges = []
+    const area = minimumRadiusSquared(scene.extent)
+    for (let frame = 0; frame <= 60; frame++) {
+      const lampX = 9.55 - (1.1 * frame) / 60
+      const lights = [{ position: [lampX, 12, 84], radius: 0.82, color: [11, 0, 0] }]
+      draw(view, lights)
+      ctx.drawImage(canvas, 0, -168)
+      const pixels = ctx.getImageData(0, 0, 448, 1).data
+      edges.push(
+        shadowEdge(pixels, 201, 288, i => {
+          const x = 12 + ((i + 0.5 - 224) * 32) / (336 * 2.36)
+          const d2 = 5.94 ** 2 + 0.6 ** 2 + (x - lampX) ** 2
+          return (exposure * 11 * area * 5.94) / d2 ** 1.5
+        }),
+      )
     }
     const steps = edges.slice(1).map((x, i) => x - edges[i])
     return {
@@ -521,8 +574,40 @@ export async function compareShadowMotion() {
       stalledFrames: steps.filter(dx => dx < 0.2).length,
       maxStepPx: Math.max(...steps),
     }
-  } finally {
-    canvas.remove()
-    device.destroy()
-  }
+  })
+}
+
+// Compare consecutive brightness changes on the central stairs.
+// Ignore differences of one level from 8-bit rounding.
+export function compareStairMotion(count = 128) {
+  return shadowScene('citadel', ({ draw, canvas, camera }) => {
+    const view = camera(0.38, 0.46, 18, 4 / 3, [48, 9, 60])
+    const lights = citadelLights(count)
+    const origins = lights.map(l => l.position.slice())
+    const ctx = new OffscreenCanvas(215, 123).getContext('2d', { willReadFrequently: true })
+    let prev,
+      old,
+      samples = 0,
+      abrupt = 0,
+      peak = 0
+    for (let frame = 0; frame < 66; frame++) {
+      const time = 0.55 + frame / 30
+      moveLanterns(lights, origins, time)
+      draw(view, lights)
+      ctx.drawImage(canvas, -128, -115)
+      const px = ctx.getImageData(0, 0, 215, 123).data
+      if (frame >= 6) {
+        for (let i = 0; i < px.length; i++) {
+          if (i % 4 === 3) continue
+          const change = Math.abs(px[i] - 2 * prev[i] + old[i])
+          if (change > 1) abrupt++
+          peak = Math.max(peak, Math.abs(px[i] - prev[i]))
+          samples++
+        }
+      }
+      old = prev
+      prev = px
+    }
+    return { count, abruptPercent: (100 * abrupt) / samples, peak }
+  })
 }

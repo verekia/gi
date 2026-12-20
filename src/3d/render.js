@@ -37,13 +37,13 @@ struct Vertex {
 }
 @vertex fn vertex(@location(0) pos:vec3f, @location(1) normal:vec3f, @location(2) m:vec3f, @builtin(instance_index) index:u32,@builtin(vertex_index) id:u32) -> Vertex {
   var out=project(pos,normal,m,index);
-  ${cached ? 'out.chart=charts[id].xy;' : ''}
+  ${cached ? 'out.chart=charts[id].uv;' : ''}
   return out;
 }
 @vertex fn mapped(@location(0) pos:vec3f, @location(1) normal:vec3f, @location(2) m:vec3f, @location(3) uv:vec2f,@builtin(vertex_index) id:u32) -> Vertex {
   var out = project(pos,normal,m,0);
   out.uv = uv;
-  ${cached ? 'out.chart=charts[id].xy;' : ''}
+  ${cached ? 'out.chart=charts[id].uv;' : ''}
   return out;
 }
 fn project(pos:vec3f, normal:vec3f, m:vec3f, index:u32) -> Vertex {

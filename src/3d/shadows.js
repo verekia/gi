@@ -17,15 +17,14 @@ struct Block { masks:array<u32,words> }
 fn local(p:vec3f, axis:u32) -> vec3f {
   return select(select(p.yzx,p.zxy,axis==1),p,axis==2);
 }
-// Rotate the Citadel's sampling grid so a straight wall doesn't cross
+// Rotate the sampling grid so a straight wall doesn't cross
 // a whole row of depth texels at once. The scale keeps all four corners
 // of the original cube face inside its tile. Use in both passes.
 const tilt=.4;
 fn tilted(p:vec2f) -> vec2f {
   return p+tilt*vec2f(-p.y,p.x);
 }
-fn shadowProject(p:vec2f,extent:f32) -> vec2f {
-  if(extent<=32.){return p;}
+fn shadowProject(p:vec2f) -> vec2f {
   return tilted(p)/(1.+tilt);
 }
 fn tile(face:u32) -> vec2u {
@@ -45,7 +44,7 @@ const depth =
 @vertex fn shadow(@location(0) p:vec3f,@builtin(instance_index) face:u32) -> @builtin(position) vec4f {
   let d=local(p-lamps.items[face/6].sphere.xyz,(face%6)/2);
   let z=select(d.z,-d.z,(face&1)!=0);
-  let xy=shadowProject(d.xy,lamps.info.y);
+  let xy=shadowProject(d.xy);
   return vec4f(xy.x,-xy.y,z-near,z);
 }
 
@@ -77,7 +76,7 @@ export const directLighting =
 @group(0) @binding(6) var comparison:sampler_comparison;
 @group(0) @binding(7) var<storage,read> blocks:array<Block>;
 
-fn visible(delta:vec3f,n:vec3f,index:u32) -> f32 {
+fn visible(delta:vec3f,n:vec3f,index:u32,stepFace:bool) -> f32 {
   let dims=vec2f(textureDimensions(shadows));
   let width=dims.x/select(12.,${columns}.,sources.info.y>32.);
   let major=max(max(abs(delta.x),abs(delta.y)),abs(delta.z));
@@ -89,18 +88,25 @@ fn visible(delta:vec3f,n:vec3f,index:u32) -> f32 {
   let q=local(d,axis);
   let z=max(abs(q.z),near);
   let face=index*6+axis*2+u32(q.z<0);
-  let uv=(shadowProject(q.xy,sources.info.y)/z*.5+.5)*width;
+  let uv=(shadowProject(q.xy)/z*.5+.5)*width;
   let origin=vec2f(tile(face))*width;
   let lo=vec2f(.5);
   let hi=vec2f(width-.5);
-  let receiverDepth=1.-near/z;
+  // The steps descend toward +Z. A lamp above and in front sees
+  // both faces, so a neighboring step in the filter can falsely block
+  // it. Limit the extra bias to one tread and keep real back shadows.
+  let clearSlope=stepFace && delta.z<0. && delta.y<0.;
+  let tolerance=select(0.,min(1.,3.2*major/width),clearSlope);
+  let receiverDepth=1.-near/max(near,z-tolerance);
   // Nearby lamps project much finer texels than the surface cache
   // can resolve. Filter visibility before storing it, tapering to the
   // single bilinear comparison as the projected footprint grows.
-  if(sources.info.y<=32. || major>=11.){
+  if(sources.info.y>32. && !stepFace && major>=11.){
     return textureSampleCompareLevel(shadows,comparison,(origin+clamp(uv,lo,hi))/dims,receiverDepth);
   }
-  let spacing=1.6*(1.-smoothstep(6.,11.,major));
+  // Keep filtering distant lights on narrow treads and risers.
+  let citySpacing=max(select(0.,1.,stepFace),1.6*(1.-smoothstep(6.,11.,major)));
+  let spacing=select(1.4,citySpacing,sources.info.y>32.);
   // On a slope, neighboring rays can hit the receiver itself closer
   // to the lamp. Inverse depth is linear on a plane. Transform its
   // gradient by the inverse transpose of the shadow projection and
@@ -119,7 +125,7 @@ fn visible(delta:vec3f,n:vec3f,index:u32) -> f32 {
   return sum/9.;
 }
 
-fn direct(p:vec3f,n:vec3f) -> vec3f {
+fn surfaceLight(p:vec3f,n:vec3f,stepFace:bool) -> vec3f {
   let id=vec3u(clamp(p*(f32(side)/sources.info.y),vec3f(0),vec3f(f32(side-1))));
   let block=id.x+side*(id.y+side*id.z);
   var sum=vec3f(0);
@@ -137,20 +143,26 @@ fn direct(p:vec3f,n:vec3f) -> vec3f {
       let fadeStart=select(.6*r,20.,sources.info.y>32.);
       let fade=1.-smoothstep(fadeStart*fadeStart,r*r,dist2);
       let projected=min(1.,max(l.sphere.w*l.sphere.w,sources.info.z)/dist2);
-      sum+=l.color.rgb*(projected*cosine*inverseSqrt(dist2)*fade*visible(-d,n,i));
+      sum+=l.color.rgb*(projected*cosine*inverseSqrt(dist2)*fade*visible(-d,n,i,stepFace));
     }
   }
   return sum;
+}
+fn direct(p:vec3f,n:vec3f) -> vec3f {
+  return surfaceLight(p,n,false);
 }
 `
 
 // Each static quad owns an independent patch. Rasterize slightly beyond
 // its first and last texel centers to cover both edges. The display pass
 // samples only between the centers, so adjacent charts never bleed.
+const chartType = `struct Chart { uv:vec2f, clip:vec2f, inset:vec2f }
+`
 const cacheShader =
   lightTypes +
+  chartType +
   `
-@group(0) @binding(0) var<storage,read> charts:array<vec4f>;
+@group(0) @binding(0) var<storage,read> charts:array<Chart>;
 @group(0) @binding(3) var<uniform> sources:Sources;
 ` +
   directLighting +
@@ -159,22 +171,27 @@ struct Surface {
   @builtin(position) clip:vec4f,
   @location(0) world:vec3f,
   @location(1) normal:vec3f,
+  @location(2) @interpolate(flat) stepFace:u32,
 }
 @vertex fn surface(@location(0) p:vec3f,@location(1) n:vec3f,@builtin(vertex_index) id:u32)->Surface{
-  return Surface(vec4f(charts[id].zw,0,1),p,n);
+  let chart=charts[id];
+  let samplePoint=p+vec3f(0,chart.inset);
+  return Surface(vec4f(chart.clip,0,1),samplePoint,n,u32(any(chart.inset!=vec2f(0))));
 }
 @fragment fn irradiance(i:Surface)->@location(0) vec4f {
-  return vec4f(direct(i.world,normalize(i.normal)),1);
+  return vec4f(surfaceLight(i.world,normalize(i.normal),i.stepFace!=0),1);
 }
 `
 
-export const cachedLighting = `
+export const cachedLighting =
+  chartType +
+  `
 @group(0) @binding(5) var directMap:texture_2d<f32>;
-@group(0) @binding(6) var<storage,read> charts:array<vec4f>;
+@group(0) @binding(6) var<storage,read> charts:array<Chart>;
 `
 
 class SurfaceCache {
-  constructor(device, pipeline, mesh, extent, sources, resources) {
+  constructor(device, pipeline, { mesh, extent, steps = [] }, sources, resources) {
     this.pipeline = pipeline
     const atlas = layout(mesh, extent, 144)
     this.texture = device.createTexture({
@@ -184,7 +201,7 @@ class SurfaceCache {
     })
     this.view = this.texture.createView()
     this.charts = device.createBuffer({
-      size: (mesh.length / 9) * 16,
+      size: (mesh.length / 9) * 24,
       usage: GPUBufferUsage.STORAGE,
       mappedAtCreation: true,
     })
@@ -196,7 +213,22 @@ class SurfaceCache {
         k = (i / 2) % 6
       const dx = k === 0 || k === 3 || k === 5 ? -0.08 : 0.08
       const dy = k === 0 || k === 1 || k === 3 ? -0.08 : 0.08
-      data.set([u, v, 2 * (u + dx / atlas.width) - 1, 1 - 2 * (v + dy / atlas.height)], 2 * i)
+      data.set([u, v, 2 * (u + dx / atlas.width) - 1, 1 - 2 * (v + dy / atlas.height)], 3 * i)
+    }
+    // The box faces are -Y,+Y,-X,+X,-Z,+Z. Pull lighting samples
+    // toward the middle of the exposed tread and riser, leaving the
+    // full length along X and the actual mesh and AO UVs unchanged.
+    // Use the central 36% of the tread depth and 20% of the visible
+    // rise. The riser needs more clearance as it is only half as tall.
+    for (const { start, rise } of steps) {
+      const tread = start + 6
+      const front = start + 30
+      const midZ = (mesh[9 * tread + 2] + mesh[9 * front + 2]) / 2
+      const midY = mesh[9 * tread + 1] - rise / 2
+      for (let j = 0; j < 6; j++) {
+        data[6 * (tread + j) + 5] = 0.64 * (midZ - mesh[9 * (tread + j) + 2])
+        data[6 * (front + j) + 4] = 0.8 * (midY - mesh[9 * (front + j) + 1])
+      }
     }
     this.charts.unmap()
     this.resources = [this.view, { buffer: this.charts }]
@@ -366,8 +398,9 @@ export class Shadows {
     this.lists = []
     this.city = scene.extent > 32
     if (this.city) this.boxes = bounds(scene)
-    this.width = this.city ? 64 : 256
-    // For small scenes only two lamps are needed, packed in one row.
+    // Two-lamp scenes shade individual pixels. Twelve 640-wide faces
+    // keep even the close-up shadows inside the 8192 texture limit.
+    this.width = this.city ? 64 : 640
     this.texture = device.createTexture({
       size: [
         this.width * (this.city ? columns : 12),
@@ -390,8 +423,7 @@ export class Shadows {
       device.createSampler({ compare: 'less-equal', magFilter: 'linear', minFilter: 'linear' }),
       { buffer: this.blocks },
     ]
-    if (this.city)
-      this.cache = new SurfaceCache(device, pipelines.cache, scene.mesh, scene.extent, sources, this.resources)
+    if (this.city) this.cache = new SurfaceCache(device, pipelines.cache, scene, sources, this.resources)
   }
 
   encode(encoder, mesh, lights, dt = 0) {

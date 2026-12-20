@@ -55,6 +55,7 @@ export function buildScene(name, n, stream = false) {
   const model = mesh()
   // Only closed boxes can safely omit their far faces in lamp views.
   const boxStarts = []
+  const steps = []
   const columns = stream ? new Columns(n) : null
   const cells = stream ? null : new Float32Array(n ** 3 * 4)
   const albedo = stream ? null : new Float32Array(cells.length)
@@ -75,8 +76,14 @@ export function buildScene(name, n, stream = false) {
           albedo.set(color, offset)
         }
   }
-  function box(x, y, z, w, h, d, color = stone) {
-    if (!stream && name === 'citadel') boxStarts.push(model.vertices.length / 9)
+  function box(x, y, z, w, h, d, color = stone, rise = 0) {
+    if (!stream && name === 'citadel') {
+      const start = model.vertices.length / 9
+      boxStarts.push(start)
+      // Keep the closed box for shadow casting and AO. Only the top
+      // strip of the front face is exposed above the next step.
+      if (rise) steps.push({ start, rise })
+    }
     model.box(x, y, z, w, h, d, color)
     solid(x, y, z, w, h, d, color)
   }
@@ -232,6 +239,7 @@ export function buildScene(name, n, stream = false) {
   return {
     extent,
     boxStarts,
+    steps,
     cells,
     albedo,
     update,
