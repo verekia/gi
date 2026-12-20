@@ -8,7 +8,7 @@ import { assetStem } from '../src/3d/routes.js'
 import { rgbSSIM } from './ssim.js'
 import { createReference, referencePipelines } from '../src/3d/reference.js'
 import { sceneLamps, lampColor } from '../src/3d/lamps.js'
-import { prepareComparison, comparisonVolume, comparisonImage, moveLanterns } from './benchmark3d.js'
+import { lampMethods, prepareComparison, comparisonVolume, comparisonImage, moveLanterns } from './benchmark3d.js'
 
 // Compare displayed RGB with the same transfer function as the reference wipe.
 // The dark mask is based solely on the reference. A positive error here can
@@ -75,6 +75,11 @@ export function fidelityView(shot = 'stairs', samples = 2048) {
     solver,
   }))
   return measureSequence('citadel', samples, 1, methods, 192, 0, angles[shot])
+}
+
+export function lampFidelityView(shot = 'stairs', samples = 2048) {
+  if (!Object.hasOwn(angles, shot)) throw Error('Unknown Citadel view')
+  return measureSequence('citadel', samples, 1, lampMethods, 192, 0, angles[shot], 'direct')
 }
 
 // A wall leak needs a receiver that would be lit with the blockers removed.
@@ -297,7 +302,8 @@ async function measureSequence(name, samples, frames, methods, width, yawStep, f
     async function trace(view, bounces, count, open = false) {
       for (let s = 0; s < count; s++) {
         await job.sample(view, s, bounces, exposure, 0, true, undefined, open)
-        if (fixedView && !diagnostic && s + 1 === count / 2) halfReference = displayPixels(await job.read(), s + 1)
+        if (fixedView && (!diagnostic || diagnostic === 'direct') && s + 1 === count / 2)
+          halfReference = displayPixels(await job.read(), s + 1)
       }
       return (await job.read()).map(v => v / count)
     }
@@ -331,10 +337,11 @@ async function measureSequence(name, samples, frames, methods, width, yawStep, f
           )
           device.queue.submit([enc.finish()])
         }
-        render(true)
+        const directOnly = diagnostic === 'direct'
+        render(!directOnly)
         images.push(pixels(canvas))
         if (!refs[i]) {
-          const linear = await trace(view, 1, samples)
+          const linear = await trace(view, directOnly ? 0 : 1, samples)
           refs.push(displayPixels(linear, 1))
           if (readHDR) {
             refFull = linear

@@ -322,8 +322,12 @@ export class ProbeVolume {
 
     this.bytes = this.buffers.reduce((sum, b) => sum + b.size, 24 * n ** 3)
   }
-  encodeGPU(encoder, bounce) {
-    const pass = encoder.beginComputePass({ label: this.baked ? 'Bake adaptive probes' : 'Relight SH probes' })
+  encodeGPU(encoder, bounce, timing) {
+    const timestampWrites = timing?.pass('gi')
+    const pass = encoder.beginComputePass({
+      label: this.baked ? 'Bake adaptive probes' : 'Relight SH probes',
+      timestampWrites,
+    })
     if (bounce) {
       if (this.fileKey === undefined) {
         this.relight(pass)

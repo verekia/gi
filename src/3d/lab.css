@@ -67,7 +67,7 @@
   }
   header,
   .row,
-  #stats,
+  #stats > div,
   #bar,
   .color,
   nav,
@@ -154,12 +154,22 @@
     padding: 8px 12px;
     top: 22px;
     left: 26px;
-    gap: 10px;
+    max-width: calc(100% - 52px);
+    > div {
+      flex-wrap: wrap;
+      gap: 5px 10px;
+    }
     font:
       12px ui-monospace,
       monospace;
     font-variant-numeric: tabular-nums;
   }
+  #breakdown {
+    display: block;
+    margin-top: 5px;
+    color: #d1d5de;
+  }
+  #breakdown:empty,
   #rate:empty {
     display: none;
   }
@@ -401,7 +411,9 @@
     #stats {
       left: 16px;
       top: 14px;
-      gap: 7px;
+      > div {
+        gap: 4px 7px;
+      }
       padding: 7px 9px;
       max-width: calc(100% - 32px);
       font-size: 11px;
@@ -529,7 +541,7 @@
 }
 
 .lab .comparison {
-  width: min(1480px, 96vw);
+  width: min(1540px, 96vw);
   padding: 0 22px 18px;
   font-size: 14px;
   line-height: 1.4;
@@ -666,6 +678,15 @@
       color: #68dba6;
     }
   }
+  h3 {
+    margin: 16px 0 4px;
+    font-size: 16px;
+  }
+  .cached {
+    color: var(--muted);
+  }
+  .gi .amount,
+  .lamps .amount,
   .frame .amount {
     font-weight: 600;
   }
@@ -792,6 +813,17 @@
       color: var(--muted);
       font-size: 11px;
     }
+    .gi,
+    .lamps,
+    .frame {
+      grid-column: span 6;
+    }
+    .explanation {
+      grid-column: 1/-1;
+    }
+    .ram,
+    .vram,
+    .file,
     .lighting-errors .metric {
       grid-column: span 4;
     }

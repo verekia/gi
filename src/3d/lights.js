@@ -196,6 +196,7 @@ export class LightPass {
     this.solids?.destroy()
     // A single injection can feed both GI (all lamps) and the direct
     // cone field (only lamps that did not get a shadow map).
+    this.injectGI = !!volume.cells && !volume.surfaceRays
     const target = volume.cells ? volume : fill
     if (!target) {
       this.solids = null
@@ -257,20 +258,21 @@ export class LightPass {
     this.device.queue.writeBuffer(this.lights, 0, this.data, 0, this.header + 8 * lights.length)
   }
 
-  encode(encoder, lights, timestampWrites, view) {
+  encode(encoder, lights, timing, view) {
     this.upload(lights, view)
-    this.inject(encoder, timestampWrites)
+    this.inject(encoder, timing)
   }
 
-  inject(encoder, timestampWrites) {
-    this.sunMap?.encode(encoder, this.sunMap.mesh, this.scene.sun)
+  inject(encoder, timing) {
+    this.sunMap?.encode(encoder, this.sunMap.mesh, this.scene.sun, timing)
     if (!this.group) return
+    const timestampWrites = timing?.pass(this.injectGI ? 'gi' : 'lamps')
     const pass = encoder.beginComputePass({ label: 'Inject moving lights', timestampWrites })
     pass.setPipeline(this.pipeline)
     pass.setBindGroup(0, this.group)
     pass.dispatchWorkgroups(this.groups, this.groups, this.groups)
     pass.end()
-    this.fill?.encodeGPU(encoder, false)
+    this.fill?.encodeGPU(encoder, false, timing)
   }
 
   dispose() {

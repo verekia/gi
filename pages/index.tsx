@@ -30,9 +30,12 @@ export default function Lab({ initialScene = 'citadel' }: { initialScene?: strin
             </div>
           </div>
           <div id="stats">
-            <b></b>WebGPU<span></span>
-            <output id="cost">Starting…</output>
-            <output id="rate"></output>
+            <div>
+              <b></b>WebGPU<span></span>
+              <output id="cost">Starting…</output>
+              <output id="rate"></output>
+            </div>
+            <output id="breakdown"></output>
           </div>
           <div id="message" role="status">
             Building the light field…

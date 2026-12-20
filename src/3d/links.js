@@ -298,8 +298,8 @@ export class SurfaceLinks {
         resource: resource instanceof GPUBuffer ? { buffer: resource } : resource,
       }))
       const group = device.createBindGroup({ layout: pipeline.getBindGroupLayout(0), entries })
-      return encoder => {
-        const pass = encoder.beginComputePass()
+      return (encoder, timestampWrites) => {
+        const pass = encoder.beginComputePass({ timestampWrites })
         pass.setPipeline(pipeline)
         pass.setBindGroup(0, group)
         pass.dispatchWorkgroups(...groups)
@@ -337,7 +337,7 @@ export class SurfaceLinks {
     this.resources = [params, rays, links, scratch]
     this.bytes = params.size + rays.size + links.size + 2 * n ** 3 * 48 + (this.modelCache?.bytes ?? 0)
   }
-  encodeGPU(encoder, bounce) {
+  encodeGPU(encoder, bounce, timing) {
     if (bounce) {
       const height = this.scene.sun?.[1] ?? 0
       if (height !== this.sunHeight) {
@@ -345,14 +345,14 @@ export class SurfaceLinks {
         this.sunHeight = height
       }
       if (this.reflections > 1 && !this.canRecycle) throw Error('Rebuild the links before adding reflections')
-      this.modelCache?.relight(encoder)
-      this.gather(encoder)
-      if (this.filtered) this.filter(encoder)
+      this.modelCache?.relight(encoder, timing?.pass('gi'))
+      this.gather(encoder, timing?.pass('gi'))
+      if (this.filtered) this.filter(encoder, timing?.pass('gi'))
       for (let i = 1; i < this.reflections; i++) {
-        this.again(encoder)
-        this.filter(encoder)
+        this.again(encoder, timing?.pass('gi'))
+        this.filter(encoder, timing?.pass('gi'))
       }
-    } else this.clear(encoder)
+    } else this.clear(encoder, timing?.pass('gi'))
     return this.view
   }
   dispose() {

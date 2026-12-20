@@ -109,13 +109,13 @@ export function bindLighting(renderer, sources, scene, transport, plan, kernels,
 
 // The image solver traces later, once its camera receivers are rasterized.
 // Every path still uploads and ranks the lights exactly once per update.
-export function encodeLighting(renderer, encoder, transport, lights, view, bounce, dt, start, solveStamp) {
+export function encodeLighting(renderer, encoder, transport, lights, view, bounce, dt, timing) {
   const sources = renderer.sources
   if (renderer.image) {
     transport.upload(lights, view)
-    if (renderer.shadows) sources.inject(encoder, start)
-  } else sources.encode(encoder, lights, start, view)
-  renderer.shadows?.encode(encoder, renderer.mesh, lights, dt, !sources.group ? start : undefined)
+    if (renderer.shadows) sources.inject(encoder, timing)
+  } else sources.encode(encoder, lights, timing, view)
+  renderer.shadows?.encode(encoder, renderer.mesh, lights, dt, timing)
   if (transport.surface) {
     transport.surface.frame = {
       lights,
@@ -126,5 +126,5 @@ export function encodeLighting(renderer, encoder, transport, lights, view, bounc
       moving: !!sources.scene.motion,
     }
   }
-  if (!renderer.image) transport.encodeGPU(encoder, bounce, solveStamp)
+  if (!renderer.image) transport.encodeGPU(encoder, bounce, timing)
 }

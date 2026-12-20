@@ -70,17 +70,71 @@ export const giMethods = [
 ] as const
 
 // Citadel, Game, shared grid, 128 lamps. Each row uses the same direct pass.
-// Ranges cover all eight run medians, rotating the starting solver each time.
+// Ranges cover four run medians, rotating the starting solver each time.
 export const citadelBenchmarks = {
-  sweep: { ms: 13.66, range: [2.95, 24.71], ram: 12.78, vram: 35.32 },
-  cones: { ms: 6.36, range: [1.84, 10.16], ram: 12.78, vram: 29.61 },
-  sh: { ms: 7.05, range: [1.64, 10.88], ram: 12.78, vram: 27.34 },
-  apv: { ms: 3.93, range: [0.72, 4.13], ram: 12.78, vram: 24.03, firstFrame: 8.03, download: 159276 },
-  links: { ms: 4.78, range: [2.03, 8.19], ram: 12.78, vram: 29.95 },
-  image: { ms: 11.8, range: [11.01, 18.94], ram: 6.8, vram: 25.1 },
-  surface: { ms: 5.18, range: [2.16, 6.68], ram: 12.78, vram: 29.1 },
-  rhrc: { ms: 29.23, range: [8.45, 35.78], ram: 12.78, vram: 58.19 },
+  sweep: { gi: 1.31, giRange: [1.31, 1.44], ms: 2.88, range: [2.75, 3.01], ram: 12.78, vram: 35.32 },
+  cones: { gi: 0.39, giRange: [0.39, 0.39], ms: 1.84, range: [1.84, 1.9], ram: 12.78, vram: 29.61 },
+  sh: { gi: 0.2, giRange: [0.2, 0.39], ms: 1.64, range: [1.57, 3.21], ram: 12.78, vram: 27.34 },
+  apv: {
+    gi: null,
+    giRange: undefined,
+    ms: 0.52,
+    range: [0.52, 0.79],
+    ram: 12.78,
+    vram: 24.03,
+    firstFrame: 1.77,
+    download: 159276,
+  },
+  links: { gi: 0.2, giRange: [0.13, 0.2], ms: 1.64, range: [1.57, 1.7], ram: 12.78, vram: 29.95 },
+  image: { gi: 1.7, giRange: [1.7, 1.7], ms: 3.11, range: [3.08, 3.34], ram: 6.8, vram: 25.1 },
+  surface: { gi: 0.13, giRange: [0.13, 0.13], ms: 1.57, range: [1.57, 1.57], ram: 12.78, vram: 29.1 },
+  rhrc: { gi: 7.27, giRange: [6.42, 8.06], ms: 9.47, range: [8.19, 10.16], ram: 12.78, vram: 58.19 },
 } as const
+
+// Sweep RC for timing. Direct-only RGB SSIM with bounce disabled.
+export const lampBenchmarks = [
+  {
+    id: 'mesh',
+    name: 'Mesh maps',
+    description: 'Each lamp gets a shadow map. Fine detail costs more as you add lamps.',
+    views: [90.26, 89.02, 85.35],
+    lamps: 4.59,
+    lampRange: [4.46, 5.51],
+    ms: 5.34,
+    range: [5.11, 6.42],
+  },
+  {
+    id: 'budget',
+    name: 'Ranked maps',
+    description:
+      'Only the 64 strongest lamps get shadow maps in this test. The rest cast softer shadows. Citadel only.',
+    views: [88.87, 83, 81.88],
+    lamps: 2.62,
+    lampRange: [2.36, 3.87],
+    ms: 3.47,
+    range: [3.47, 4.85],
+  },
+  {
+    id: 'grid',
+    name: 'Shared grid',
+    description: 'All lamps check the same 192³ grid. Thin walls can leak light.',
+    views: [88.67, 87.86, 85.18],
+    lamps: 1.05,
+    lampRange: [1.05, 1.11],
+    ms: 2.82,
+    range: [2.75, 2.88],
+  },
+  {
+    id: 'off',
+    name: 'Unshadowed',
+    description: 'Lamps light surfaces through walls. Useful for checking how much shadows cost.',
+    views: [72.1, 72.08, 71.17],
+    lamps: 0.46,
+    lampRange: [0.39, 0.66],
+    ms: 2.2,
+    range: [2.1, 3.54],
+  },
+] as const
 
 // RGB SSIM × 100 against the path tracer. Stairs, terraces and arches
 // use the same fixed lamps for every solver. See tests/quality3d.js.
@@ -95,8 +149,7 @@ const fidelity: Record<(typeof giMethods)[number]['id'], [number, number, number
   rhrc: [87.67, 86.71, 83.71],
 }
 
-function Fidelity({ solver }: { solver: (typeof giMethods)[number]['id'] }) {
-  const views = fidelity[solver]
+function Fidelity({ views }: { views: readonly [number, number, number] }) {
   const score = Math.round(views.reduce((sum, x) => sum + x, 0) / views.length)
   const [stairs, terraces, arches] = views.map(Math.round)
   return (
@@ -109,7 +162,9 @@ function Fidelity({ solver }: { solver: (typeof giMethods)[number]['id'] }) {
 }
 
 const limits = {
-  frame: { name: 'GPU', low: 2, medium: 4, unit: 'ms' },
+  gi: { name: 'GI time', low: 0.5, medium: 1.5, unit: 'ms' },
+  lamps: { name: 'Lamp time', low: 0.5, medium: 1.5, unit: 'ms' },
+  frame: { name: 'Frame', low: 2, medium: 4, unit: 'ms' },
   ram: { name: 'RAM', low: 4, medium: 8, unit: 'MiB' },
   vram: { name: 'VRAM', low: 16, medium: 48, unit: 'MiB' },
   file: { name: 'GI file', low: 0, medium: 256, unit: 'KiB' },
@@ -232,6 +287,51 @@ function LightingErrors() {
   )
 }
 
+function LampComparison() {
+  return (
+    <section aria-labelledby="lamp-comparison">
+      <h3 id="lamp-comparison">Direct lamp lighting</h3>
+      <p>
+        <strong>Lamp time</strong> covers finding nearby lamps, testing shadows and lighting surfaces. Frame time
+        includes Sweep RC. Fidelity compares direct light alone with path tracing. Select a method to keep your current
+        GI and change lamp shadows.
+      </p>
+      <table aria-labelledby="lamp-comparison">
+        <thead>
+          <tr>
+            <th scope="col">Lamp shadows</th>
+            <th scope="col" className="fidelity">
+              Fidelity ↑
+            </th>
+            <th scope="col" className="metric">
+              Lamp time
+            </th>
+            <th scope="col" className="metric">
+              Frame
+            </th>
+            <th scope="col">How shadows work</th>
+          </tr>
+        </thead>
+        <tbody>
+          {lampBenchmarks.map(({ id, name, views, lamps, lampRange, ms, range, description }) => (
+            <tr key={id}>
+              <th scope="row">
+                <button type="button" data-visibility={id}>
+                  {name}
+                </button>
+              </th>
+              <Fidelity views={views} />
+              <Metric topic="lamps" value={lamps} range={lampRange} />
+              <Metric topic="frame" value={ms} range={range} />
+              <td className="explanation">{description}</td>
+            </tr>
+          ))}
+        </tbody>
+      </table>
+    </section>
+  )
+}
+
 export function SolverComparison() {
   return (
     <dialog className="guide comparison" id="comparison" aria-labelledby="comparison-title">
@@ -243,7 +343,7 @@ export function SolverComparison() {
       </form>
       <p className="conditions">
         <span>
-          <strong>Citadel</strong> · 128 lights · Shared grid · Game · 32³ · 1280 × 720 · Apple M3
+          <strong>Citadel</strong> · 128 lights · Game · 32³ · 1280 × 720 · Apple M3
         </span>
         <span className="cost-key">
           <span data-cost="low">Low cost</span>
@@ -251,14 +351,15 @@ export function SolverComparison() {
           <span data-cost="high">High</span>
         </span>
       </p>
+      <h3 id="gi-comparison">Global illumination</h3>
       <p className="feature-key">
         <strong>Fidelity</strong> compares three still views with path tracing. Higher is closer. Treat a one-point
         difference as a tie.
         <br />
-        Every method was measured with the same lamp shadows. Pick a GI method below to try it with your current direct
-        lighting.
+        <strong>GI time</strong> covers the bounce update. Frame time also includes Shared grid lamp shadows, drawing
+        and post-processing. Pick a GI method to keep your lamp settings.
       </p>
-      <table aria-labelledby="comparison-title">
+      <table aria-labelledby="gi-comparison">
         <caption>
           <strong>Baked GI download</strong> · Only the default APV preset downloads a file. The optional Citadel Mesh
           AO map adds 132 KiB once, regardless of solver.
@@ -270,7 +371,10 @@ export function SolverComparison() {
               Fidelity ↑
             </th>
             <th scope="col" className="metric">
-              GPU frame
+              GI time
+            </th>
+            <th scope="col" className="metric">
+              Frame
             </th>
             <th scope="col" className="metric">
               RAM
@@ -298,7 +402,7 @@ export function SolverComparison() {
         </thead>
         <tbody>
           {giMethods.map(solver => {
-            const { ms, range, ram, vram } = citadelBenchmarks[solver.id]
+            const { gi, giRange, ms, range, ram, vram } = citadelBenchmarks[solver.id]
             return (
               <tr key={solver.id}>
                 <th scope="row">
@@ -306,7 +410,15 @@ export function SolverComparison() {
                     {solver.name}
                   </button>
                 </th>
-                <Fidelity solver={solver.id} />
+                <Fidelity views={fidelity[solver.id]} />
+                {gi === null ? (
+                  <td className="metric gi">
+                    <span className="metric-label">GI time</span>
+                    <span className="amount cached">Cached</span>
+                  </td>
+                ) : (
+                  <Metric topic="gi" value={gi} range={giRange} />
+                )}
                 <Metric topic="frame" value={ms} range={range} fixed={solver.id === 'apv'} />
                 <Metric topic="ram" value={ram} />
                 <Metric topic="vram" value={vram} />
@@ -338,13 +450,15 @@ export function SolverComparison() {
         * APV measures camera movement with fixed lights. The first GPU frame took {citadelBenchmarks.apv.firstFrame} ms
         including direct shadows and probe filtering.
       </p>
+      <LampComparison />
       <LightingErrors />
       <details>
         <summary>How we measured and rated each method</summary>
         <p>
           <strong>Fidelity</strong> measures how closely lighting matches the path tracer in three Citadel views. We
           fixed all 128 lamps so Baked APV could use the same lighting. Each reference used 2,048 samples per pixel at
-          192 × 144 with one diffuse bounce. Sunlight, ambient lighting, fog, bloom and extra AO were off.
+          192 × 144 with one diffuse bounce for the GI table and zero bounces for the lamp table. Sunlight, ambient
+          lighting, fog, bloom and extra AO were off.
         </p>
         <p>
           We compare local brightness, contrast and detail in each color channel using{' '}
@@ -361,8 +475,10 @@ export function SolverComparison() {
           bounce for fixed lamps.
         </p>
         <p>
-          Shared grid checks each lamp against the same 192³ grid of blockers. These numbers include that cost. To
-          compare the bounce alone, pause the lamps and switch GI methods without changing Lamp shadows.
+          GI time includes building the light field or rasterizing Image sweep receivers. Lamp time includes any
+          separate pass for lamps outside the shadow budget. Ranked maps with Voxel cones can share a pass with GI, so
+          the live timer counts that pass under GI once. On some scenes the final draw also evaluates lamps per pixel.
+          The GPU can run passes in parallel, so adding times won’t give the frame time.
         </p>
         <p>The number colors show cost for this test. Results will vary by device.</p>
         <ul className="cutoffs">
@@ -375,9 +491,9 @@ export function SolverComparison() {
         </ul>
         <p>
           Chrome on Apple M3. Each run measured 13 GPU frames after six warmups, from the first GPU pass through tone
-          mapping. We rotated the order across eight runs. The table shows the median of the run medians. Timings varied
-          widely, so use them as a rough guide. Hover over a timing to see the range. The camera moved in every test.
-          Lamps moved in every test except APV. CPU setup and display time are excluded.
+          mapping. We rotated the order across four runs per table and show the median of the run medians. Hover over a
+          timing for its range. The camera moved in every test. Lamps moved in every test except APV. CPU setup and
+          display time are excluded.
         </p>
         <p>
           One bounce, Smooth bloom, AO and sun off. Daylight adds a shared shadow map of about 16 MiB. Download sizes

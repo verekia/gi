@@ -307,20 +307,24 @@ export class Volume {
     if (this.includesFill) throw Error('A separate fill group requires GPU light injection')
     this.device.queue.writeBuffer(this.cells, 0, scene.cells)
     if (bounce) this.device.queue.writeBuffer(this.albedo, 0, scene.albedo)
-    return this.encodeGPU(encoder, bounce, timestampWrites)
+    return this.solve(encoder, bounce, timestampWrites)
   }
 
   // The caller can produce cells and albedo on this same encoder. Both
   // inputs remain intact after a bounce. No queue submit or readback here.
-  encodeGPU(encoder, bounce = false, timestampWrites) {
+  encodeGPU(encoder, bounce = false, timing) {
     if (this.surface) {
-      this.surface.encode(encoder, bounce)
+      this.surface.encode(encoder, bounce, timing)
       if (this.surfaceOnly) return
       // Cones carry only unranked lamps. Never double-count the cached bounce.
       bounce = false
       if (!this.hasFill && this.noFill) return this.view
       this.noFill = !this.hasFill
     }
+    return this.solve(encoder, bounce, timing?.pass(this.surface || (this.includesFill && !bounce) ? 'lamps' : 'gi'))
+  }
+
+  solve(encoder, bounce, timestampWrites) {
     const solve = bounce || !this.indirectOnly || (this.includesFill && this.hasFill)
     if (!solve) encoder.clearBuffer(this.field)
     const pass = encoder.beginComputePass({

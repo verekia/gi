@@ -277,7 +277,7 @@ export class SunMap {
     })
     this.view = this.texture.createView()
   }
-  encode(encoder, mesh, direction) {
+  encode(encoder, mesh, direction, timing) {
     // Static levels keep the map until the sun turns. The ferry moves
     // independently of its light, so Harbor omits this cache key.
     if (direction) {
@@ -286,6 +286,7 @@ export class SunMap {
     }
     const pass = encoder.beginRenderPass({
       label: 'Sun shadows',
+      timestampWrites: timing?.pass('sun'),
       colorAttachments: [],
       depthStencilAttachment: { view: this.view, depthLoadOp: 'clear', depthClearValue: 1, depthStoreOp: 'store' },
     })

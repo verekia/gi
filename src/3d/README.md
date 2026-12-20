@@ -77,7 +77,7 @@ The long edge is capped at 480 pixels for procedural scenes and 320 for textured
 
 [Open the large scene](https://gi.verekia.com/citadel/?solver=sweep&mode=quality&count=128). The **Lights** slider activates 1–256 sources. **Strength** scales all lamps from 0 to 200% without changing their individual power settings. The first 64 light architectural features. The remaining 192 drift above the terraces. Choose a lamp in **Edit light** to change its height, color or power. Dragging over any lamp in the citadel controls the camera. Lowering the count preserves edits until you reset or leave the scene. The home button restores the overview.
 
-The world spans 96 units on each axis. At 32³ each voxel covers three units per side. Each 4³ voxel block constructs a bitset of intersecting sources, then each empty cell accumulates local emission weighted by coverage. Overlaps add emitted energy with the greatest coverage used as opacity. The solver sees the same size input regardless of source count. The **ms solve** timer excludes lamp injection and rendering. Hybrid sweep, Split lighting, Live SH probes and Surface links show **ms frame** for GPU work through tone mapping. Surface links and the probe modes skip volume injection and start timing at light clustering. The larger grid spacing can soften shadows and miss thin walls.
+The world spans 96 units on each axis. At 32³ each voxel covers three units per side. Each 4³ voxel block constructs a bitset of intersecting sources, then each empty cell accumulates local emission weighted by coverage. Overlaps add emitted energy with the greatest coverage used as opacity. The solver sees the same size input regardless of source count. On devices with timestamp queries, the overlay reports the GPU frame time, GI update and direct lamp passes. Camera movement can reuse cached results. See [Comparing methods](#comparing-methods) for timing boundaries. The larger grid spacing can soften shadows and miss thin walls.
 
 **[Fast (16³)](https://gi.verekia.com/?grid=16)** uses six-unit voxels in the citadel. A tiny lamp needs a minimum footprint to stay visible between cell centers. Without compensation that footprint covers four times as much world area as in **[Fine (32³)](https://gi.verekia.com/?grid=32)**. [Light injection](lights.js) scales each lamp’s coverage using the cell face area and the integral of its radial falloff. This matches average emission in open space while keeping the visible lamp, exposure and bloom unchanged. Fast can still lose thin barriers and blur nearby shadows.
 
@@ -405,28 +405,32 @@ console.table(await benchmarkHybrid(128, 13, 1280, 48, methods))
 
 ## Comparing methods
 
-Open **Compare methods** to try any of the eight GI methods supported by the selected scene. This changes only the GI selection. The [table](SolverComparison.tsx) uses the same direct lighting for each method. All rows include the 192³ lamp visibility grid and the cost of lighting the surfaces.
+Open **Compare methods** to change either GI or direct lamp lighting independently. The [GI table](SolverComparison.tsx) fixes lamp shadows at Shared grid (192³). The lamp table fixes GI at Sweep RC for timing. Each table benchmarks its own frames, so the same combination can have slightly different medians. Ranked maps uses a budget of 64 lamps sorted by power. Clicking a row keeps your current settings for the other controls.
 
-Each test uses the Citadel with 128 lamps, Shared grid, 1280 × 720, Game, 32³, one bounce, Smooth bloom, AO off and sunlight off. Image sweep uses a 512 × 288 bounce image. Surface cache refreshes every frame. The camera moves in every test. Lamps move except with Baked APV, where lighting is reused after the first frame.
+The performance test uses the Citadel with 128 lamps, 1280 × 720, Game, 32³, one bounce, Smooth bloom, AO off and sunlight off. Image sweep uses a 512 × 288 bounce image. Surface cache refreshes every frame. The camera moves in every test. Lamps move except with Baked APV, where lighting is reused after the first frame.
 
-We measured from the first GPU pass through tone mapping in Chrome on Apple M3. The table shows the median of eight run medians. Each run had six warmups and 13 timed frames. Timings varied widely, even for the same method. Hover over a GPU time to see the range. These runs do not establish a speed change against older results with different direct lighting and GPU clock speeds.
+- **GI time** covers the GPU work to refresh indirect light, including volume injection, Image sweep receivers and any solver-specific relighting or filtering. Baked APV has no update during camera motion. Its first frame includes resolving the file and lighting the surfaces.
+- **Lamp time** covers clustering, shadow maps, lighting the surface cache and any separate fill pass for lamps outside the budget. Shared grid checks blockers while shading the cache. Unshadowed still lights surfaces. Where the draw shader evaluates lamps per pixel, that work stays in the frame time. Ranked maps with Voxel cones can fuse fill into GI. The overlay counts that combined pass once under GI.
+- **Frame** runs from the start of the first GPU pass through tone mapping. It includes drawing, post-processing and any sun map update. It excludes CPU setup, network time and display synchronization. The live overlay samples at most once every 350 ms during animation. **Cached** means that stage did no work on the sampled frame.
 
-Run `bun run test:gpu` and open `http://127.0.0.1:4173/tests/` in a browser with GPU timestamps. Repeat the following with offsets 0, 3, 6, 1, 4, 7, 2 and 5, allowing time to cool between runs.
+We use WebGPU pass timestamps in Chrome on Apple M3. Overlapping intervals within each category count once. Categories can overlap each other and drawing, so adding them does not give the frame time. Each column reports its own median across four run medians. Each run uses six warmup frames and 13 timed frames. Hover over a timing for the range. Allow for timestamp precision (about 0.066 ms here) and changes in GPU load. Older tables used different lamp settings and timing conditions.
+
+The lamp fidelity score compares direct light only. Both the test render and the reference disable bounce. We use the same fixed 128 lamps, three 192 × 144 views, RGB SSIM and 2,048 samples per pixel as the GI score. Compare scores within each table.
+
+Run `bun run test:gpu` and open `http://127.0.0.1:4173/tests/` in a browser with GPU timestamps. Run one measurement at a time with breaks between runs. Rotate GI by 0, 5, 2 and 7 and lamps by 2, 0, 3 and 1.
 
 ```js
-const { benchmarkHybrid } = await import('./benchmark3d.js')
-const methods = ['sweep', 'cones', 'sh', 'apv', 'links', 'image', 'surface', 'rhrc']
-const offset = 0
-const order = methods.slice(offset).concat(methods.slice(0, offset))
-console.table(
-  await benchmarkHybrid(
-    128,
-    13,
-    1280,
-    158,
-    order.map(solver => ({ solver, visibility: 'grid' })),
-  ),
-)
+const { benchmarkHybrid, lampMethods } = await import('./benchmark3d.js')
+const { lampFidelityView } = await import('./quality3d.js')
+const gi = ['sweep', 'cones', 'sh', 'apv', 'links', 'image', 'surface', 'rhrc'].map(solver => ({
+  solver,
+  visibility: 'grid',
+}))
+const run = (methods, offset) =>
+  benchmarkHybrid(128, 13, 1280, 158, methods.slice(offset).concat(methods.slice(0, offset)))
+console.table(await run(gi, 0))
+console.table(await run(lampMethods, 2))
+console.table(await lampFidelityView('stairs')) // Repeat for terraces and arches.
 ```
 
 RAM estimates retained CPU typed arrays for lighting. VRAM estimates allocated lighting buffers and textures, counting four bytes per depth texel. The estimates include lighting caches, shadows and voxel preview data. They exclude shared scene geometry, screen targets, temporary setup allocations, driver padding and browser overhead. On unified memory systems both use the same physical memory pool. The GI file column covers only the baked lighting download. Citadel's optional Mesh AO adds 132 KiB for any solver.

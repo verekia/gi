@@ -1,3 +1,4 @@
+import { FrameTiming, queriesPerFrame } from './frame-timing.js'
 import { sunlight, daylightPresets, rayPresets } from './sun.js'
 import { sceneFromURL, sceneURL, scenes } from './routes.js'
 import { models, loadModel, moveModelLight } from './models.js'
@@ -235,50 +236,47 @@ function fail(error) {
   console.error(error)
 }
 
-// Query a single solve at a time. The CPU never waits for this readback.
+const formatGpuTime = ms => (ms === null ? 'cached' : ms === 0 ? '≈0 ms' : ms.toFixed(2) + ' ms')
+
+// Query a single frame at a time. The CPU never waits for this readback.
 function gpuTimer() {
-  const querySet = device.createQuerySet({ type: 'timestamp', count: 2 })
-  const resolve = device.createBuffer({ size: 16, usage: GPUBufferUsage.QUERY_RESOLVE | GPUBufferUsage.COPY_SRC })
-  const copy = device.createBuffer({ size: 16, usage: GPUBufferUsage.MAP_READ | GPUBufferUsage.COPY_DST })
+  const querySet = device.createQuerySet({ type: 'timestamp', count: queriesPerFrame })
+  const size = queriesPerFrame * 8
+  const resolve = device.createBuffer({ size, usage: GPUBufferUsage.QUERY_RESOLVE | GPUBufferUsage.COPY_SRC })
+  const copy = device.createBuffer({ size, usage: GPUBufferUsage.MAP_READ | GPUBufferUsage.COPY_DST })
   let pending = false,
     last = -Infinity,
     skipped = false
   return {
-    start(time) {
+    start(time, relight) {
       if (pending) {
-        skipped = true
+        skipped ||= relight
         return
       }
       if (running && time - last < 350) return
       skipped = false
       last = time
       pending = true
-      return { querySet, beginningOfPassWriteIndex: 0, endOfPassWriteIndex: 1 }
+      return new FrameTiming(querySet)
     },
     end(encoder) {
-      encoder.resolveQuerySet(querySet, 0, 2, resolve, 0)
-      encoder.copyBufferToBuffer(resolve, 0, copy, 0, 16)
+      encoder.resolveQuerySet(querySet, 0, queriesPerFrame, resolve, 0)
+      encoder.copyBufferToBuffer(resolve, 0, copy, 0, size)
     },
-    async read(volume, cameraOnly) {
+    async read(volume, timing) {
       try {
         await copy.mapAsync(GPUMapMode.READ)
-        const t = new BigUint64Array(copy.getMappedRange())
-        if (solver === volume)
-          $('#cost').value =
-            (volume instanceof ImageSweep
-              ? volume.width + '×' + volume.height
-              : volume.surface
-                ? 'Surface'
-                : volume.n + '³') +
-            ' · ' +
-            (Number(t[1] - t[0]) / 1e6).toFixed(1) +
-            (cameraOnly
-              ? ' ms draw'
-              : volume.fileKey !== undefined
-                ? ' ms resolve + draw'
-                : volume.baked
-                  ? ' ms bake + draw'
-                  : ' ms frame')
+        if (solver !== volume) return
+        const { gi, lamps, frame: frameMs } = timing.read(new BigUint64Array(copy.getMappedRange()))
+        const grid =
+          volume instanceof ImageSweep
+            ? volume.width + '×' + volume.height
+            : volume.surface
+              ? 'Surface'
+              : volume.n + '³'
+        const label = volume.baked && gi !== null ? (volume.fileKey !== undefined ? 'Resolve' : 'Bake') : 'GI'
+        $('#cost').value = grid + ' · ' + frameMs.toFixed(1) + ' ms frame'
+        $('#breakdown').value = label + ' ' + formatGpuTime(gi) + ' · Lamps ' + formatGpuTime(lamps)
       } finally {
         copy.unmap()
         pending = false
@@ -435,7 +433,6 @@ function frame(time) {
   // The overview's near plane would cut through the arch at street level.
   if (savedView && harbor()) view.clipNear = 0.1
   const encoder = device.createCommandEncoder()
-  let stamp
   const image = solver instanceof ImageSweep
   if (sources.direct.adaptive) dirty = true
   if (scene.motion) {
@@ -443,18 +440,14 @@ function frame(time) {
       device.queue.writeBuffer(renderer.mesh, scene.motion.start * 4, scene.motion.vertices)
   }
   if (dirty && scene.sun) scene.sun = currentSun(scene.name)
-  const cameraOnly = solver.baked && !dirty
-  if (cameraOnly) stamp = timer?.start(time)
-  const imageCameraOnly = image && !dirty
-  if (image || dirty) stamp = timer?.start(time)
+  const stamp = timer?.start(time, dirty)
   if (dirty) {
-    const start = stamp ? { querySet: stamp.querySet, beginningOfPassWriteIndex: 0 } : undefined
     if (solver.fileKey !== undefined && lampKey(scene.name, lights) !== solver.fileKey) {
       // Only edited lamps need ray paths. Rebuild once, before encoding shadows.
       solver.setScene(scene, renderer.shadows)
       showProbeMemory()
     }
-    encodeLighting(renderer, encoder, solver, lights, view, $('#bounce').checked, historyMs, start)
+    encodeLighting(renderer, encoder, solver, lights, view, $('#bounce').checked, historyMs, stamp)
     dirty = false
   }
   const bloom = capture ? 'off' : $('#bloom').value
@@ -483,8 +476,7 @@ function frame(time) {
           margin: bounceMargin.checked ? 16 : 0,
         }
       : null,
-    stamp ? { querySet: stamp.querySet, endOfPassWriteIndex: 1 } : undefined,
-    stamp && (cameraOnly || imageCameraOnly) ? { querySet: stamp.querySet, beginningOfPassWriteIndex: 0 } : undefined,
+    stamp,
   )
   if (image) {
     const info = solver.width + ' × ' + solver.height + ' · ~' + (solver.bytes / 1048576).toFixed(1) + ' MiB solver'
@@ -492,7 +484,7 @@ function frame(time) {
   }
   if (stamp) timer.end(encoder)
   device.queue.submit([encoder.finish()])
-  if (stamp) timer.read(solver, cameraOnly).catch(fail)
+  if (stamp) timer.read(solver, stamp).catch(fail)
   queued++
   device.queue.onSubmittedWorkDone().then(() => queued--, fail)
   if (running) {
@@ -622,6 +614,7 @@ function restrictControls(imported) {
     choice.disabled = ![...algorithm.options].some(o => o.value === choice.dataset.solver && !o.disabled)
   const ranked = visibility.querySelector('[value="budget"]')
   ranked.disabled = ranked.hidden = !isCity()
+  comparison.querySelector('[data-visibility="budget"]').disabled = ranked.disabled
   visibility.value = isCity() ? cityShadows : otherShadows
   if (algorithm.selectedOptions[0].disabled) algorithm.value = harbor() ? 'surface' : 'cones'
   selectDay($('#scene').value)
@@ -831,7 +824,10 @@ async function build(reset) {
     (scene?.blockerSize ?? 0) !== blockerSize ||
     (image && !!scene?.cells !== plan.independentFill)
   const next = updateTransport(solver, device, renderer, kernels, imageReady, n, config)
-  if (next !== solver) $('#cost').value = n + (image ? ' slices' : '³ grid')
+  if (next !== solver) {
+    $('#cost').value = n + (image ? ' slices' : '³ grid')
+    $('#breakdown').value = ''
+  }
   solver = next
   if (reset || resize) {
     scene = model ? model.scene(n, image, blockerSize) : buildScene(name, n, image, blockerSize, plan.independentFill)
@@ -1171,10 +1167,13 @@ for (const dialog of [guide, comparison]) {
 }
 $('#info').addEventListener('click', () => guide.showModal())
 const choices = comparison.querySelectorAll('[data-solver]')
+const shadowChoices = comparison.querySelectorAll('[data-visibility]')
 $('#compare').addEventListener('click', () => {
   for (const choice of choices) {
     choice.setAttribute('aria-current', String(choice.dataset.solver === algorithm.value))
   }
+  for (const choice of shadowChoices)
+    choice.setAttribute('aria-current', String(choice.dataset.visibility === visibility.value))
   comparison.showModal()
   comparison.scrollTop = 0
 })
@@ -1184,6 +1183,14 @@ for (const choice of choices) {
     comparison.close()
     algorithm.value = choice.dataset.solver
     algorithm.dispatchEvent(new Event('change'))
+  })
+}
+for (const choice of shadowChoices) {
+  choice.addEventListener('click', () => {
+    if (capture) leaveReference()
+    comparison.close()
+    visibility.value = choice.dataset.visibility
+    visibility.dispatchEvent(new Event('change'))
   })
 }
 $('main').inert = true

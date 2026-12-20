@@ -766,18 +766,7 @@ export class Renderer {
     this.compositeInputs = [hdr.createView(), this.sampler, this.depth, { buffer: this.options }, this.occlusion]
     this.final = this.bind(this.compose, ...this.compositeInputs)
   }
-  encode(
-    encoder,
-    view,
-    lights,
-    settings,
-    ssao = false,
-    smoothBloom = false,
-    meshStrength = 0,
-    imageOptions,
-    frameEnd,
-    frameStart,
-  ) {
+  encode(encoder, view, lights, settings, ssao = false, smoothBloom = false, meshStrength = 0, imageOptions, timing) {
     const mapped = meshStrength > 0 && settings[2] === 0 && this.map
     const enableAO = !mapped && ssao && settings[2] !== 1
     const uniforms = [
@@ -797,18 +786,23 @@ export class Renderer {
     uniforms[16] = this.receiverOffset / settings[0]
     this.device.queue.writeBuffer(this.options, 0, new Float32Array(uniforms))
     if (this.image) {
-      this.staticSun?.encode(encoder, this.mesh, this.scene.sun)
+      this.staticSun?.encode(encoder, this.mesh, this.scene.sun, timing)
       const { bounce, contacts, stamp, limit, margin = 0 } = imageOptions
       if (
         this.image.resize(this.canvas.width, this.canvas.height, limit, bounce ? margin : 0) ||
         this.resources?.[1] !== this.image.view
       )
         this.bindLighting(this.image.view)
-      this.image.encode(encoder, this.mesh, uniforms, bounce, contacts, stamp, frameStart)
+      const receivers = timing?.pass('gi')
+      this.image.encode(encoder, this.mesh, uniforms, bounce, contacts, timing?.pass('gi') ?? stamp, receivers)
     }
     const draw = this.activeDraw
+    const drawTime = timing?.pass('draw')
     const main = encoder.beginRenderPass({
-      timestampWrites: this.image ? undefined : frameStart,
+      timestampWrites: drawTime && {
+        querySet: drawTime.querySet,
+        beginningOfPassWriteIndex: drawTime.beginningOfPassWriteIndex,
+      },
       colorAttachments: [
         { view: this.msaa, resolveTarget: this.mips[0], clearValue: [0, 0, 0, 0], loadOp: 'clear', storeOp: 'discard' },
       ],
@@ -860,7 +854,7 @@ export class Renderer {
       this.context.getCurrentTexture().createView(),
       shafts ? this.shafts.compose : this.compose,
       shafts ?? this.final,
-      frameEnd,
+      drawTime && { querySet: drawTime.querySet, endOfPassWriteIndex: drawTime.endOfPassWriteIndex },
     )
   }
 }

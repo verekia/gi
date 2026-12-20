@@ -206,7 +206,7 @@ export class SurfaceBounce {
       receivers.size + bounceUV.size + bounceSize[0] * bounceSize[1] * 8,
     )
   }
-  encode(encoder, bounce) {
+  encode(encoder, bounce, timing) {
     const { lights, mask, period, reset, sun, moving } = this.frame
     if (![1, 2, 4].includes(period)) throw RangeError('Use a one, two or four frame refresh period')
     const sunChanged = sun?.some((v, i) => v !== this.previousSun?.[i])
@@ -223,7 +223,10 @@ export class SurfaceBounce {
     this.config.set([this.count, first, stride, !bounce ? 2 : full || bits.every(x => x === 0xffffffff) ? 1 : 0])
     this.config.set(bits, 4)
     this.device.queue.writeBuffer(this.control, 0, this.config)
-    const pass = encoder.beginComputePass({ label: 'Refresh dirty surface batches' })
+    const pass = encoder.beginComputePass({
+      label: 'Refresh dirty surface batches',
+      timestampWrites: timing?.pass('gi'),
+    })
     pass.setPipeline(this.pipeline)
     pass.setBindGroup(0, this.group)
     pass.dispatchWorkgroups(Math.ceil((this.groups - first) / stride))

@@ -1,3 +1,4 @@
+import { FrameTiming, queriesPerFrame } from '../src/3d/frame-timing.js'
 import { assetStem } from '../src/3d/routes.js'
 import { decodeAPV, lampKey } from '../src/3d/apv.js'
 import { ImageSweep, imageKernels } from '../src/3d/image-sweep.js'
@@ -469,6 +470,13 @@ export function lightingMemory(scene, volume, renderer, emit) {
 }
 
 // Compare the complete GPU frame, from light injection to tone mapping.
+export const lampMethods = ['mesh', 'budget', 'grid', 'off'].map(visibility => ({
+  solver: 'sweep',
+  visibility,
+  budget: 64,
+  adaptive: false,
+}))
+
 // Exclude scene construction, initial caster lists and pipeline compilation.
 export async function benchmarkHybrid(
   count = 128,
@@ -498,9 +506,10 @@ export async function benchmarkHybrid(
     const emit = await LightPass.create(device)
     const lights = citadelLights(count)
     const origins = lights.map(l => l.position.slice())
-    // Reserve the last pair for the first update before warming up.
-    const querySet = device.createQuerySet({ type: 'timestamp', count: 2 * (samples + 1) })
-    const size = 16 * (samples + 1)
+    // Reserve the last slot for the initial lighting update.
+    const countQueries = queriesPerFrame * (samples + 1)
+    const querySet = device.createQuerySet({ type: 'timestamp', count: countQueries })
+    const size = 8 * countQueries
     const resolve = device.createBuffer({ size, usage: GPUBufferUsage.QUERY_RESOLVE | GPUBufferUsage.COPY_SRC })
     const copy = device.createBuffer({ size, usage: GPUBufferUsage.COPY_DST | GPUBufferUsage.MAP_READ })
     const rows = []
@@ -530,6 +539,7 @@ export async function benchmarkHybrid(
       const volume = comparisonVolume(device, kernels, renderer, method, 32, level, emit, imagePipelines, preset)
       await device.queue.onSubmittedWorkDone()
       const setupMs = performance.now() - setupStart
+      const timings = []
       let firstFrameMs
       const frameStart = performance.now()
       for (let i = -6; i < samples; i++) {
@@ -541,12 +551,12 @@ export async function benchmarkHybrid(
             l.position = origins[j].slice()
           })
         const encoder = device.createCommandEncoder()
-        const pair = i === -6 ? samples : i
-        const start = pair < 0 ? undefined : { querySet, beginningOfPassWriteIndex: 2 * pair }
+        const slot = i === -6 ? samples : i
+        const timing = slot < 0 ? undefined : new FrameTiming(querySet, slot)
+        if (timing) timings[slot] = timing
         const drawOnly = volume.baked && i !== -6
-        const imageOnly = image && !renderer.shadows
         if (!drawOnly)
-          encodeLighting(renderer, encoder, volume, lights, view, true, volume.baked ? 0 : 1000 / 60, start)
+          encodeLighting(renderer, encoder, volume, lights, view, true, volume.baked ? 0 : 1000 / 60, timing)
         renderer.encode(
           encoder,
           view,
@@ -556,11 +566,10 @@ export async function benchmarkHybrid(
           true,
           0,
           image ? { bounce: true, contacts: false, limit: 512, margin: method.margin } : null,
-          pair < 0 ? undefined : { querySet, endOfPassWriteIndex: 2 * pair + 1 },
-          drawOnly || imageOnly ? start : undefined,
+          timing,
         )
         if (i === samples - 1) {
-          encoder.resolveQuerySet(querySet, 0, 2 * (samples + 1), resolve, 0)
+          encoder.resolveQuerySet(querySet, 0, countQueries, resolve, 0)
           encoder.copyBufferToBuffer(resolve, 0, copy, 0, size)
         }
         device.queue.submit([encoder.finish()])
@@ -571,10 +580,13 @@ export async function benchmarkHybrid(
       }
       await copy.mapAsync(GPUMapMode.READ)
       const stamps = new BigUint64Array(copy.getMappedRange())
-      const times = Array.from({ length: samples }, (_, i) => Number(stamps[2 * i + 1] - stamps[2 * i]) / 1e6).toSorted(
-        (a, b) => a - b,
-      )
-      const firstGpuMs = Number(stamps[2 * samples + 1] - stamps[2 * samples]) / 1e6
+      const first = timings.pop().read(stamps)
+      const frames = timings.map(timing => timing.read(stamps))
+      const times = frames.map(f => f.frame).toSorted((a, b) => a - b)
+      const median = stage =>
+        frames.every(f => f[stage] === null)
+          ? null
+          : frames.map(f => f[stage] ?? 0).toSorted((a, b) => a - b)[Math.floor(samples / 2)]
       copy.unmap()
       rows.push({
         solver,
@@ -587,7 +599,11 @@ export async function benchmarkHybrid(
         reflections: volume.reflections,
         volumeMiB: volume.bytes / 2 ** 20,
         ...lightingMemory(level, volume, renderer, emit),
-        firstGpuMs,
+        firstGpuMs: first.frame,
+        firstGiMs: first.gi,
+        firstLampMs: first.lamps,
+        giMs: median('gi'),
+        lampMs: median('lamps'),
         downloadBytes,
         probes: volume.probes ? volume.count : undefined,
         setupMs,

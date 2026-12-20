@@ -320,9 +320,10 @@ class SurfaceCache {
       ],
     })
   }
-  encode(encoder, mesh, dt) {
+  encode(encoder, mesh, dt, timing) {
+    const timestampWrites = timing?.pass('lamps')
     if (this.points) {
-      const pass = encoder.beginComputePass({ label: 'Light sorted surface points' })
+      const pass = encoder.beginComputePass({ label: 'Light sorted surface points', timestampWrites })
       pass.setPipeline(this.pipeline)
       pass.setBindGroup(0, this.group)
       pass.dispatchWorkgroups(Math.ceil(this.points.size / 12 / 64))
@@ -334,6 +335,7 @@ class SurfaceCache {
     const smooth = this.ready && dt > 0 && dt < 100
     const pass = encoder.beginRenderPass({
       label: 'Surface lighting',
+      timestampWrites,
       colorAttachments: [
         { view: this.view, loadOp: smooth ? 'load' : 'clear', clearValue: [0, 0, 0, 0], storeOp: 'store' },
       ],
@@ -587,21 +589,22 @@ export class Shadows {
       )
   }
 
-  encode(encoder, mesh, lights, dt = 0, timestampWrites) {
+  encode(encoder, mesh, lights, dt = 0, timing) {
     if (!this.shared && lights.length > this.capacity) throw RangeError('Shadow atlas capacity exceeded')
-    const compute = encoder.beginComputePass({ label: 'Cluster direct lamps', timestampWrites })
+    const compute = encoder.beginComputePass({ label: 'Cluster direct lamps', timestampWrites: timing?.pass('lamps') })
     compute.setPipeline(this.pipelines.cluster)
     compute.setBindGroup(0, this.clusterGroup)
     compute.dispatchWorkgroups(4, 4, 4)
     compute.end()
     if (this.shared) {
       this.updateMotion?.()
-      this.environment?.encode(encoder, mesh)
-      this.cache?.encode(encoder, mesh, dt)
+      this.environment?.encode(encoder, mesh, undefined, timing)
+      this.cache?.encode(encoder, mesh, dt, timing)
       return
     }
     const pass = encoder.beginRenderPass({
       label: 'Lamp shadow atlas',
+      timestampWrites: timing?.pass('lamps'),
       colorAttachments: [],
       depthStencilAttachment: {
         view: this.view,
@@ -668,8 +671,8 @@ export class Shadows {
       }
     }
     pass.end()
-    this.environment?.encode(encoder, mesh)
-    this.cache?.encode(encoder, mesh, this.environment ? 0 : dt)
+    this.environment?.encode(encoder, mesh, undefined, timing)
+    this.cache?.encode(encoder, mesh, this.environment ? 0 : dt, timing)
   }
 
   dispose() {
