@@ -145,10 +145,13 @@
     font-size: 12px;
   }
   #stats {
-    color: var(--muted);
     pointer-events: none;
-  }
-  #stats {
+    color: #f2f3f5;
+    background: #18191ce8;
+    border: 1px solid var(--edge);
+    border-radius: 10px;
+    box-shadow: 0 3px 12px #0002;
+    padding: 8px 12px;
     top: 22px;
     left: 26px;
     gap: 10px;
@@ -156,6 +159,9 @@
       12px ui-monospace,
       monospace;
     font-variant-numeric: tabular-nums;
+  }
+  #rate:empty {
+    display: none;
   }
   #stats b {
     background: #71ddb9;
@@ -395,6 +401,9 @@
     #stats {
       left: 16px;
       top: 14px;
+      gap: 7px;
+      padding: 7px 9px;
+      max-width: calc(100% - 32px);
       font-size: 11px;
     }
     #bar {
