@@ -1,0 +1,107 @@
+# Reciprocal HRC in 3D
+
+Open [the 3D lab](http://127.0.0.1:4173/3d/) after running `bun run dev` from the project root. This experimental extension uses WebGPU and WGSL directly. The 2D playground retains its WebGL fallback.
+
+Drag the model to orbit, pinch or scroll to zoom and drag either orb to move it horizontally. Change its elevation in the side panel. **Animate lights** moves both emitters. The camera can move independently while illumination stays cached. **Voxels** displays the actual solid cells. Toggle **Diffuse bounce** to compare the direct and twice-solved fields.
+
+## Transport
+
+[scene.js](scene.js) emits triangle geometry and a cubic array of source radiance and opacity from the same primitives. The two representations intentionally differ in detail. An arch is a smooth opening in the mesh and a stair-stepped one on the light grid.
+
+[transport.js](transport.js) sweeps along X, Y and Z. Each sweep carries both directions. At span s a path has two integer rises in [−s, s] and a starting position in the transverse plane. Each leaf crosses two half voxels. At every merge the two children divide each odd rise in two equally weighted ways. Combining both transverse dimensions gives one, two or four paths. This implements the basic split rule without the 2D tent filter.
+
+[weights.js](weights.js) integrates the solid-angle density (1 + u² + v²)⁻³ᐟ² over one cube face, normalizes it to 2π/3 steradians, and distributes weights down the hierarchy. [volume.js](volume.js) schedules the passes. The descending shader gathers each child's possible parents and its siblings with the same weights used on ascent. Guard lines absorb rays at the edges. The result is projected into six cosine-weighted RGB lobes per voxel. The optional bounce uses the first solve's incident light and diffuse albedo to form isotropic sources on solid cells, then solves again. It is an approximation to one diffuse reflection.
+
+[render.js](render.js) rasterizes triangle meshes into a multisampled HDR target. It samples the directional field through a linearly filtered 3D texture. Sky fill, contact shading from the depth buffer, bloom and tone mapping are display effects. The lighting-only view removes surface color, sky and contact shading. **SSAO** and **Bloom** have separate switches. The half-resolution SSAO pass reconstructs positions in view space. A 1.05-unit radius rejects distant geometry across silhouettes. Depth-aware upsampling keeps the foreground's occlusion from spreading onto the background. Disabling SSAO skips that pass. Off-screen geometry cannot contribute to SSAO.
+
+## Choosing a game budget
+
+The [live demo](https://reciprocal-hrc.alive-lemur-6345.chatgpt.site/3d/) starts in **Game** at 32³ with one bounce. Change **Ray sampling** without moving the camera to compare illumination. **Animate lights** displays the submitted frame rate. The GPU timer measures the lighting passes alone when timestamp queries are available. The full-screen canvas supports up to 1920 pixels on the longest side.
+
+| Sampling at 32³ | Final span limit | Diffuse prepass limit | Direct | With bounce | Solver memory |
+| --- | ---: | ---: | ---: | ---: | ---: |
+| [Game](https://reciprocal-hrc.alive-lemur-6345.chatgpt.site/3d/?mode=game) | 4 | 2 | 3.5 ms | 5.2 ms | 35 MiB |
+| [Quality](https://reciprocal-hrc.alive-lemur-6345.chatgpt.site/3d/?mode=quality) | 8 | 4 | 6.3 ms | 9.3 ms | 58 MiB |
+| [Full](https://reciprocal-hrc.alive-lemur-6345.chatgpt.site/3d/?mode=full) | 32 | 32 | 15.9 ms | 31.5 ms | 139 MiB |
+
+Numbers are median GPU times from 18 warmed solves per configuration on an Apple M3 in Chrome, using the stone arcade. They exclude light injection, display, mesh drawing and CPU time. Solver memory includes the directional texture but excludes the demo's geometry, static voxel copy and screen targets. Allow for contention when the rest of the game is running. Performance varies with hardware and power state.
+
+An orientation has (N/s)(2s+1)²(N+1)² records per stored span s. Full doubles the span and refines the directions all the way to N, costing O(N⁴). Game and Quality stop refining the angles at a smaller span S. A single invocation joins the last pair of subpaths, marches the entire line in both directions and saves incoming radiance at each block boundary. The shorter levels still use the original reciprocal merges. The sweep covers the whole grid and every voxel is updated on each solve. No previous frame contributes light.
+
+For fixed S the ray work and main buffer sizes grow as O(N³). Each sweep invocation also needs temporary storage for N/S segments. The compiled variants cover 2, 4, 8 and 16 segments per line. The supported grid sizes are 8³, 16³ and 32³. All axes and the two passes reuse the large buffers. The diffuse prepass computes scalar fluence only in opaque voxels. The final pass includes both original sources and reflected light.
+
+A fixed angular grid can miss small faraway sources or produce bands as lights move. Use Quality for small bright lights and Full for reference comparisons. Across the three default 800 × 600 views in the comparison below, Game's mean absolute RGB error versus Full was 0.11–0.57 on a 0–255 scale. Individual components differed by up to 65. Quality's mean was 0.02–0.08, with a peak of 7. These whole-frame statistics include the background and do not measure temporal artifacts. All modes share the limits of coarse voxelization and the six-lobe projection.
+
+## Sweep RC experiment
+
+Choose **Solver → Sweep RC** or open [Sweep RC at Quality](https://reciprocal-hrc.alive-lemur-6345.chatgpt.site/3d/?solver=sweep&mode=quality). Switching solvers keeps the camera, materials, emitters and display settings. Reciprocal HRC remains the default.
+
+[sweep.js](sweep.js) extends the straight/diagonal interpolation in [Jason’s Radiance Sweeping explainer](https://jason.today/src-explainer) to four upstream voxels per slice. The 3D extension splits each of six cube faces into four slope-sign regions. The 24 regions cover eight octants. Each has a tensor product of Gauss–Legendre nodes on [0,1]². We multiply the quadrature weights by (1 + u² + v²)⁻³ᐟ² and normalize the sum to 4π. The nodes and weights here are choices for this prototype. There is no angular prefilter.
+
+Each workgroup follows one direction through all slices. Its two alternating planes of packed RGB occupy 16 KiB of shared memory. Each cell records the arriving radiance before adding its own emission and attenuating the beam. The projection combines up to 96 directions at a time into the same six lobes and fluence used by RHRC. More directions require more dispatches while keeping scratch space fixed. Complexity is proportional to the number of directions times N³. A single workgroup covers a whole slice, so this implementation tops out at 32³.
+
+| Sweep preset | Directions | Bounce prepass | Direct | With bounce | Memory |
+| --- | ---: | ---: | ---: | ---: | ---: |
+| Game | 96 | 96 | 0.98 ms | 1.64 ms | 30 MiB |
+| Quality | 384 | 96 | 3.60 ms | 4.00 ms | 30 MiB |
+| Full | 864 | 384 | 7.54 ms | 9.44 ms | 30 MiB |
+
+These are medians of 18 warmed GPU solves at 32³ on the M3 in Chrome. In the same run RHRC took 5.18, 9.44 and 31.85 ms with bounce. The preset names describe different workloads. In separate four-second 1920 × 1080 runs with moving lights, camera motion, bounce, SSAO and bloom, all three sweep presets averaged 59.8–59.9 completed frames/s. The 95th percentile from queue submission to completion was 9.9, 14.8 and 16.2 ms respectively. These short runs measure this scene and display, without a game's other workloads.
+
+### Where the sweep loses light
+
+The vacuum test uses a single unit emitter in one corner. At each slice a slope u advances one cell with weight u and stays put with weight 1 − u. After r slices the offset has binomial weights. The CPU reference integrates those weights over 128 × 128 samples per region. The table gives relative RMS error in fluence grouped by largest coordinate offset. It isolates directional sampling error. Spatial blur from repeated interpolation is present in both the solution and the reference.
+
+| Angular rule | 1–4 cells | 5–12 | 13–24 | 25–31 |
+| --- | ---: | ---: | ---: | ---: |
+| Game | 3.58% | 43.91% | 104.49% | 145.88% |
+| Quality | 0.02% | 2.34% | 22.12% | 49.22% |
+| Full | <0.01% | 0.04% | 2.51% | 10.28% |
+| Signed, 480 directions | 0.19% | 14.01% | 55.89% | 87.04% |
+
+The signed experiment adds two one-axis refinements and subtracts the double-counted coarse estimate, Q₂×₄ + Q₄×₂ − Q₂×₂. The GPU preserves signed contributions until the last batch and clamps final light to zero from below. This tests signed integration weights only. It leaves the transport recurrence unchanged and does not implement a Galerkin moment solver. It lost to Quality at every tested distance, so it remains in the benchmark.
+
+For these three default views Quality is a useful starting point. Over 99% of RGB components were within two levels of Sweep Full at 800 × 600 with bounce. The largest difference was 10 out of 255. Game differed by up to 58. The comparison includes the background. Use Full to inspect distant compact sources. A dense sweep can still soften shadows because each step spreads light across adjacent cells.
+
+## Integrating with a WebGPU game
+
+Create pipelines and allocate buffers once. Supply a GPUDevice shared by the game and the solver.
+
+```js
+import { Volume, createKernels, sampling } from './3d/volume.js'
+
+const n = 32
+const kernels = await createKernels(device)
+const lighting = new Volume(device, kernels, n, sampling('game', n))
+
+function frame(worldChanged) {
+  const encoder = device.createCommandEncoder()
+  if (worldChanged) {
+    voxelize(encoder, lighting.cells, lighting.albedo)
+    lighting.encodeGPU(encoder, true)
+  }
+  drawScene(encoder, lighting.view)
+  device.queue.submit([encoder.finish()])
+}
+```
+
+Use `sampling('quality', n, 'sweep')` to select the alternative solver. The game supplies `voxelize` and `drawScene`. Solve on the first frame and when geometry, materials or lights change. Camera-only frames can reuse the view. Both input buffers are storage arrays of N³ `vec4f` values indexed by x + N(y + Nz). Cells store nonnegative linear source RGB and opacity. Albedo stores linear diffuse RGB, with the fourth component unused. Opaque black cells reflect when bounce is enabled. The solver writes secondary emission into a separate buffer and preserves the inputs. The demo's [LightPass](lights.js) uploads static solids and albedo once per scene, then sends 64 bytes of emitter data per lighting update.
+
+The output is a filterable rgba16float 3D texture shaped N × N × 6N. Its Z slabs contain +X, −X, +Y, −Y, +Z and −Z in that order. See the `lighting` function in [render.js](render.js) for filtering, edge clamping and normal weighting. Use `lighting.dispose()` when replacing the volume. The caller owns the device. The standalone constructor defaults to Full when the sampling argument is omitted.
+
+## Reproducing the measurements
+
+Run `bun run test` in the project root. Open [GPU checks](http://127.0.0.1:4173/tests/gpu.html) for vacuum, symmetry, source swaps, barriers, moving geometry, GPU injection, bounce and history tests. Run this in the console of that page for solve timings and rendered image comparisons.
+
+```js
+const {benchmark3d, compare3d, compareDistance} = await import('./benchmark3d.js')
+for (const mode of ['game', 'quality', 'full']) {
+  for (const bounce of [false,true]) console.table(await benchmark3d(32,bounce,18,mode))
+}
+console.table(await compare3d())
+for (const mode of ['game','quality','full']) {
+  for (const bounce of [false,true]) console.table(await benchmark3d(32,bounce,18,mode,'sweep'))
+}
+console.table(await compare3d('sweep'))
+console.table(await compareDistance())
+```

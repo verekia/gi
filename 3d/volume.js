@@ -1,0 +1,202 @@
+import { solidAngles } from './weights.js'
+import { sweep, directions, scheduleSweep } from './sweep.js'
+import { transport } from './transport.js'
+
+const resolve = `
+struct Irradiance { faces:array<vec4f,6> }
+@group(0) @binding(0) var<storage,read> field:array<Irradiance>;
+@group(0) @binding(1) var<storage,read> cells:array<vec4f>;
+@group(0) @binding(2) var<storage,read> albedo:array<vec4f>;
+@group(0) @binding(3) var atlas:texture_storage_3d<rgba16float, write>;
+@group(0) @binding(4) var<storage,read_write> reflected:array<vec4f>;
+
+@compute @workgroup_size(64)
+fn bounce(@builtin(global_invocation_id) id:vec3u) {
+  let i = id.x;
+
+  // An opaque voxel is a small isotropic secondary source. The 2pi
+  // normalization approximates incident energy on its exposed hemisphere.
+  let c = cells[i];
+  if (c.a==1 && all(c.rgb==vec3f(0))) {
+    let f = field[i];
+    let phi = vec3f(f.faces[0].w,f.faces[1].w,f.faces[2].w);
+    reflected[i] = vec4f(albedo[i].rgb*phi/6.2831853,1);
+  } else { reflected[i] = c; }
+}
+
+@compute @workgroup_size(4,4,4)
+fn publish(@builtin(global_invocation_id) id:vec3u) {
+  let n = textureDimensions(atlas).x;
+  let idx = id.x+n*(id.y+n*id.z);
+  for (var i=0u; i<6u; i++) {
+    textureStore(atlas,vec3i(id+vec3u(0,0,i*n)),field[idx].faces[i]);
+  }
+}
+`
+
+async function pipelines(device,code,entries) {
+  const module = device.createShaderModule({code})
+  const info = await module.getCompilationInfo()
+  const errors = info.messages.filter(m=>m.type==='error')
+  if (errors.length) throw Error(errors.map(m=>m.lineNum+' '+m.message).join('\n'))
+  const pairs = await Promise.all(entries.map(async entryPoint=>[entryPoint,
+    await device.createComputePipelineAsync({label:entryPoint,layout:'auto',compute:{module,entryPoint}})]))
+  return Object.fromEntries(pairs)
+}
+
+export async function createKernels(device) {
+  return {...await pipelines(device,transport,['leaves','ascend','fused2','fused4','fused8','fused16','descend','project','irradiate']),
+          ...await pipelines(device,sweep,['trace','gather']),
+          ...await pipelines(device,resolve,['bounce','publish'])}
+}
+
+// Keep spatial resolution independent of the angular sampling budget.
+// The library defaults to the original full hierarchy.
+export function sampling(mode,n,algorithm='rhrc') {
+  if (algorithm==='sweep') {
+    const order={game:2,quality:4,full:6}[mode]
+    if (!order) throw RangeError('Unknown sweep mode')
+    return {order}
+  }
+  if (algorithm!=='rhrc') throw RangeError('Unknown lighting solver')
+  switch(mode) {
+    case 'game': return {cap:4,firstCap:2}
+    case 'quality': return {cap:8,firstCap:4}
+    case 'full': return {cap:n,firstCap:n}
+    default: throw RangeError('Unknown lighting mode')
+  }
+}
+
+export class Volume {
+  constructor(device, kernels, n, {cap=n, firstCap=cap, order, quadrature=directions}={}) {
+    if (![8,16,32].includes(n)) throw RangeError('Supported grid sides are 8, 16 and 32')
+    if (![2,4,8,16,32].includes(cap) || cap>n) throw RangeError('Invalid span cap')
+    if (![2,4,8,16,32].includes(firstCap) || firstCap>cap) throw RangeError('Invalid bounce cap')
+    if (order!==undefined && ![2,4,6].includes(order)) throw RangeError('Invalid sweep order')
+    this.order=order
+    this.quadrature=quadrature
+    this.n = n
+    this.cap = cap
+    this.firstCap = firstCap
+    this.device = device
+    this.buffers = []
+    const {STORAGE,UNIFORM,COPY_DST,COPY_SRC} = GPUBufferUsage
+    const alloc = (label,size,usage=STORAGE)=>{
+      const buffer = device.createBuffer({label,size,usage})
+      this.buffers.push(buffer)
+      return buffer
+    }
+    this.cells = alloc('Sources and opacity',n**3*16,STORAGE|COPY_DST)
+    const reflected = alloc('Secondary sources',n**3*16)
+    this.albedo = alloc('Diffuse albedo',n**3*16,STORAGE|COPY_DST)
+    this.field = alloc('Directional lighting',n**3*96,STORAGE|COPY_SRC)
+    this.atlas = device.createTexture({size:[n,n,n*6],dimension:'3d',format:'rgba16float',
+      usage:GPUTextureUsage.TEXTURE_BINDING|GPUTextureUsage.STORAGE_BINDING})
+    this.view = this.atlas.createView()
+    const step = (name,buffers,groups)=>{
+      const pipeline = kernels[name]
+      const entries = Object.entries(buffers).map(([key,b])=>({
+        binding:+key,resource:b===this.view?b:{buffer:b}
+      }))
+      const bindings = device.createBindGroup({layout:pipeline.getBindGroupLayout(0),entries})
+      return pass=>{
+        pass.setPipeline(pipeline)
+        pass.setBindGroup(0,bindings)
+        pass.dispatchWorkgroups(...groups)
+      }
+    }
+    if (order) scheduleSweep(this,order,reflected,alloc,step)
+    else this.scheduleHierarchy(reflected,alloc,step)
+    this.bounce = step('bounce',{0:this.field,1:this.cells,2:this.albedo,4:reflected},[n**3/64])
+    this.publish = step('publish',{0:this.field,3:this.view},[n/4,n/4,n/4])
+    this.bytes = this.buffers.reduce((acc,b)=>acc+b.size,0)+n**3*6*8
+  }
+
+  scheduleHierarchy(reflected,alloc,step) {
+    const {device,n,cap,firstCap}=this
+    const {STORAGE,UNIFORM,COPY_DST}=GPUBufferUsage
+    const top=Math.min(cap,n/2)
+    const levels = solidAngles(n)
+    const offsets = new Map()
+    const table = []
+    for (const [s,weights] of levels) {
+      offsets.set(s,table.length)
+      table.push(...weights)
+    }
+    const angles = alloc('Solid angles',table.length*4,STORAGE|COPY_DST)
+    device.queue.writeBuffer(angles,0,new Float32Array(table))
+
+    const bytes = s=>16*(n/s)*(n+1)**2*(2*s+1)**2
+    const rays = new Map()
+    for (let s=1; s<cap; s*=2) rays.set(s,alloc('Rays '+s,bytes(s)))
+    const scratch = [alloc('Incoming A',bytes(top)),alloc('Incoming B',bytes(top/2))]
+    // A sweep at span s finishes the outgoing and incoming paths in one
+    // dispatch. Smaller spans still use the original reciprocal hierarchy.
+    // All orientations and both lighting passes share the same scratch.
+    const schedule=(limit,projection,source)=>{
+      const steps=[]
+      for (let axis=0;axis<3;axis++) {
+        const add = (name,s,buffers,angleSpan=s)=>{
+          const params = alloc(name,16,UNIFORM|COPY_DST)
+          device.queue.writeBuffer(params,0,new Int32Array([n,axis,s,offsets.get(angleSpan)]))
+          const groups = name===projection ? [Math.ceil(n*n/64),1,n]
+            : [Math.ceil((n+1)**2/64),(2*s+1)**2,name.startsWith('fused')?1:n/s]
+          steps.push(step(name,{0:params,...buffers},groups))
+        }
+        add('leaves',1,{1:source,4:rays.get(1)})
+        for (let s=2;s<limit;s*=2) add('ascend',s,{3:rays.get(s/2),4:rays.get(s)})
+        let dest = 0
+        if (limit<n) {
+          add('fused'+(n/limit),limit,{2:angles,3:rays.get(limit/2),4:scratch[0]})
+          dest = 1
+        }
+        for (let s=limit/2;s>=1;s/=2) {
+          add('descend',s,{2:angles,3:rays.get(s),4:scratch[dest],5:scratch[1-dest]},s*2)
+          dest = 1-dest
+        }
+        add(projection,1,{1:source,2:angles,5:scratch[1-dest],6:this.field})
+      }
+      return steps
+    }
+    this.steps = schedule(cap,'project',this.cells)
+    this.prepass = schedule(firstCap,'irradiate',this.cells)
+    this.indirect = schedule(cap,'project',reflected)
+  }
+
+  encode(encoder,scene,bounce=false,timestampWrites) {
+    this.device.queue.writeBuffer(this.cells,0,scene.cells)
+    if (bounce) this.device.queue.writeBuffer(this.albedo,0,scene.albedo)
+    return this.encodeGPU(encoder,bounce,timestampWrites)
+  }
+
+  // The caller can produce cells and albedo on this same encoder. Both
+  // inputs remain intact after a bounce. No queue submit or readback here.
+  encodeGPU(encoder,bounce=false,timestampWrites) {
+    const pass = encoder.beginComputePass({label:this.order?'3D Sweep':'3D RHRC',timestampWrites})
+    if (bounce) {
+      for (const step of this.prepass) step(pass)
+      this.bounce(pass)
+    }
+    for (const step of bounce ? this.indirect : this.steps) step(pass)
+    this.publish(pass)
+    pass.end()
+    return this.view
+  }
+
+  async read() {
+    const {device,field} = this
+    const copy = device.createBuffer({size:field.size,usage:GPUBufferUsage.COPY_DST|GPUBufferUsage.MAP_READ})
+    const encoder = device.createCommandEncoder()
+    encoder.copyBufferToBuffer(field,0,copy,0,field.size)
+    device.queue.submit([encoder.finish()])
+    try {
+      await copy.mapAsync(GPUMapMode.READ)
+      return new Float32Array(copy.getMappedRange().slice(0))
+    } finally { copy.destroy() }
+  }
+
+  dispose() {
+    for (const b of this.buffers) b.destroy()
+    this.atlas.destroy()
+  }
+}

@@ -10,6 +10,7 @@ import { surface, scenes, pegboard, paintLayer } from '../src/scenes.js'
 import { createRasterPipeline, gpuSurface } from '../src/raster.js'
 import { energy } from './energy.js'
 import { checkBundles } from './bundles.js'
+import { checkVolume } from './volume.js'
 const log = document.querySelector('#log')
 function check(name, ok) {
   log.textContent += (ok ? 'PASS ' : 'FAIL ') + name + '\n'
@@ -131,6 +132,7 @@ if (await navigator.gpu?.requestAdapter()) {
   await compare(256)
   await compare(512)
   await checkBundles(check)
+  await checkVolume(check)
 } else log.textContent += 'SKIP WebGPU unsupported\n'
 
 log.textContent += 'Done'

@@ -1,0 +1,122 @@
+import {LightPass} from '../3d/lights.js'
+import {createKernels,Volume,sampling} from '../3d/volume.js'
+import {buildScene} from '../3d/scene.js'
+
+export async function checkVolume(check) {
+  const adapter=await navigator.gpu.requestAdapter()
+  const device=await adapter.requestDevice()
+  device.pushErrorScope('validation')
+  try {
+    const kernels=await createKernels(device)
+    for (const mode of ['game','quality','full']) {
+      for(const algorithm of ['rhrc','sweep']) {
+        await checkMode(device,kernels,16,mode,algorithm,(name,ok)=>check(algorithm+' '+mode+' '+name,ok))
+      }
+    }
+    for(const algorithm of ['rhrc','sweep']) {
+      await checkGameInput(device,kernels,algorithm,(name,ok)=>check(algorithm+' '+name,ok))
+    }
+    check('3D GPU validation',!await device.popErrorScope())
+  } finally {
+    device.destroy()
+  }
+}
+
+async function checkMode(device,kernels,n,mode,algorithm,check) {
+  const solver=new Volume(device,kernels,n,sampling(mode,n,algorithm))
+  const cells=new Float32Array(n**3*4)
+  const index=(x,y,z)=>x+n*(y+n*z)
+  const solve=async(scene={cells},bounce=false)=>{
+    const encoder=device.createCommandEncoder()
+    solver.encode(encoder,scene,bounce)
+    device.queue.submit([encoder.finish()])
+    return solver.read()
+  }
+  check('3D vacuum',(await solve()).every(x=>x===0))
+  const c=index(7,7,7)
+  cells.set([1,0,0,1],4*c)
+  const f=await solve()
+  const adjacent=[1,n,n*n].map(offset=>f[(c+offset)*24+3])
+  check('3D equivalent axes',adjacent[0]>0 && Math.max(...adjacent)-Math.min(...adjacent)<1e-5)
+  for(const [axis,offset] of [1,n,n*n].entries()) {
+    const face=(c+offset)*24+axis*8
+    check('3D facing lobe '+axis,f[face+4]>f[face])
+  }
+  for(const [a,b] of [[index(2,4,3),index(11,9,8)],[index(4,4,2),index(5,3,11)],[index(3,2,4),index(5,13,9)]]) {
+    cells.fill(0)
+    cells.set([1,0,0,1],4*a)
+    cells.set([0,1,0,1],4*b)
+    const field=await solve()
+    const ab=field[b*24+3],ba=field[a*24+7]
+    check('3D reciprocal transfer '+a+' to '+b,ab>0 && Math.abs(ba/ab-1)<.003)
+  }
+  for (const stride of [1,n,n*n]) {
+    cells.fill(0)
+    for(let i=0;i<n**3;i++) if(Math.floor(i/stride)%n===8) cells[i*4+3]=1
+    cells.set([1,0,0,1],4*c)
+    const wall=await solve()
+    let leak=0
+    for(let i=0;i<n**3;i++) if(Math.floor(i/stride)%n>8) leak=Math.max(leak,wall[24*i+3])
+    check('3D opaque plane, stride '+stride,leak===0 && wall[(c-stride)*24+3]>0)
+  }
+  const scene=buildScene('arcade',n)
+  scene.update([{position:[10,6,16],color:[32,5,.5],radius:1.1}])
+  const direct=await solve(scene), bounce=await solve(scene,true)
+  check('3D diffuse bounce adds light',bounce.every(x=>Number.isFinite(x)&&x>=0) &&
+    bounce.some((v,i)=>v>direct[i]+.01))
+  const again=await solve(scene)
+  check('3D bounce has no frame history',again.every((v,i)=>v===direct[i]))
+  solver.dispose()
+}
+
+async function checkGameInput(device,kernels,algorithm,check) {
+  const n=32
+  const volume=new Volume(device,kernels,n,sampling('game',n,algorithm))
+  const scene=buildScene('arcade',n)
+  const lights=[{position:[10.5,6,16],radius:1,color:[20,5,1]},
+                {position:[21,11,17],radius:1,color:[1,5,20]}]
+  const emit=await LightPass.create(device)
+  emit.setScene(scene,volume)
+  const solve=async(cpu,bounce,move=true)=>{
+    const encoder=device.createCommandEncoder()
+    if (cpu) {
+      scene.update(lights)
+      volume.encode(encoder,scene,bounce)
+    } else {
+      if (move) emit.encode(encoder,lights)
+      volume.encodeGPU(encoder,bounce)
+    }
+    device.queue.submit([encoder.finish()])
+    return volume.read()
+  }
+  const direct=await solve(false,false)
+  const indirect=await solve(false,true,false)
+  const repeat=await solve(false,false,false)
+  check('3D GPU source buffers survive a bounce',direct.every((x,i)=>x===repeat[i]))
+  const cpu=await solve(true,true)
+  check('3D GPU light injection matches CPU',cpu.every((x,i)=>Math.abs(x-indirect[i])<.003))
+  lights[0].position=[9,8,20]
+  const moved=await solve(false,true)
+  check('3D moving source updates lighting',moved.some((x,i)=>Math.abs(x-indirect[i])>1))
+  for (const light of lights) light.color=[0,0,0]
+  const off=await solve(false,true)
+  check('3D no stale light after blackout',off.every(x=>x===0))
+  // Simulate a door opening on the GPU between frames. Only modify the
+  // blocking plane. Neither the source nor the rest of the grid changes.
+  const i=n/2+n*(n/2)
+  const cells=new Float32Array(n**3*4)
+  cells.set([1,0,0,1],4*(i+6*n*n))
+  const plane=16*n*n
+  for(let j=0;j<n*n;j++) cells[(16*n*n+j)*4+3]=1
+  device.queue.writeBuffer(volume.cells,0,cells)
+  const closed=await solve(false,false,false)
+  const encoder=device.createCommandEncoder()
+  encoder.clearBuffer(volume.cells,plane*16,n*n*16)
+  volume.encodeGPU(encoder)
+  device.queue.submit([encoder.finish()])
+  const open=await volume.read()
+  const probe=(i+25*n*n)*24+3
+  check('3D same-frame response to moving geometry',closed[probe]===0 && open[probe]>0)
+  emit.dispose()
+  volume.dispose()
+}

@@ -1,0 +1,309 @@
+import { spheres } from './scene.js'
+
+const geometry = `
+struct View {
+  eye:vec4f, right:vec4f, up:vec4f, forward:vec4f,
+  sun:vec4f, sunColor:vec4f, moon:vec4f, moonColor:vec4f,
+  params:vec4f,
+}
+@group(0) @binding(0) var<uniform> v:View;
+@group(0) @binding(1) var light:texture_3d<f32>;
+@group(0) @binding(2) var linearSampler:sampler;
+struct Vertex {
+  @builtin(position) clip:vec4f,
+  @location(0) world:vec3f,
+  @location(1) normal:vec3f,
+  @location(2) material:vec3f,
+}
+@vertex fn vertex(@location(0) pos:vec3f, @location(1) normal:vec3f, @location(2) m:vec3f) -> Vertex {
+  var p = pos;
+  if (m.r<0) {
+    let l = select(v.sun,v.moon,m.r < -1.5);
+    p = l.xyz + l.w*pos;
+  }
+  let delta = p-v.eye.xyz;
+  let z = dot(delta,v.forward.xyz);
+  let clip = vec4f(dot(delta,v.right.xyz)*v.right.w,dot(delta,v.up.xyz)*v.up.w,
+    (z-4.0)*160.0/156.0,z);
+  return Vertex(clip,p,normal,m);
+}
+fn sampleFace(p:vec3f, face:i32) -> vec3f {
+  return textureSampleLevel(light,linearSampler,vec3f(p.xy,(p.z+f32(face))/6),0).rgb;
+}
+fn lighting(p:vec3f, n:vec3f) -> vec3f {
+  let halfTexel = 0.5/v.params.x;
+  let uv = clamp(p/32+n*halfTexel*1.2,vec3f(halfTexel),vec3f(1-halfTexel));
+  let sq = n*n;
+  return sq.x*sampleFace(uv,select(1,0,n.x>0)) +
+         sq.y*sampleFace(uv,select(3,2,n.y>0)) +
+         sq.z*sampleFace(uv,select(5,4,n.z>0));
+}
+fn hash(p:vec3f) -> f32 {
+  var q = fract(p*.1031);
+  q += dot(q,q.yzx+33.33);
+  return fract((q.x+q.y)*q.z);
+}
+@fragment fn material(i:Vertex) -> @location(0) vec4f {
+  let n = normalize(i.normal);
+  if (i.material.r < 0) {
+    let c = select(v.sunColor,v.moonColor,i.material.r < -1.5).rgb;
+    let facing = clamp(dot(n,normalize(v.eye.xyz-i.world)),0.0,1.0);
+    if (all(c==vec3f(0))) { discard; }
+    return vec4f(c*(0.6+0.4*facing)+vec3f(2.5*pow(facing,3)),1);
+  }
+  let indirect = lighting(i.world,n)/3.14159265;
+  let sky = 0.15+0.68*max(0.0,dot(n,normalize(vec3f(-.4,1,.3))))+0.15*n.y;
+  let base = vec3f(.17,.21,.3)*sky;
+  let grain = 0.94+0.12*hash(floor(i.world*15));
+  let surface = i.material*grain;
+  var rgb = surface*(indirect+base);
+  if (v.params.z==1) { rgb = indirect; }
+  return vec4f(rgb*v.params.y,1);
+}
+`
+const screen = `
+struct Screen { @builtin(position) clip:vec4f, @location(0) uv:vec2f }
+@vertex fn triangle(@builtin(vertex_index) i:u32) -> Screen {
+  let uv = vec2f(f32((i<<1u)&2u),f32(i&2u));
+  return Screen(vec4f(uv*vec2f(2,-2)+vec2f(-1,1),0,1),uv);
+}
+@group(0) @binding(0) var tex:texture_2d<f32>;
+@group(0) @binding(1) var linearSampler:sampler;
+@group(0) @binding(2) var depth:texture_depth_multisampled_2d;
+@group(0) @binding(3) var<uniform> options:array<vec4f,9>;
+
+@fragment fn reduce(i:Screen) -> @location(0) vec4f {
+  let d = 0.9/vec2f(textureDimensions(tex));
+  let u = i.uv;
+  return 0.25*(textureSampleLevel(tex,linearSampler,u+d,0)+textureSampleLevel(tex,linearSampler,u-d,0)+
+    textureSampleLevel(tex,linearSampler,u+vec2f(d.x,-d.y),0)+textureSampleLevel(tex,linearSampler,u+vec2f(-d.x,d.y),0));
+}
+@group(0) @binding(4) var occlusion:texture_2d<f32>;
+fn zAt(p:vec2i) -> f32 {
+  let size = vec2i(textureDimensions(depth));
+  let z = textureLoad(depth,clamp(p,vec2i(0),size-1),0);
+  return 640.0/(160-156*z);
+}
+
+// Reconstruct positions in eye space (positive Z into the scene). Use
+// the closer depth on either side of a discontinuity to estimate slope.
+fn positionAt(p:vec2i,size:vec2f) -> vec3f {
+  let xy = (2*(vec2f(p)+.5)/size-1)/vec2f(options[1].w,options[2].w);
+  return vec3f(xy,1)*zAt(p);
+}
+fn tangent(a:vec3f,b:vec3f) -> vec3f {
+  return select(a,b,abs(a.z)>abs(b.z));
+}
+
+// Half resolution, with a fixed world-space radius. Only samples in
+// front of the surface plane and inside the sphere can occlude it.
+@fragment fn ssao(i:Screen) -> @location(0) vec2f {
+  let size = vec2i(textureDimensions(depth));
+  let p = min(2*vec2i(i.clip.xy)+1,size-1);
+  let pos = positionAt(p,vec2f(size));
+  if (pos.z>155) { return vec2f(1,pos.z); }
+  let ex = vec2i(1,0);
+  let ey = vec2i(0,1);
+  let dx = tangent(pos-positionAt(p-ex,vec2f(size)),positionAt(p+ex,vec2f(size))-pos);
+  let dy = tangent(pos-positionAt(p-ey,vec2f(size)),positionAt(p+ey,vec2f(size))-pos);
+  let normal = normalize(cross(dy,dx));
+  const radius = 1.05;
+  const taps = 20;
+  let pixels = radius*options[2].w*f32(size.y)*.5/pos.z;
+  // A stable per-pixel rotation breaks up the old fixed radial bands.
+  let phase = fract(52.982*fract(dot(i.clip.xy,vec2f(.06711,.00584))));
+  var dir = vec2f(cos(6.283185*phase),sin(6.283185*phase));
+  var sum = 0.0;
+  for (var t=0;t<taps;t++) {
+    let r = (f32(t)+.5)/f32(taps);
+    let q = p+vec2i(round(dir*max(1.0,pixels*r)));
+    dir = vec2f(-.737369*dir.x-.67549*dir.y,.67549*dir.x-.737369*dir.y);
+    if (any(q<vec2i(0)) || any(q>=size)) { continue; }
+    let delta = positionAt(q,vec2f(size))-pos;
+    let d2 = dot(delta,delta);
+    let falloff = max(0.0,1-d2/(radius*radius));
+    let cosine = max(0.0,dot(normal,delta)-.012)*inverseSqrt(max(d2,.0001));
+    sum += cosine*falloff*falloff;
+  }
+  return vec2f(1-min(.55,2.6*sum/f32(taps)),pos.z);
+}
+
+// Reconstruct at full resolution without filtering foreground occlusion
+// across silhouettes. A pixel with no compatible neighbors stays lit.
+fn contact(pixel:vec2f) -> f32 {
+  let z = zAt(vec2i(pixel));
+  let uv = (pixel-1.5)*.5;
+  let center = vec2i(round(uv));
+  let size = vec2i(textureDimensions(occlusion));
+  var total = 0.0;
+  var weight = 0.0;
+  for (var y=-1;y<=1;y++) {
+    for (var x=-1;x<=1;x++) {
+      let q = center+vec2i(x,y);
+      let sample = textureLoad(occlusion,clamp(q,vec2i(0),size-1),0).rg;
+      let diff = vec2f(q)-uv;
+      let w = max(0.0,1-.32*dot(diff,diff))*(1-smoothstep(.04,.24,abs(sample.g-z)));
+      total += sample.r*w;
+      weight += w;
+    }
+  }
+  return (total+.001)/(weight+.001);
+}
+fn film(x:vec3f) -> vec3f {
+  let a = x*(2.51*x+.03)/(x*(2.43*x+.59)+.14);
+  return pow(clamp(a,vec3f(0),vec3f(1)),vec3f(1.0/2.2));
+}
+@fragment fn compose(i:Screen) -> @location(0) vec4f {
+  let settings = options[8];
+  let pixel = textureLoad(tex,vec2i(i.clip.xy),0);
+  let u = i.uv;
+  var base = pixel.rgb;
+  if (pixel.a>0 && options[0].w>0) { base *= contact(i.clip.xy); }
+  var glow = vec3f(0);
+  if (settings.w>0) {
+    glow = .11*textureSampleLevel(tex,linearSampler,u,3).rgb+
+             .12*textureSampleLevel(tex,linearSampler,u,4).rgb+
+             .15*textureSampleLevel(tex,linearSampler,u,5).rgb+
+             .16*textureSampleLevel(tex,linearSampler,u,6).rgb;
+  }
+  let vignette = dot(u-.5,u-.5);
+  let bg = vec3f(.009,.011,.017)*exp(-4*vignette);
+  let color = base+settings.w*glow+bg*(1-pixel.a);
+  let noise = fract(52.982*fract(dot(i.clip.xy,vec2f(.06711,.00584))))-.5;
+  return vec4f(film(color)+noise*.009,1);
+}
+`
+
+const normalize = v=>v.map(x=>x/Math.hypot(...v))
+const dot = (v,w)=>v.reduce((s,x,i)=>s+x*w[i],0)
+const cross = ([x,y,z],[a,b,c])=>[y*c-z*b,z*a-x*c,x*b-y*a]
+const sub = (a,b)=>a.map((v,i)=>v-b[i])
+
+// The same camera basis drives the vertex shader and pointer picking.
+export function camera(yaw,pitch,distance,aspect) {
+  const forward = [-Math.sin(yaw)*Math.cos(pitch),-Math.sin(pitch),-Math.cos(yaw)*Math.cos(pitch)]
+  const right = normalize(cross(forward,[0,1,0]))
+  const up = cross(right,forward)
+  const eye = sub([16,7.3,16],forward.map(x=>x*distance))
+  const fy = 2.36*Math.min(1,aspect/1.17)
+  const fx = fy/aspect
+  return {
+    data:[...eye,0,...right,fx,...up,fy,...forward,0],
+    project(pos) {
+      const v=sub(pos,eye), z=dot(v,forward)
+      return [fx*dot(v,right)/z,fy*dot(v,up)/z]
+    },
+    plane(x,y,height) {
+      const ray = forward.map((v,i)=>v+x*right[i]/fx+y*up[i]/fy)
+      const t=(height-eye[1])/ray[1]
+      return t>0 ? eye.map((v,i)=>v+ray[i]*t) : null
+    }
+  }
+}
+
+export class Renderer {
+  static async create(device,canvas) {
+    const renderer = new Renderer()
+    renderer.device=device
+    renderer.canvas=canvas
+    const format = navigator.gpu.getPreferredCanvasFormat()
+    renderer.context=canvas.getContext('webgpu')
+    renderer.context.configure({device,format,alphaMode:'opaque'})
+    const module=device.createShaderModule({code:geometry})
+    const post=device.createShaderModule({code:screen})
+    for (const shader of [module,post]) {
+      const {messages} = await shader.getCompilationInfo()
+      for (const m of messages) if(m.type==='error') throw Error(m.lineNum+' '+m.message)
+    }
+    const hdr = 'rgba16float'
+    const fullscreen=(entryPoint,format)=>device.createRenderPipelineAsync({
+      layout:'auto',vertex:{module:post,entryPoint:'triangle'},
+      fragment:{module:post,entryPoint,targets:[{format}]}
+    })
+    const attributes=[0,1,2].map(i=>({shaderLocation:i,offset:12*i,format:'float32x3'}))
+    renderer.draw=await device.createRenderPipelineAsync({
+      layout:'auto',vertex:{module,entryPoint:'vertex',buffers:[{arrayStride:36,attributes}]},
+      fragment:{module,entryPoint:'material',targets:[{format:hdr}]},
+      depthStencil:{format:'depth24plus',depthWriteEnabled:true,depthCompare:'less'},
+      multisample:{count:4}
+    })
+    renderer.reduce=await fullscreen('reduce',hdr)
+    renderer.ao=await fullscreen('ssao','rg16float')
+    renderer.compose=await fullscreen('compose',format)
+    renderer.options=device.createBuffer({size:144,usage:GPUBufferUsage.UNIFORM|GPUBufferUsage.COPY_DST})
+    renderer.sampler=device.createSampler({magFilter:'linear',minFilter:'linear'})
+    renderer.balls=renderer.upload(spheres())
+    return renderer
+  }
+
+  bind(pipeline,...resources) {
+    const entries = resources.map((resource,binding)=>({binding,resource}))
+    return this.device.createBindGroup({layout:pipeline.getBindGroupLayout(0),entries})
+  }
+  upload(data) {
+    const buf=this.device.createBuffer({size:data.byteLength,usage:GPUBufferUsage.VERTEX,mappedAtCreation:true})
+    new Float32Array(buf.getMappedRange()).set(data)
+    buf.unmap()
+    return buf
+  }
+  setScene(scene,volume) {
+    this.mesh?.destroy()
+    this.voxels?.destroy()
+    this.mesh=this.upload(scene.mesh)
+    this.voxels=this.upload(scene.voxels)
+    this.group=this.bind(this.draw,{buffer:this.options},volume.view,this.sampler)
+  }
+  resize() {
+    const {device,canvas}=this
+    const limit=document.fullscreenElement ? 1920 : 1500
+    const dpr=Math.min(devicePixelRatio,1.75,limit/Math.max(canvas.clientWidth,canvas.clientHeight))
+    const size=[canvas.clientWidth,canvas.clientHeight].map(v=>Math.max(64,Math.round(v*dpr)))
+    if (this.msaa && size[0]===canvas.width && size[1]===canvas.height) return
+    ;[canvas.width,canvas.height]=size
+    for (const t of this.targets??[]) t.destroy()
+    this.targets=[]
+    const texture=(format,sampleCount,mipLevelCount=1,extent=size)=>{
+      const t=device.createTexture({size:extent,format,sampleCount,mipLevelCount,
+        usage:GPUTextureUsage.RENDER_ATTACHMENT|GPUTextureUsage.TEXTURE_BINDING})
+      this.targets.push(t)
+      return t
+    }
+    this.msaa=texture('rgba16float',4).createView()
+    this.depth=texture('depth24plus',4).createView()
+    const hdr=texture('rgba16float',1,7)
+    this.mips=Array.from({length:7},(_,baseMipLevel)=>hdr.createView({baseMipLevel,mipLevelCount:1}))
+    this.blur=this.mips.slice(0,-1).map(view=>this.bind(this.reduce,view,this.sampler))
+    this.occlusion=texture('rg16float',1,1,size.map(x=>Math.ceil(x/2))).createView()
+    this.aoGroup=this.device.createBindGroup({layout:this.ao.getBindGroupLayout(0),entries:[
+      {binding:2,resource:this.depth},{binding:3,resource:{buffer:this.options}}
+    ]})
+    this.final=this.bind(this.compose,hdr.createView(),this.sampler,this.depth,{buffer:this.options},this.occlusion)
+  }
+  encode(encoder,view,lights,settings,ssao=true) {
+    const enableAO=ssao && settings[2]!==1
+    const uniforms=[...view.data,...lights.flatMap(l=>[...l.position,l.radius,...l.color,0]),...settings]
+    uniforms[3]=Number(enableAO) // eye.w is unused by geometry
+    this.device.queue.writeBuffer(this.options,0,new Float32Array(uniforms))
+    const main=encoder.beginRenderPass({
+      colorAttachments:[{view:this.msaa,resolveTarget:this.mips[0],clearValue:[0,0,0,0],loadOp:'clear',storeOp:'discard'}],
+      depthStencilAttachment:{view:this.depth,depthClearValue:1,depthLoadOp:'clear',depthStoreOp:'store'}
+    })
+    main.setPipeline(this.draw)
+    main.setBindGroup(0,this.group)
+    for (const buffer of [settings[2]===2?this.voxels:this.mesh,this.balls]) {
+      main.setVertexBuffer(0,buffer)
+      main.draw(buffer.size/36)
+    }
+    main.end()
+    const post=(target,pipeline,group)=>{
+      const pass=encoder.beginRenderPass({colorAttachments:[{view:target,clearValue:[0,0,0,0],loadOp:'clear',storeOp:'store'}]})
+      pass.setPipeline(pipeline)
+      pass.setBindGroup(0,group)
+      pass.draw(3)
+      pass.end()
+    }
+    if (enableAO) post(this.occlusion,this.ao,this.aoGroup)
+    if (settings[3]>0) this.blur.forEach((g,i)=>post(this.mips[i+1],this.reduce,g))
+    post(this.context.getCurrentTexture().createView(),this.compose,this.final)
+  }
+}

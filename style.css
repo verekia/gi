@@ -27,7 +27,10 @@ svg { width: 18px; height: 18px; flex: none }
 header, .player, .row, .speed, #status { display: flex; align-items: center }
 header { height: 79px; gap: 12px }
 h1, h2, h3 { margin: 0; font-weight: 600; letter-spacing: -.025em }
-h1 { font-size: 21px; margin-right: auto }
+h1 { font-size: 21px }
+header nav { display:flex; gap:3px; padding:3px; margin:0 auto 0 12px; border-radius:10px; border:1px solid var(--edge) }
+header nav a { color:var(--muted); text-decoration:none; padding:5px 14px; font-size:13px; font-weight:500; border-radius:6px }
+header nav a[aria-current],header nav a:hover { color:white; background:#303137 }
 h2 { font-size: 16px; margin-right: auto }
 header button { font-size: 13px; height: 36px; padding: 0 13px }
 header svg { width: 16px }
@@ -122,9 +125,19 @@ kbd + kbd { margin-left: 8px }
   header { height: 66px; gap: 8px }
   header img { width: 26px }
   header h1 { font-size: 17px }
+  header nav { margin-left:0 }
+  header nav a { padding:4px 9px }
   header button { padding: 0 7px; font-size: 12px }
   #save span { display: none }
   main { grid-template-columns: 1fr }
   aside section { gap: 18px; padding: 20px }
   #colors > * { width: 27px; height: 27px }
+}
+@media (max-width: 510px) {
+  #info { font-size:0; gap:0 }
+}
+@media (max-width: 375px) {
+  header { gap:5px }
+  header h1 { font-size:15px }
+  header nav a { padding:4px 6px }
 }

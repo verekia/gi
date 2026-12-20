@@ -2,6 +2,8 @@
 
 An interactive WebGPU implementation of Orion Reed’s Reciprocal Holographic Radiance Cascades for 2D lighting. It follows the [volumetric demo](https://orionreed.github.io/radiance/reciprocal-hrc/) and the [energy formulation](https://x.com/OrionReedOne/status/2134462444299014165). The animated pegboard is inspired by [the original clip](https://x.com/OrionReedOne/status/2134462440645808482).
 
+The [3D experiment](3d/README.md) adds a custom WebGPU mesh renderer and two voxel solvers. Compare Reciprocal HRC with the [3D Sweep RC demo](https://reciprocal-hrc.alive-lemur-6345.chatgpt.site/3d/?solver=sweep&mode=quality). Open [the local 3D lab](http://127.0.0.1:4173/3d/) or choose **3D** in the header.
+
 ## Run
 
 Run `bun run dev` or `python3 -m http.server 4173 --bind 127.0.0.1` and open [localhost:4173](http://127.0.0.1:4173/). There are no packages to install. The playground uses WebGPU by default on HTTPS or localhost. If WebGPU is unavailable or the device is lost, it switches to WebGL 2 with `EXT_color_buffer_float`. The active backend appears beside the frame rate.

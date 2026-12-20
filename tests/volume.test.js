@@ -1,0 +1,69 @@
+import {directions} from '../3d/sweep.js'
+import {test} from 'node:test'
+import assert from 'node:assert/strict'
+import {solidAngles} from '../3d/weights.js'
+import {buildScene} from '../3d/scene.js'
+import {camera} from '../3d/render.js'
+
+for(const n of [8,16,32]) {
+  test('3D solid angle, symmetry and normalization at '+n,()=>{
+    for(const [s,weights] of solidAngles(n)) {
+      const w=2*s+1
+      assert.equal(weights.length,w*w)
+      assert.ok(Math.abs(6*weights.reduce((x,y)=>x+y,0)-4*Math.PI)<1e-10)
+      for(let i=0;i<w*w;i++) {
+        assert.ok(weights[i]>0)
+        assert.ok(Math.abs(weights[i]-weights[w*w-1-i])<1e-11)
+        assert.ok(Math.abs(weights[i]-weights[(i%w)*w+Math.floor(i/w)])<1e-11)
+      }
+    }
+  })
+}
+
+test('Camera picking inverts screen projection',()=>{
+  for (const angle of [-2.5,0,.4,1.8]) {
+    const view=camera(angle,.6,50,1.25)
+    const p=[10,7,15]
+    const q=view.plane(...view.project(p),p[1])
+    assert.ok(q.every((v,i)=>Math.abs(v-p[i])<1e-10))
+  }
+})
+
+for(const name of ['arcade','wells','room']) {
+  test('3D geometry and reversible source update in '+name,()=>{
+    const world=buildScene(name,32)
+    const initial=world.cells.slice()
+    for(const a of [world.mesh,world.voxels]) {
+      assert.ok(a.length>0 && a.length%27===0)
+      assert.ok(a.every(Number.isFinite))
+    }
+    world.update([{position:[12,15,18],color:[12,1,.5],radius:1.2}])
+    assert.ok(world.cells.some(v=>v>1))
+    for(let i=3;i<initial.length;i+=4) if(initial[i]===1) assert.equal(world.cells[i],1)
+    world.update([])
+    assert.deepEqual(world.cells,initial)
+  })
+}
+
+for(const order of [2,4,6]) {
+  test('3D sweep integrates a sphere at order '+order,()=>{
+    const rows=directions(order)
+    assert.equal(rows.length,24*order**2)
+    const moment=[0,0,0]
+    const face=[0,0,0]
+    let total=0
+    for(const [axis,sign,u,v,x,y,z,w] of rows) {
+      assert.ok(w>0 && Math.abs(u)<1 && Math.abs(v)<1)
+      assert.ok(Math.abs(Math.hypot(x,y,z)-1)<1e-10)
+      assert.equal(Math.sign([x,y,z][axis]),sign)
+      total+=w
+      for(const [i,c] of [x,y,z].entries()) {
+        moment[i]+=w*c
+        face[i]+=w*Math.max(0,c)
+      }
+    }
+    assert.ok(Math.abs(total-4*Math.PI)<1e-10)
+    assert.ok(moment.every(x=>Math.abs(x)<1e-10))
+    assert.ok(face.every(x=>Math.abs(x-Math.PI)<.02))
+  })
+}

@@ -1,0 +1,86 @@
+<!doctype html>
+<html lang="en">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width,initial-scale=1">
+  <meta name="theme-color" content="#101113">
+  <title>Reciprocal HRC · 3D Lighting Lab</title>
+  <link rel="icon" href="../mark.svg">
+  <link rel="stylesheet" href="lab.css">
+  <script type="module" src="app.js"></script>
+</head>
+<body>
+  <header>
+    <img src="../mark.svg" alt="" width="32" height="32"><h1>Reciprocal HRC</h1>
+    <nav aria-label="Playground"><a href="../">2D</a><a href="./" aria-current="page">3D</a></nav>
+    <button id="info"><i data-icon="book"></i>How it works</button>
+  </header>
+  <main>
+    <section id="stage" aria-label="3D viewport">
+      <canvas aria-label="Drag the scene to orbit, scroll to zoom, or drag a light to move it" tabindex="0"></canvas>
+      <div id="stats"><b></b>WebGPU<span></span><output id="cost">Starting…</output><output id="rate"></output></div>
+      <div id="message" role="status">Building the light field…</div>
+      <div id="bar">
+        <button id="motion"><i></i><span>Animate lights</span></button>
+        <button id="home" title="Reset camera" aria-label="Reset camera"><i data-icon="restart"></i></button>
+        <button id="expand" title="Full screen" aria-label="Full screen"><i data-icon="expand"></i></button>
+      </div>
+      <div id="hint">Drag to orbit <em>·</em> Scroll to zoom <em>·</em> Drag a light to move</div>
+    </section>
+    <aside>
+      <section>
+        <div class="row"><h2>Scene</h2><button id="reset" title="Reset scene"><i data-icon="undo"></i>Reset</button></div>
+        <div class="picker"><i data-icon="layers"></i><select id="scene" aria-label="Scene">
+          <option value="arcade">Stone arcade</option>
+          <option value="wells">Light wells</option>
+          <option value="room">Cornell room</option>
+        </select><i data-icon="down"></i></div>
+      </section>
+      <section>
+        <h2>Lights</h2>
+        <div class="tabs" role="group" aria-label="Select light">
+          <button data-light="0" aria-pressed="true"><b></b>Light 1</button>
+          <button data-light="1" aria-pressed="false"><b></b>Light 2</button>
+        </div>
+        <div class="row"><label for="color">Color</label><label class="color"><input type="color" id="color"><output for="color"></output></label></div>
+        <label class="range">Height<output for="height"></output><input id="height" type="range" min="4.5" max="23" step=".1"></label>
+        <label class="range">Power<output for="power"></output><input id="power" type="range" min="0" max="60" step="1"></label>
+      </section>
+      <section>
+        <h2>Rendering</h2>
+        <div class="row"><label for="solver">Solver</label>
+          <div class="picker small"><select id="solver">
+            <option value="rhrc">Reciprocal HRC</option><option value="sweep">Sweep RC</option>
+          </select><i data-icon="down"></i></div>
+        </div>
+        <div class="row"><label for="mode">Ray sampling</label>
+          <div class="picker small"><select id="mode">
+            <option value="game">Game</option><option value="quality">Quality</option><option value="full">Full</option>
+          </select><i data-icon="down"></i></div>
+        </div>
+        <div class="row"><label for="view">View</label>
+          <div class="picker small"><select id="view">
+            <option value="0">Shaded</option><option value="1">Lighting only</option><option value="2">Voxels</option>
+          </select><i data-icon="down"></i></div>
+        </div>
+        <div class="row"><label for="grid">Light grid</label>
+          <div class="picker small"><select id="grid"><option value="16">16³ · Fast</option><option value="32" selected>32³ · Fine</option></select><i data-icon="down"></i></div>
+        </div>
+        <label class="row">Diffuse bounce<input type="checkbox" role="switch" id="bounce" checked></label>
+        <label class="row">SSAO<input type="checkbox" role="switch" id="ssao" checked></label>
+        <label class="row">Bloom<input type="checkbox" role="switch" id="bloom" checked></label>
+      </section>
+    </aside>
+  </main>
+  <dialog>
+    <div class="row"><h2>3D lighting</h2><button id="close" aria-label="Close"><i data-icon="close"></i></button></div>
+    <p><strong>Reciprocal HRC</strong> lights a cube of voxels. For each of the three axes, it joins short rays into longer paths with two independent slopes. It returns incoming light along the same paths with the same weights.</p>
+    <p>In Reciprocal HRC, <strong>Game</strong> uses a fixed set of directions beyond four voxels and a cheaper first pass for diffuse bounce. <strong>Quality</strong> uses more directions. <strong>Full</strong> refines them at every level. Fewer directions can cause bands or miss small, distant lights. All modes update the entire grid when lights move.</p>
+    <p><strong>Sweep RC</strong> adapts <a href="https://jason.today/src-explainer" target="_blank" rel="noopener">Jason’s 2D sweep</a> to three dimensions. Each slice gets light from four neighbors on the previous slice. The number next to each preset counts directions. Try Quality or Full when small, distant lights fade or form streaks.</p>
+    <p>Six directional measurements at every voxel light the triangle mesh. <strong>Diffuse bounce</strong> runs a second solve with lit solids acting as new sources. <strong>Lighting only</strong> removes material color, contact shading and sky fill. <strong>Voxels</strong> shows the solid grid used by the solver.</p>
+    <p><strong>SSAO</strong> adds soft contact shadows using nearby surfaces visible on screen. It is disabled in Lighting only view. Switching SSAO off leaves the voxel lighting unchanged.</p>
+    <p>The grid is coarse, so thin features can disappear and light can bleed near edges. Moving the camera reuses the solved field. The timing shows the most recent lighting solve, excluding drawing.</p>
+    <p>Drag either orb across a horizontal plane. Adjust its height in the panel. Pinch or scroll to zoom. Use the arrow keys to orbit, + and − to zoom, and Space to animate.</p>
+  </dialog>
+</body>
+</html>
