@@ -1,5 +1,6 @@
 import { useEffect } from 'react'
 import { Guide } from '../src/Guide'
+import { SolverComparison, solvers } from '../src/3d/SolverComparison'
 import { Header } from '../src/Header'
 
 export default function Lab() {
@@ -58,17 +59,22 @@ export default function Lab() {
             </div>
           </section>
           <section>
-            <h2>Rendering</h2>
+            <div className="row">
+              <h2>Rendering</h2>
+              <button id="compare" aria-haspopup="dialog" aria-controls="comparison">
+                <i data-icon="table" />
+                Compare solvers
+              </button>
+            </div>
             <div className="row">
               <label htmlFor="solver">Solver</label>
               <div className="picker small">
                 <select id="solver" defaultValue="sweep">
-                  <option value="sweep">Sweep RC</option>
-                  <option value="hybrid">Hybrid sweep</option>
-                  <option value="cones">Voxel cones</option>
-                  <option value="split">Split lighting</option>
-                  <option value="image">Image sweep</option>
-                  <option value="rhrc">Reciprocal HRC</option>
+                  {solvers.map(({ id, name }) => (
+                    <option key={id} value={id}>
+                      {name}
+                    </option>
+                  ))}
                 </select>
                 <i data-icon="down" />
               </div>
@@ -219,6 +225,7 @@ export default function Lab() {
           </section>
         </aside>
       </main>
+      <SolverComparison />
       <Guide>
         <p>
           Look at the floor under an arch. Which lamps can reach it? How much light comes from the walls around it? The{' '}

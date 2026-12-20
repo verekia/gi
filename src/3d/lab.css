@@ -214,12 +214,15 @@
   .row {
     justify-content: space-between;
   }
+  #compare,
   #reset {
     gap: 6px;
     color: var(--muted);
     font-size: 12px;
     padding: 4px 6px;
   }
+  #compare i,
+  #compare svg,
   #reset i,
   #reset svg {
     width: 15px;
@@ -422,5 +425,156 @@
     text-align: right;
     margin-top: -7px;
     font-variant-numeric: tabular-nums;
+  }
+}
+
+.lab .comparison {
+  width: min(880px, 95vw);
+  padding: 0 22px 18px;
+  font-size: 14px;
+  line-height: 1.4;
+  form {
+    z-index: 1;
+    margin: 0;
+    border: none;
+  }
+  table {
+    border-collapse: collapse;
+    width: 100%;
+    text-align: left;
+  }
+  th,
+  td {
+    padding: 13px 12px;
+  }
+  thead th {
+    font-size: 12px;
+    color: var(--muted);
+    font-weight: 500;
+    padding-block: 6px 10px;
+  }
+  tbody tr {
+    border-block: 1px solid #363940;
+  }
+  tbody tr:has([aria-current='true']) {
+    background: #ffb16f0d;
+    box-shadow: inset 3px 0 var(--accent);
+  }
+  tbody th {
+    padding: 0 6px;
+  }
+  tbody button {
+    width: 100%;
+    height: auto;
+    justify-content: space-between;
+    font-weight: 600;
+    white-space: nowrap;
+    padding: 10px 6px;
+    i,
+    svg {
+      width: 15px;
+      height: 15px;
+    }
+    i:last-child {
+      display: none;
+    }
+    &[aria-current='true'] {
+      color: var(--accent);
+      i:first-child {
+        display: none;
+      }
+      i:last-child {
+        display: block;
+      }
+    }
+  }
+  .references a {
+    display: block;
+    width: fit-content;
+    color: #d6d9e0;
+    text-decoration-color: #747984;
+    font-size: 13px;
+    line-height: 1.8;
+    white-space: nowrap;
+    &:hover {
+      color: var(--accent);
+    }
+  }
+  p {
+    font-size: 13px;
+    color: var(--muted);
+    margin-top: 15px;
+  }
+  @media (max-width: 700px) {
+    padding: 0 12px 14px;
+    max-height: 94dvh;
+    font-size: 13px;
+    form {
+      padding: 10px 4px 8px;
+    }
+    h2 {
+      font-size: 18px;
+    }
+    table,
+    tbody {
+      display: block;
+    }
+    thead {
+      position: absolute;
+      width: 1px;
+      height: 1px;
+      overflow: hidden;
+      clip-path: inset(50%);
+    }
+    tbody tr {
+      display: grid;
+      grid-template-columns: 1fr 1fr;
+      gap: 1px 12px;
+      border-bottom: none;
+      padding: 2px 10px 6px;
+    }
+    tbody th,
+    td {
+      padding: 0;
+    }
+    tbody th,
+    .references {
+      grid-column: 1/-1;
+    }
+    tbody button {
+      font-size: 14px;
+      padding: 6px 0;
+    }
+    .strength,
+    .weakness {
+      position: relative;
+      padding-left: 14px;
+    }
+    .strength::before,
+    .weakness::before {
+      content: '+';
+      position: absolute;
+      left: 0;
+      color: #71ddb9;
+      font-weight: 600;
+    }
+    .weakness::before {
+      content: '−';
+      color: var(--accent);
+    }
+    .references {
+      display: flex;
+      flex-wrap: wrap;
+      gap: 0 14px;
+      margin-top: 2px;
+    }
+    .references a {
+      font-size: 12px;
+      color: var(--muted);
+      line-height: 2;
+    }
+    p {
+      margin: 6px 10px;
+    }
   }
 }

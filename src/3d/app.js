@@ -42,7 +42,8 @@ const animationSpeed = 2
 const clamp = (v, a, b) => Math.max(a, Math.min(b, v))
 const tabs = [...document.querySelectorAll('[data-light]')]
 const stage = $('#stage')
-const dialog = $('dialog')
+const guide = $('#guide-title').closest('dialog')
+const comparison = $('#comparison')
 const message = $('#message')
 const defaults = {
   arcade: [
@@ -143,7 +144,7 @@ function redraw(relight = false) {
 }
 function frame(time) {
   requested = false
-  if (stopped) return
+  if (stopped || guide.open || comparison.open) return
   if (queued >= 2) return redraw()
   const historyMs = running && !dirty ? time - previous : 0
   if (running) {
@@ -526,7 +527,7 @@ function interaction() {
   })
   canvas.addEventListener('dblclick', home)
   document.addEventListener('keydown', e => {
-    if (dialog.open || e.target.matches('select,input,button,a')) return
+    if (guide.open || comparison.open || e.target.matches('select,input,button,a')) return
     const action = {
       ArrowUp: () => orbit(0, 0.1),
       ArrowDown: () => orbit(0, -0.1),
@@ -631,6 +632,31 @@ async function init() {
   message.hidden = true
   $('main').inert = false
 }
-$('#info').addEventListener('click', () => dialog.showModal())
+// Freeze the scene while reading and resume with the same light positions.
+for (const dialog of [guide, comparison]) {
+  dialog.addEventListener('close', () => {
+    if (!solver || stopped) return
+    previous = lastCount = performance.now()
+    frames = 0
+    redraw()
+  })
+}
+$('#info').addEventListener('click', () => guide.showModal())
+const choices = comparison.querySelectorAll('[data-solver]')
+$('#compare').addEventListener('click', () => {
+  for (const choice of choices) {
+    choice.setAttribute('aria-current', String(choice.dataset.solver === algorithm.value))
+  }
+  comparison.showModal()
+  comparison.scrollTop = 0
+})
+for (const choice of choices) {
+  choice.addEventListener('click', () => {
+    comparison.close()
+    if (algorithm.value === choice.dataset.solver) return
+    algorithm.value = choice.dataset.solver
+    algorithm.dispatchEvent(new Event('change'))
+  })
+}
 $('main').inert = true
 init().catch(fail)

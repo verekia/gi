@@ -1,4 +1,6 @@
 const paths = {
+  table: 'M3 4h18v16H3zM3 9h18M3 14.5h18M10 9v11',
+  check: 'm4 12 5 5L20 6',
   book: 'M12 6Q7 3 2 5v14q5-2 10 1 5-3 10-1V5q-5-2-10 1v14',
   download: 'M12 3v12m-5-5 5 5 5-5M4 15v5h16v-5',
   pause: 'M6 4h3v16H6zM15 4h3v16h-3z',
