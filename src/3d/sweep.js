@@ -127,8 +127,10 @@ fn trace(@builtin(workgroup_id) group:vec3u,@builtin(local_invocation_index) lan
       let e=select(vec3f(0),unpack(planes[j+offset.x+offset.y]),all(valid));
       let light=mix(mix(a,b,uv.x),mix(c,e,uv.x),uv.y);
       let i=x*stride+q.x*side.x+q.y*side.y;
-      incoming[group.x*area*n+i]=pack(light);
       let cell=cells[i];
+      // The diffuse gather reads only opaque receivers. Keep propagating
+      // through every cell, but skip scratch writes it will never read.
+      if (p.diffuse==0 || cell.a==1.) { incoming[group.x*area*n+i]=pack(light); }
       // Apply range loss only to empty space on the final pass.
       var out=light*select(lampRange.step,1.,p.diffuse!=0);
       if (cell.a>=1) { out=cell.rgb; }

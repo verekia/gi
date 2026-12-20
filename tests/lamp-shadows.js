@@ -51,6 +51,34 @@ export async function checkLampShadows(device, kernels, check) {
         const error = delta(direct, samples[choice])
         const tolerance = method === 'links' && choice === 'mesh' ? 1 : 0.02
         check(method + ' keeps ' + choice + ' direct lighting (error ' + error.toFixed(2) + ')', error < tolerance)
+        if (choice === 'grid' && method === 'sweep') {
+          // Partial coverage must not terminate a ray. A solid near the lamp
+          // should still block it as completely as a solid at the receiver.
+          const size = scene.blockerSize
+          const sample = () => {
+            device.queue.writeTexture(
+              { texture: renderer.shadows.texture },
+              scene.blockers,
+              { bytesPerRow: size, rowsPerImage: size },
+              [size, size, size],
+            )
+            return frame(false)
+          }
+          scene.blockers.fill(48)
+          const partial = sample()
+          const [x, y, z] = lights[0].position.map(p => Math.round((p * size) / scene.extent))
+          const radius = Math.ceil(size / 16)
+          for (let k = z - radius; k < z + radius; k++)
+            for (let j = y - radius; j < y + radius; j++) {
+              const center = x + size * (j + size * k)
+              scene.blockers.fill(255, center - radius, center + radius)
+            }
+          const late = sample()
+          scene.blockers.fill(255)
+          const early = sample()
+          check('Partial grid coverage keeps the second half of the ray active', delta(partial, late) > 1)
+          check('Early and late opaque blockers agree', delta(early, late) === 0)
+        }
         if (choice === 'mesh') {
           const bounced = frame(true)
           check(

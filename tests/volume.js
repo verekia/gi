@@ -284,6 +284,15 @@ async function checkGameInput(device, kernels, algorithm, check) {
   const probe = (i + 25 * n * n) * 24 + 3
   check('3D same-frame response to moving geometry', closed[probe] === 0 && open[probe] > 0)
   if (algorithm === 'sweep') {
+    // A newly exposed reflector must replace stale scratch data. Restore
+    // the original scene after a different set of receivers used the buffer.
+    lights[0] = { position: [10.5, 6, 16], radius: 1, color: [20, 5, 1] }
+    lights[1].color = [1, 5, 20]
+    const restored = await solve(true, true)
+    check(
+      'Sweep refreshes opaque receivers after geometry changes',
+      restored.every((v, k) => v === cpu[k]),
+    )
     // Every direction sees unit radiance. Losing or double-counting a
     // scratch batch changes the integral even if the lobes stay symmetric.
     const center = i + plane

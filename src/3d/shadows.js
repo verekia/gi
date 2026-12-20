@@ -157,15 +157,23 @@ fn visible(delta:vec3f,n:vec3f,index:u32,contact:vec3f)->f32{
   // Sampled triangle coverage can extend almost a cell outside the
   // original surface. Clear that shell on imported meshes.
   let start=lamp+delta+n*(select(.5,1.25,resolution==${modelShadowSize}u)*size);
+  const opaque=.43;
   var occlusion=0.;
-  for(var k=0;k<8;k++){
+  for(var k=0;k<4;k++){
+    let x=mix(start,lamp,(f32(k)+.5)/8.);
+    occlusion=max(occlusion,textureSampleLevel(density,filtering,x/sources.info.y,0.).r);
+  }
+  // The maximum cannot decrease. A fully blocked first half makes
+  // the remaining four texture fetches irrelevant.
+  if(occlusion>=opaque){return 0.;}
+  for(var k=4;k<8;k++){
     let x=mix(start,lamp,(f32(k)+.5)/8.);
     occlusion=max(occlusion,textureSampleLevel(density,filtering,x/sources.info.y,0.).r);
   }
   // Half coverage is the reconstructed face of an opaque wall. With
   // only eight taps the ray can graze that face without ever sampling
   // the interior. Expand the stop by .07 cell to catch sparse taps.
-  return 1.-smoothstep(0.,.43,occlusion);
+  return 1.-smoothstep(0.,opaque,occlusion);
 }
 `
 const surfaceLighting = `

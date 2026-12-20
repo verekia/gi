@@ -12,7 +12,7 @@ The Citadel starts with **Shared grid** for all GI methods. Other scenes start w
 
 - **Ranked maps** works with every GI method in the Citadel. Try [ranked lamps with Sweep RC](https://gi.verekia.com/citadel/?solver=sweep&visibility=budget&budget=64). Lamp power or camera priority selects which lamps get depth maps. The remaining lamps contribute soft direct light through voxel cones. Selecting **All lights** removes the cone fill.
 - **Mesh maps** tests every lamp against depth rendered from that lamp. The cost grows with moving lamps and caster count. The Citadel caches direct lighting on mesh surfaces. Sponza and Bistro evaluate the material response at each visible pixel.
-- **Shared grid** tests eight points toward each lamp in a common occupancy texture. Procedural scenes use 192³ cells (6.75 MiB). The ferry updates just the strip it crosses. Sponza and Bistro build 96³ coverage grids (0.84 MiB) from triangle area and average material opacity. This saves shadow atlas memory but can blur edges or miss thin blockers. These grids are extra shadow data even with Image sweep.
+- **Shared grid** tests up to eight points toward each lamp in a common occupancy texture. Procedural scenes use 192³ cells (6.75 MiB). The ferry updates just the strip it crosses. Sponza and Bistro build 96³ coverage grids (0.84 MiB) from triangle area and average material opacity. This saves shadow atlas memory but can blur edges or miss thin blockers. These grids are extra shadow data even with Image sweep.
 - **Unshadowed** skips the lamp blocker test. It keeps lamp falloff, sun shadows, ambient occlusion and the selected GI solver. Expect light through walls.
 
 The [lighting settings](lamp-shadows.js) gives the [lighting coordinator](lighting.js) separate direct and GI settings. One lamp upload supplies the direct pass and GI. Sweep RC, voxel cones and Reciprocal HRC publish bounced light only, except for ranked fill. Image sweep uses its own incident light for reflections and shows only the bounce in its preview. To start with a fixed method, use `?visibility=mesh`, `?visibility=grid`, `?visibility=off` or `?visibility=budget`.
@@ -437,11 +437,25 @@ RAM estimates retained CPU typed arrays for lighting. VRAM estimates allocated l
 
 Green numbers indicate low cost, yellow medium cost and red high cost. The dialog lists our cutoffs for GPU time, RAM, VRAM and GI downloads. The GI file column shows the download size or a slash if there is no file. These ratings describe the cost of this workload. They do not measure image quality or predict phone performance.
 
+### Sweep and Shared grid timing check
+
+Sweep RC still traces every direction through every slice. During the first pass only opaque voxels gather incident light for the next bounce, so empty and partially transparent cells skip the temporary buffer write. The final pass still writes all cells. Shared grid can stop after four samples when the maximum density has already reached the full shadow threshold. More samples cannot change the result.
+
+We compared both changes with commit `851a688` using the Citadel settings above. Each GPU time is the median of three run medians in milliseconds. Each run warmed up for six frames, measured 19 and rotated the starting quality level. We reversed the before/after order in the middle run.
+
+| Sweep RC | GI before | GI after | Lamps before | Lamps after | Frame before | Frame after |
+| -------- | --------: | -------: | -----------: | ----------: | -----------: | ----------: |
+| Game     |      1.18 |     1.18 |         1.05 |        0.92 |         2.62 |        2.49 |
+| Quality  |      4.19 |     4.00 |         1.05 |        0.92 |         5.57 |        5.31 |
+| Full     |     10.42 |     9.37 |         0.98 |        0.92 |        11.86 |       10.68 |
+
+In a separate paired check, the displayed pixels and float lighting buffers matched exactly on two animated frames per quality level at 32³ and on two Game frames at 16³ with 256 lamps. The dialog uses separate runs. GPU load can move timings even for unchanged methods, so use the matched results above for the speed change. Scenes with few blockers can get less benefit from stopping shadow rays early.
+
 ## Spherical harmonic probes
 
 Try `/room/?solver=sh&sky=0` for moving lamps or `/sponza/?solver=apv` for a fixed bake. Both work in the six scenes with static geometry. They use direct shadows and one diffuse bounce. Turn off **Diffuse bounce** to isolate the direct contribution.
 
-**Live SH probes** place a probe in each open voxel. The Citadel defaults to the same 192³ shared shadow grid as Surface links. It checks eight locations on the way to each lamp. Thin blockers can fall between checks. Select **Mesh maps** for more accurate direct shadows. The other five scenes default to mesh maps. Game, Quality and Full use 32, 64 and 96 rays per probe.
+**Live SH probes** place a probe in each open voxel. The Citadel defaults to the same 192³ shared shadow grid as Surface links. It checks up to eight locations on the way to each lamp. Thin blockers can fall between checks. Select **Mesh maps** for more accurate direct shadows. The other five scenes default to mesh maps. Game, Quality and Full use 32, 64 and 96 rays per probe.
 
 **Baked APV** uses a two-level layout inspired by [Adaptive Probe Volumes](https://docs.unity3d.com/6000.0/Documentation/Manual/urp/probevolumes-concept.html). Each 2 × 2 × 2 block touching a solid voxel or an exposed face keeps a probe per open cell. Other blocks share one center probe. The Fine Citadel drops from 29,113 to 7,231 probes. Game, Quality and Full use 96, 160 and 256 rays per probe.
 
@@ -530,7 +544,7 @@ The following setup describes procedural levels. [Textured levels](#textured-lev
 3. When a lamp moves, [update direct lighting](shadows.js) on the surfaces, including those outside the camera view. Each probe follows its saved addresses to collect reflected light in six directions. Eight interleaved ray patterns give adjacent probes different views. A filter weights the center twice and each unobstructed axial neighbor once. Six short rays at setup determine which neighbors can exchange light.
 4. For multiple bounces each link also stores the nearest probe outside the hit and the dominant direction of the surface normal. Starting from zero each frame, each pass computes `B_next = T(D + B_previous / π)`, where D is current direct light and T gathers reflected light over the saved paths. Each pass replaces the previous estimate. This allows all four bounces to respond immediately when a lamp turns off.
 
-**Shared grid** tests every locally relevant lamp against one 192³ occupancy texture made from the scene solids. It uses the maximum of eight trilinear samples along the segment to the lamp. At a flat wall the reconstructed occupancy reaches 50% at the face. We now reach full occlusion at 43% coverage, giving the surface a margin of 0.07 cell. This catches paths that reach the wall without sampling deep inside it. A thin wall can still fall entirely between taps. This keeps the cost per test fixed and avoids a shadow atlas and temporal smoothing. Thin railings or stairs can fall between samples. **Mesh maps** uses Hybrid's depth maps and short history for direct light while keeping the same bounce algorithm. The **Voxels** view shows the coarse scene grid, separate from the 192³ shadow texture.
+**Shared grid** tests every locally relevant lamp against one 192³ occupancy texture made from the scene solids. It uses the maximum of eight trilinear samples along the segment to the lamp. At a flat wall the reconstructed occupancy reaches 50% at the face. We now reach full occlusion at 43% coverage, giving the surface a margin of 0.07 cell. This catches paths that reach the wall without sampling deep inside it. A thin wall can still fall entirely between taps. The shader skips the last four samples if the first four already reach full occlusion. Partial occlusion still needs all eight. This avoids a shadow atlas and temporal smoothing. Thin railings or stairs can fall between samples. **Mesh maps** uses Hybrid's depth maps and short history for direct light while keeping the same bounce algorithm. The **Voxels** view shows the coarse scene grid, separate from the 192³ shadow texture.
 
 Both modes assume static diffuse surfaces. Changes to geometry, reflectance, ray count, grid resolution or shadow mode require new links. Camera motion and light edits do not. The neighbor filter respects walls, but the final interpolation between probes can still leak through them. Multiple bounces use a nearby probe and a single direction at each hit, so fine color detail can wash out.
 
