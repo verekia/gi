@@ -1,4 +1,6 @@
-// Default Game / Fine presets. The version covers scene and solver changes.
+import { assetStem } from './routes.js'
+
+// Binary layout version. Asset revisions are tracked per scene.
 export const apvVersion = 1
 export const apvMagic = 0x31565041
 
@@ -69,7 +71,7 @@ export function decodeAPV(bytes, key) {
 }
 
 export async function loadAPV(name, key) {
-  const response = await fetch('/apv/' + name + '-v' + apvVersion + '.bin', { signal: AbortSignal.timeout(6000) })
+  const response = await fetch('/apv/' + assetStem(name) + '.bin', { signal: AbortSignal.timeout(6000) })
   if (!response.ok) throw Error('APV file unavailable')
   const data = await new Response(response.body.pipeThrough(new DecompressionStream('gzip'))).arrayBuffer()
   return decodeAPV(data, key)

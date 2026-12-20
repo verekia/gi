@@ -10,6 +10,12 @@ const name = process.argv[2],
   city = name === 'bistro',
   size = city ? 256 : 512
 if (!['sponza', 'bistro'].includes(name)) throw Error('Expected sponza or bistro')
+// Keep the authored triangles where neighboring parts have to meet exactly.
+// Even locked borders can leave a simplified vault cutting through an arch
+// or the two sides of a thin canopy poking through each other.
+const preserve = city
+  ? /_(Fabric|awning_fabric|Paris_Curbstones|Cobble|Pavement|Ground_Wet|Manhole)/i
+  : /^(floor_|brickwall_|stones_01_|arch_stone_|ceiling_plaster_)/
 const vertices = [],
   indices = [],
   materials = []
@@ -60,18 +66,20 @@ for (const file of city ? ['bistro'] : ['main', 'curtains']) {
     if (!len) continue
     idx = idx.subarray(0, len)
     const ratio = city ? 0.18 : 0.054
-    const [tri] = simplify.simplifyWithAttributes(
-      idx,
-      pos,
-      3,
-      uv,
-      2,
-      [0.045, 0.045],
-      null,
-      Math.max(Math.min(len, 12), Math.floor((len * ratio) / 3) * 3),
-      city ? 0.02 : 0.01,
-      ['Permissive', 'Prune'],
-    )
+    const tri = preserve.test(mat.name)
+      ? idx
+      : simplify.simplifyWithAttributes(
+          idx,
+          pos,
+          3,
+          uv,
+          2,
+          [0.045, 0.045],
+          null,
+          Math.max(Math.min(len, 12), Math.floor((len * ratio) / 3) * 3),
+          city ? 0.02 : 0.01,
+          ['Permissive', 'Prune'],
+        )[0]
     if (!tri.length) continue
     if (!ids.has(mat)) {
       ids.set(mat, materials.length)
@@ -152,7 +160,7 @@ for (const { mat, image } of materials) {
 const header = new Uint32Array([0x31494352, count, ix.length / 4, materials.length, size])
 const bytes = gzipSync(
   Buffer.concat([Buffer.from(header.buffer), Buffer.from(new Float32Array(colors).buffer), v, ix, ...maps]),
-  { level: 5 },
+  { level: 9 },
 )
-fs.writeFileSync(name + '-v1.rcz', bytes)
+fs.writeFileSync(name + '-v2.rcz', bytes)
 console.log('packed', name, bytes.length)

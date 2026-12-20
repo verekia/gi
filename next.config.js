@@ -4,7 +4,7 @@ const nextConfig = {
   reactCompiler: true,
   output: 'export',
   trailingSlash: true,
-  allowedDevOrigins: ['rc.dev'],
+  allowedDevOrigins: ['gi.dev'],
 }
 
 export default nextConfig

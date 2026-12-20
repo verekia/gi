@@ -1,4 +1,5 @@
-import { decodeAPV, lampKey, apvVersion } from '../src/3d/apv.js'
+import { assetStem } from '../src/3d/routes.js'
+import { decodeAPV, lampKey } from '../src/3d/apv.js'
 import { ImageSweep, imageKernels } from '../src/3d/image-sweep.js'
 import { lanterns, orbitRadius } from '../src/3d/citadel.js'
 import { LightPass, minimumRadiusSquared } from '../src/3d/lights.js'
@@ -501,7 +502,7 @@ export async function benchmarkHybrid(
       let preset,
         downloadBytes = 0
       if (solver === 'apv' && count === 128 && mode === 'game' && method.file !== false) {
-        const file = await (await fetch('/public/apv/citadel-v' + apvVersion + '.bin')).blob()
+        const file = await (await fetch('/public/apv/' + assetStem('citadel') + '.bin')).blob()
         downloadBytes = file.size
         const raw = await new Response(file.stream().pipeThrough(new DecompressionStream('gzip'))).arrayBuffer()
         preset = decodeAPV(

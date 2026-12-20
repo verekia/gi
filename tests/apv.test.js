@@ -2,17 +2,17 @@ import { test } from 'node:test'
 import assert from 'node:assert/strict'
 import { readFileSync, statSync } from 'node:fs'
 import { gunzipSync } from 'node:zlib'
-import { apvVersion, lampKey, decodeAPV } from '../src/3d/apv.js'
+import { lampKey, decodeAPV } from '../src/3d/apv.js'
 import { sceneLamps, defaultCount, lampColor } from '../src/3d/lamps.js'
 import { models, unpack, voxelize } from '../src/3d/models.js'
-import { scenes } from '../src/3d/routes.js'
+import { assetStem, scenes } from '../src/3d/routes.js'
 import { probeLayout } from '../src/3d/probes.js'
 import { buildScene } from '../src/3d/scene.js'
 import { citadelBenchmarks, solvers } from '../src/3d/SolverComparison'
 import { lightingMemory } from './benchmark3d.js'
 
 const raw = path => Uint8Array.from(gunzipSync(readFileSync(path))).buffer
-const filename = name => 'public/apv/' + name + '-v' + apvVersion + '.bin'
+const filename = name => 'public/apv/' + assetStem(name) + '.bin'
 
 for (const name of Object.keys(scenes))
   test(name + ' APV binary matches the default lights and current layout', () => {
@@ -21,7 +21,9 @@ for (const name of Object.keys(scenes))
     const bytes = raw(filename(name))
     const key = lampKey(name, lamps)
     const file = decodeAPV(bytes, key)
-    const scene = models[name] ? voxelize(unpack(raw('public/scenes/' + name + '-v1.rcz')), 32) : buildScene(name, 32)
+    const scene = models[name]
+      ? voxelize(unpack(raw('public/scenes/' + assetStem(name) + '.rcz')), 32)
+      : buildScene(name, 32)
     const layout = probeLayout(scene, 32, true)
     assert.equal(file.count, layout.probes.length / 4)
     assert.deepEqual(file.owners, layout.owners)

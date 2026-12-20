@@ -1,5 +1,6 @@
 // Scene packages are versioned separately from the web app. The format is
 // little-endian and dequantizes to the lab's 32-unit world on the GPU.
+import { assetStem } from './routes.js'
 import { mesh } from './scene.js'
 
 // The first two lights drift in open space. The others light architectural
@@ -210,7 +211,7 @@ async function mipmaps(device, textures, size, count) {
 }
 
 export async function loadModel(device, name, status) {
-  const response = await fetch('/scenes/' + name + '-v1.rcz')
+  const response = await fetch('/scenes/' + assetStem(name) + '.rcz')
   if (!response.ok) throw Error('Scene unavailable (' + response.status + ')')
   const bytes = await new Response(response.body.pipeThrough(new DecompressionStream('gzip'))).arrayBuffer()
   const { colors, vertices, indices, maps, size, count } = unpack(bytes)

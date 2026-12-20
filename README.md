@@ -15,7 +15,7 @@ Interactive experiments in real-time global illumination with WebGPU. Choose **C
 
 Open [Sponza](https://gi.verekia.com/sponza/) or [Bistro](https://gi.verekia.com/bistro/) to load a textured level on demand. Both start with five lights. The first two move through open space. Increase **Lights** to add up to twelve stationary lamps, for fourteen lights in total. Turn on **Show lamps** to drag them. Use **Trace frame** to compare any scene with a progressive triangle path tracer. See [materials and reference limits](src/3d/README.md#textured-levels).
 
-Both [scene packages](scripts/scenes/README.md) ship in the Docker image under `/scenes/`. Each is about 12 MiB. The browser downloads a package only when you select that scene, so the default Citadel page loads neither file.
+Both [scene packages](scripts/scenes/README.md) ship in the Docker image under `/scenes/`. Sponza is 13.0 MiB and Bistro is 12.6 MiB. The browser downloads a package only when you select that scene, so the default Citadel page loads neither file.
 
 ## Surface lighting cleanup for overlapping meshes
 
@@ -48,7 +48,7 @@ bun install --frozen-lockfile
 bun dev
 ```
 
-Open the URL printed by Portless. The home page runs the 3D WebGPU lab with Sweep RC, Game sampling, Solver + Mesh AO and the animated Lantern citadel. Each scene has a dedicated path. Try `/citadel/`, `/arcade/`, `/wells/`, `/room/`, `/sponza/` or `/bistro/`. The scene picker updates browser history. Other controls read presets from the URL without writing changes back. Use `/2d/` for the 2D playground. Existing `/3d/` links still work with their query parameters.
+Open [gi.dev](https://gi.dev/) through Portless. The home page runs the 3D WebGPU lab with Sweep RC, Game sampling, Solver + Mesh AO and the animated Lantern citadel. Each scene has a dedicated path. Try `/citadel/`, `/arcade/`, `/wells/`, `/room/`, `/sponza/` or `/bistro/`. The scene picker updates browser history. Other controls read presets from the URL without writing changes back. Use `/2d/` for the 2D playground. Existing `/3d/` links still work with their query parameters.
 
 Next.js exports the Pages Router views as static HTML. Each page loads its own browser renderer after mounting. The solvers live in [src/3d](src/3d) and [src/2d](src/2d). The 3D renderer uses WebGPU directly. For local testing use HTTPS or localhost.
 

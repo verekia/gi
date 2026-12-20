@@ -8,6 +8,11 @@ export const scenes = {
   bistro: 'Bistro',
 }
 
+// Geometry and its baked probe data must share a cache revision.
+export function assetStem(name) {
+  return name + (name === 'sponza' || name === 'bistro' ? '-v2' : '-v1')
+}
+
 export function sceneFromURL(url) {
   const slug = url.pathname.replace(/^\/|\/$/g, '')
   const name = slug && slug !== '3d' ? slug : url.searchParams.get('scene')

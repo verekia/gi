@@ -1,12 +1,18 @@
 # Bundled scene downloads
 
-The app requests `sponza-v1.rcz` (12,560,315 bytes) and `bistro-v1.rcz` (12,589,322 bytes) only on selection. The [scene notices](../../public/scene-credits.txt) travel with the site. Keep those notices available with any separate copies of the assets.
+The app requests `sponza-v2.rcz` (13,662,126 bytes) and `bistro-v2.rcz` (13,253,272 bytes) only on selection. The [scene notices](../../public/scene-credits.txt) travel with the site. Keep those notices available with any separate copies of the assets.
 
 ## Hosting
 
 The repository includes both packages in `public/scenes/`. Next copies them into `out/scenes/` during the static export. The Docker build checks for both files and packages them with the rest of the site. Nginx serves them at `/scenes/` and caches them for seven days.
 
-Each file contains a gzip stream that the browser decompresses. Nginx serves the bytes as `application/octet-stream` without HTTP compression. When changing a package, update its URL version in the loader and Docker build checks along with the fingerprints below.
+Each file contains a gzip stream that the browser decompresses. Nginx serves the bytes as `application/octet-stream` without HTTP compression. When changing a package, update the version in the converter, [assetStem](../../src/3d/routes.js), Docker build checks and fingerprints below. [Rebake the matching APV file](../../src/3d/README.md#what-the-apv-file-saves) so that the lighting uses the new geometry.
+
+## Mesh reduction
+
+The converter targets 5.4% of Sponza’s original triangle count and 18% of Bistro’s for dense detail. Applying those targets to the entire scene stretched floor textures and opened cracks between adjacent pieces. Even with locked borders, the reduced arches cut through the ceiling and the red awning showed dark patches at grazing angles.
+
+The converter keeps the source triangles for selected material groups after cropping. These include Sponza’s floors, walls, arches and vaults, plus Bistro’s awnings, curbs, pavement and manhole covers. This adds about 1.05 MiB to Sponza and 0.63 MiB to Bistro compared with the first packages. It also increases the triangle count for rendering, voxelization, shadow maps and reference tracing. The WebGPU renderer uses the same code for every material group.
 
 ## Rebuilding
 
@@ -43,6 +49,6 @@ dc988d45d9f116126e7db8e6d571c81ff844aecce4390ba4621d7c55defed216  main.glb
 5fb11a1d61aeb2537197aa97833ff950638c9d42451ee4fafbc9550f03918faa  niagara.bin
 c0972d6cd032c1aecb1ad609291a60d124975cd405097212c29de806851de2bb  niagara.gltf
 e482b5f784b85992bcbe0f2b7d80d392a76fc107fc582e46223c3db9edf5fb43  vespa.dds
-bd201a9f9469e05de06671f56ddfcb8dddbfc223b45c2e21bf182b7be70a344b  bistro-v1.rcz
-4aaa56be4fbe7aca20919ac2062237f07722ebf98924c30bf39dc199a4ed359a  sponza-v1.rcz
+0f730b624af762d03c7ff07ba37b86f3e3c03988aef7bbe81e888449d19a1686  bistro-v2.rcz
+b12429b8ab6ea023a7caed78460ba3cea22c0d73368020eeb29076c96abc03ad  sponza-v2.rcz
 ```

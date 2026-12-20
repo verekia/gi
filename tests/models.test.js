@@ -1,5 +1,6 @@
 import { test } from 'node:test'
 import assert from 'node:assert/strict'
+import { assetStem } from '../src/3d/routes.js'
 import { hierarchy } from '../src/3d/bvh.js'
 import { buildScene } from '../src/3d/scene.js'
 import { readFileSync } from 'node:fs'
@@ -71,12 +72,45 @@ test('Threaded BVH contains each triangle exactly once and terminates', () => {
   }
 })
 
+function loadPackage(name) {
+  const raw = gunzipSync(readFileSync(new URL('../public/scenes/' + assetStem(name) + '.rcz', import.meta.url)))
+  return unpack(raw.buffer.slice(raw.byteOffset, raw.byteOffset + raw.byteLength))
+}
+
+// The material order follows the pinned source packages. Protect the
+// original triangle counts after cropping, before any LOD reduction.
+for (const name of Object.keys(models)) {
+  test(name + ' retains authored surfaces at seams and openings', () => {
+    const { vertices, indices, count } = loadPackage(name)
+    const totals = Array(count).fill(0)
+    const uv = new Float32Array(vertices.buffer, vertices.byteOffset, vertices.length)
+    for (let i = 0; i < indices.length; i += 3) {
+      const a = 6 * indices[i]
+      const material = vertices[a + 1] >>> 16
+      totals[material]++
+      if (name !== 'sponza' || material !== 0) continue
+      const b = 6 * indices[i + 1],
+        c = 6 * indices[i + 2]
+      const u = uv[b + 4] - uv[a + 4],
+        v = uv[b + 5] - uv[a + 5]
+      const det = u * (uv[c + 5] - uv[a + 5]) - v * (uv[c + 4] - uv[a + 4])
+      assert.ok(Math.abs(det) > 0, 'Floor triangle has collapsed UVs')
+    }
+    if (name === 'sponza') {
+      assert.equal(totals[0], 1546, 'floor')
+      assert.deepEqual(totals.slice(6, 9), [28179, 32255, 23294], 'vaults and arches')
+    } else {
+      assert.equal(totals[1], 28010, 'awning fabric')
+      assert.deepEqual(totals.slice(155, 161), [23039, 828, 1014, 614, 448, 48], 'curbs, paving and covers')
+    }
+  })
+}
+
 // Conservatively test every triangle's bounding box against the whole
 // movement envelope, including the visible lamp radius between frames.
 for (const [name, level] of Object.entries(models)) {
   test(name + ' lamps stay clear of the mesh over their full paths', () => {
-    const raw = gunzipSync(readFileSync(new URL('../public/scenes/' + name + '-v1.rcz', import.meta.url)))
-    const { vertices: v, indices } = unpack(raw.buffer.slice(raw.byteOffset, raw.byteOffset + raw.byteLength))
+    const { vertices: v, indices } = loadPackage(name)
     const scale = 32 / 65535
     const geometry = new Float32Array(v.length / 2)
     for (let i = 0; i < v.length; i += 6) {

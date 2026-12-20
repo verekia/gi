@@ -8,8 +8,8 @@ The 3D lab opens on Lantern citadel with Sweep RC and Solver + Mesh AO selected.
 
 | Package                        | Triangles | Materials | Map size | GPU texture arrays including mipmaps |
 | ------------------------------ | --------: | --------: | -------: | -----------------------------------: |
-| Intel New Sponza with curtains |   309,789 |        28 |     512² |                             74.7 MiB |
-| Amazon Bistro café block       |   471,973 |       208 |     256² |                            138.7 MiB |
+| Intel New Sponza with curtains |   408,503 |        28 |     512² |                             74.7 MiB |
+| Amazon Bistro café block       |   520,486 |       208 |     256² |                            138.7 MiB |
 
 The [offline converter](../../scripts/scenes/README.md) reduces the source models. The [loader](models.js) fetches one package when selected, uploads indexed geometry, generates mipmaps and voxelizes the triangles on the CPU for the current grid. Those voxels use each material's average diffuse reflectance and approximate coverage. Tiny details and alpha-cut foliage can disappear or block too much light. The download size understates peak memory. Mesh buffers, CPU copies, shadows, GI, screen targets and the optional ray hierarchy add to the texture cost. Switching directly between textured scenes can temporarily hold both sets of textures.
 
@@ -206,7 +206,7 @@ console.table(await benchmarkHybrid(128, 13, 1280, 158, methods))
 
 RAM estimates retained CPU typed arrays for lighting. VRAM estimates allocated lighting buffers and textures, counting four bytes per depth texel. The estimates include lighting caches, shadows and voxel preview data. They exclude shared scene geometry, screen targets, temporary setup allocations, driver padding and browser overhead. On unified memory systems both use the same physical memory pool. The GI file column covers only the baked lighting download. Citadel's optional Mesh AO adds 132 KiB for any solver.
 
-Three green bars mark low cost, two yellow bars mark medium cost and one red bar marks high cost. The dialog lists our cutoffs for each column. These ratings describe the cost of this workload. They do not measure image quality or predict phone performance.
+Green numbers indicate low cost, yellow medium cost and red high cost. The dialog lists our cutoffs for GPU time, RAM, VRAM and GI downloads. The GI file column shows the download size or a slash if there is no file. These ratings describe the cost of this workload. They do not measure image quality or predict phone performance.
 
 ## Spherical harmonic probes
 
@@ -228,8 +228,8 @@ The file skips placing probes, tracing visibility paths, lighting reflectors and
 | Stone Arcade |           144,268 |
 | Room         |           132,060 |
 | Wells        |           134,378 |
-| Sponza       |            94,525 |
-| Bistro       |           191,051 |
+| Sponza       |            89,962 |
+| Bistro       |           191,117 |
 
 Each valid probe stores 12 signed half-precision coefficients. [The encoder](../../scripts/bake-apv.mjs) groups high and low bytes separately, delta-encodes the 16-bit grid indices and reserves tags for wall padding. Each `.bin` contains its own gzip stream. Nginx caches these versioned files for seven days and skips recompression. [The loader](apv.js) validates the lamp settings and expands coefficients to float32. Across sampled views of all six scenes the largest difference from a local bake was one 8-bit color step per channel with bloom off and Solver only.
 
@@ -240,7 +240,7 @@ npm install --prefix /tmp/gi-baker playwright-core@1.65.1
 PLAYWRIGHT_CORE=/tmp/gi-baker/node_modules/playwright-core/index.mjs node scripts/bake-apv.mjs
 ```
 
-When changing geometry, light anchors or the solver, bump `apvVersion` in [apv.js](apv.js), update the Dockerfile's file check and regenerate all six files. Commit the versioned binaries with the code.
+When changing geometry, light anchors or the solver, bump the affected scene revisions in [assetStem](routes.js), update the Dockerfile checks and regenerate the matching files. Imported geometry and its probe file share a revision. Change `apvVersion` in [apv.js](apv.js) only for binary format changes. Commit the versioned binaries with the code.
 
 ### How the probes work
 

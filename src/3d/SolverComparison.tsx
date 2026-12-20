@@ -99,31 +99,20 @@ const limits = {
 
 type Topic = keyof typeof limits
 
-function Signal({ bars }: { bars: 1 | 2 | 3 }) {
-  const cost = bars === 3 ? 'Low cost' : bars === 2 ? 'Medium cost' : 'High cost'
-  return (
-    <span className="signal" data-bars={bars} role="img" aria-label={cost} title={cost}>
-      <span />
-      <span />
-      <span />
-    </span>
-  )
-}
-
 function Metric({ topic, value, fixed = false }: { topic: Topic; value: number; fixed?: boolean }) {
   const { name, low, medium, unit } = limits[topic]
-  const bars = value <= low ? 3 : value <= medium ? 2 : 1
+  const cost = value <= low ? 'low' : value <= medium ? 'medium' : 'high'
   return (
     <td className={'metric ' + topic}>
-      <span className="reading">
-        <span className="metric-label">{name}</span>
-        <Signal bars={bars} />
-        <span className="amount">
-          {topic === 'file' ? Math.round(value) : value.toFixed(2)}{' '}
-          <small>{topic === 'file' && !value ? 'B' : unit}</small>
+      <span className="metric-label">{name}</span>
+      {topic === 'file' && value === 0 ? (
+        <i className="amount" data-icon="slash" role="img" aria-label="No GI file" title="No GI file" />
+      ) : (
+        <span className="amount" data-cost={cost} title={cost + ' cost'}>
+          {topic === 'file' ? Math.round(value) : value.toFixed(2)} <small>{unit}</small>
           {fixed && <sup>*</sup>}
         </span>
-      </span>
+      )}
     </td>
   )
 }
@@ -141,11 +130,10 @@ export function SolverComparison() {
         <span>
           <strong>Citadel</strong> · 128 lights · 1280 × 720 · Game · 32³ · Apple M3
         </span>
-        <span className="signal-key">
-          <Signal bars={3} />
-          Low cost <Signal bars={2} />
-          Medium <Signal bars={1} />
-          High
+        <span className="cost-key">
+          <span data-cost="low">Low cost</span>
+          <span data-cost="medium">Medium</span>
+          <span data-cost="high">High</span>
         </span>
       </p>
       <table aria-labelledby="comparison-title">
@@ -209,11 +197,12 @@ export function SolverComparison() {
       </p>
       <details>
         <summary>How we measured and rated each method</summary>
-        <p>More bars mean lower cost. These are our cutoffs for this test. Results will vary by device.</p>
+        <p>The colors show cost for this test. A slash means no download. Results will vary by device.</p>
         <ul className="cutoffs">
           {Object.values(limits).map(({ name, low, medium, unit }) => (
             <li key={name}>
-              <strong>{name}</strong> · low up to {low} {unit}, medium up to {medium} {unit}, high above that.
+              <strong>{name}</strong> · {low > 0 && `low up to ${low} ${unit}, `}medium up to {medium} {unit}, high
+              above that.
             </li>
           ))}
         </ul>
