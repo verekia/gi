@@ -1,4 +1,5 @@
-import { models, loadModel } from './models.js'
+import { sceneFromURL, sceneURL, scenes } from './routes.js'
+import { models, loadModel, modelLightCount, moveModelLight } from './models.js'
 import { lanterns, orbitRadius } from './citadel.js'
 import { ImageSweep, imageKernels } from './image-sweep.js'
 import { icon } from '../icons.js'
@@ -26,17 +27,19 @@ const presets = [
   algorithm,
   $('#view'),
   $('#grid'),
-  $('#scene'),
   $('#bloom'),
   $('#ao'),
   $('#size'),
 ]
 if (params.get('bounce') === 'off') $('#bounce').checked = false
-// Shared links set the starting values. Local edits leave the address alone.
-for (const key of ['strength', 'count', 'sky', 'intensity']) {
+// Presets only initialize the controls. Only switching scenes changes the URL.
+$('#scene').value = sceneFromURL(new URL(location.href))
+for (const key of ['strength', 'sky', 'intensity']) {
   if (params.get(key)) $('#' + key).value = params.get(key)
 }
 const isCity = () => $('#scene').value === 'citadel'
+const hasLightPicker = () => isCity() || !!model
+const lightCounts = new Map()
 for (const control of presets) {
   const value = params.get(control.id)
   if ([...control.options].some(o => o.value === value)) control.value = value
@@ -53,6 +56,7 @@ function imageControls() {
   for (const option of $('#grid').options)
     option.textContent = option.value + (image ? '' : '³') + (option.value === '16' ? ' · Fast' : ' · Fine')
 }
+if (params.get('count')) lightCounts.set($('#scene').value, params.get('count'))
 imageControls()
 const animationSpeed = 2
 const clamp = (v, a, b) => Math.max(a, Math.min(b, v))
@@ -62,8 +66,6 @@ const guide = $('#guide-title').closest('dialog')
 const comparison = $('#comparison')
 const message = $('#message')
 const defaults = {
-  sponza: models.sponza.lamps,
-  bistro: models.bistro.lamps,
   arcade: [
     [11.3, 6.1, 16],
     [23, 11.2, 17.7],
@@ -278,6 +280,7 @@ function frame(time) {
     elapsed += animationSpeed * clamp((time - previous) * 0.001, 0, 0.06)
     const city = isCity()
     lights.forEach((l, i) => {
+      if (model) return moveModelLight(l, elapsed)
       const a = (elapsed - l.start) * (city ? 0.5 + 0.04 * (i % 17) : i ? -0.68 : 0.79)
       const phase = city ? i * 2.4 : 0
       const r = city ? orbitRadius(i) : 1.9
@@ -366,7 +369,7 @@ function updateLight(l) {
 function controls(i) {
   selected = i
   const light = lights[i]
-  if (isCity()) $('#pick').value = i
+  if (hasLightPicker()) $('#pick').value = i
   else
     tabs.forEach((tab, j) => {
       tab.setAttribute('aria-pressed', String(i === j))
@@ -383,10 +386,11 @@ function controls(i) {
   }
 }
 function setCount() {
-  const count = isCity() ? +$('#count').value : 2
+  const count = hasLightPicker() ? +$('#count').value : 2
   lights = allLights.slice(0, count)
-  $('#countLabel').value = isCity() ? count + ' / ' + allLights.length : ''
-  if (isCity()) {
+  $('#countLabel').value = hasLightPicker() ? count + ' / ' + allLights.length : ''
+  if (hasLightPicker()) {
+    lightCounts.set($('#scene').value, count)
     const picker = $('#pick')
     while (picker.length > count) picker.remove(picker.length - 1)
     while (picker.length < count) picker.add(new Option('Light ' + (picker.length + 1), picker.length))
@@ -434,7 +438,28 @@ function restrictControls(imported) {
   $('#modelNote').hidden = $('#markersRow').hidden = !imported
   imageControls()
 }
-async function changeScene(initial = false) {
+// Keep the WebGPU device and current controls alive across scene entries.
+function sceneAddress(name, replace) {
+  const next = sceneURL(location.href, name)
+  if (next.href === location.href) return
+  if (replace) history.replaceState({ scene: name }, '', next)
+  else history.pushState({ scene: name }, '', next)
+}
+
+let pendingHistory = false
+function restoreScene() {
+  if (loading) {
+    pendingHistory = true
+    return
+  }
+  const name = sceneFromURL(new URL(location.href))
+  $('#scene').value = name
+  if (name === scene.name) return
+  if (capture) leaveReference()
+  changeScene(false, true).catch(fail)
+}
+
+async function changeScene(initial = false, restoring = false) {
   const select = $('#scene'),
     name = select.value,
     imported = !!models[name]
@@ -465,6 +490,10 @@ async function changeScene(initial = false) {
     restrictControls(imported)
     await prepareSolver()
     build(true)
+    if (!pendingHistory) {
+      if (!initial && !restoring) sceneAddress(name, false)
+      else if (new URL(location.href).searchParams.has('scene')) sceneAddress(name, true)
+    }
     message.hidden = true
   } catch (error) {
     if (!imported) throw error
@@ -474,6 +503,7 @@ async function changeScene(initial = false) {
       await prepareSolver()
       build(true)
     }
+    if (!pendingHistory && (initial || restoring)) sceneAddress(last, true)
     const failure = 'Could not load ' + name + ' · ' + error.message
     message.textContent = failure
     setTimeout(() => {
@@ -482,6 +512,11 @@ async function changeScene(initial = false) {
   } finally {
     $('main').inert = false
     loading = false
+    document.title = 'RC experiments · ' + scenes[select.value]
+    if (pendingHistory) {
+      pendingHistory = false
+      queueMicrotask(restoreScene)
+    }
     previous = performance.now()
     redraw(true)
   }
@@ -518,19 +553,26 @@ function build(reset) {
     home()
     selected = 0
     elapsed = 0
-    $('#many').hidden = $('#lightPicker').hidden = !isCity()
+    $('#many').hidden = $('#lightPicker').hidden = !hasLightPicker()
     pointer = null
     canvas.style.cursor = ''
-    $('.tabs').hidden = isCity()
+    $('.tabs').hidden = hasLightPicker()
+    $('#height').min = model ? 2.5 : 4.5
     $('#height').max = isCity() ? 64 : 23
     allLights = isCity()
       ? lanterns()
-      : defaults[name].map((p, i) => ({
-          position: p.slice(),
-          radius: model ? 0.48 : i ? 1.05 : 1.15,
-          power: model ? 48 : 32,
-          hex: model ? (i ? '#97c9ff' : '#ffbd76') : i ? '#1d90ff' : '#ff6c22',
-        }))
+      : model
+        ? models[name].lamps.map(l => ({ ...l, position: l.position.slice() }))
+        : defaults[name].map((p, i) => ({
+            position: p.slice(),
+            radius: i ? 1.05 : 1.15,
+            power: 32,
+            hex: i ? '#1d90ff' : '#ff6c22',
+          }))
+    if (hasLightPicker()) {
+      $('#count').max = allLights.length
+      $('#count').value = lightCounts.get(name) ?? (model ? modelLightCount : 128)
+    }
     allLights.forEach(l => {
       updateLight(l)
       l.origin = l.position.slice()
@@ -688,8 +730,10 @@ function interaction() {
     const light = lights[pointer.index]
     toggle(false)
     controls(pointer.index)
-    light.origin = light.position.slice()
-    light.start = elapsed
+    if (!model) {
+      light.origin = light.position.slice()
+      light.start = elapsed
+    }
     const q = view.plane(...coords({ clientX: pointer.x, clientY: pointer.y }), light.position[1])
     pointer.offset = q ? light.position.map((v, i) => v - q[i]) : [0, 0, 0]
   }
@@ -732,6 +776,7 @@ function interaction() {
       const p = lights[pointer.index].position
       const q = view.plane(...coords(e), p[1])
       if (q) {
+        if (model) lights[pointer.index].drift = null
         for (const i of [0, 2])
           p[i] = lights[pointer.index].origin[i] = clamp(q[i] + pointer.offset[i], 2, scene.extent - 2)
         redraw(true)
@@ -774,8 +819,12 @@ function interaction() {
       const l = lights[selected]
       l.hex = $('#color').value
       l.power = +$('#power').value
-      l.position[1] = +$('#height').value
-      l.origin[1] = l.position[1]
+      if (el.id === 'height') {
+        // A hand-placed lamp must not resume a path through a nearby wall.
+        if (model) l.drift = null
+        l.position[1] = +$('#height').value
+        l.origin[1] = l.position[1]
+      }
       updateLight(l)
       controls(selected)
       redraw(true)
@@ -794,9 +843,11 @@ function interaction() {
     samplingControls()
     redraw(true)
   })
+  // Browsers can restore form controls after firing popstate.
+  window.addEventListener('popstate', () => setTimeout(restoreScene, 0))
   $('#scene').addEventListener('change', () => changeScene().catch(fail))
   $('#reset').addEventListener('click', () => {
-    $('#count').value = 128
+    lightCounts.delete($('#scene').value)
     build(true)
   })
   $('#motion').addEventListener('click', () => toggle(!running))

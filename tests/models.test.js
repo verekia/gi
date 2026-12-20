@@ -2,7 +2,9 @@ import { test } from 'node:test'
 import assert from 'node:assert/strict'
 import { hierarchy } from '../src/3d/bvh.js'
 import { buildScene } from '../src/3d/scene.js'
-import { unpack, voxelize, shadowFaces } from '../src/3d/models.js'
+import { readFileSync } from 'node:fs'
+import { gunzipSync } from 'node:zlib'
+import { unpack, voxelize, shadowFaces, models, driftBounds, moveModelLight, movingLights } from '../src/3d/models.js'
 
 function sample() {
   const bytes = new ArrayBuffer(20 + 16 + 72 + 12 + 10)
@@ -68,3 +70,49 @@ test('Threaded BVH contains each triangle exactly once and terminates', () => {
     )
   }
 })
+
+// Conservatively test every triangle's bounding box against the whole
+// movement envelope, including the visible lamp radius between frames.
+for (const [name, level] of Object.entries(models)) {
+  test(name + ' lamps stay clear of the mesh over their full paths', () => {
+    const raw = gunzipSync(readFileSync(new URL('../public/scenes/' + name + '-v1.rcz', import.meta.url)))
+    const { vertices: v, indices } = unpack(raw.buffer.slice(raw.byteOffset, raw.byteOffset + raw.byteLength))
+    const scale = 32 / 65535
+    const geometry = new Float32Array(v.length / 2)
+    for (let i = 0; i < v.length; i += 6) {
+      geometry[i / 2] = (v[i] & 65535) * scale
+      geometry[i / 2 + 1] = (v[i] >>> 16) * scale
+      geometry[i / 2 + 2] = (v[i + 1] & 65535) * scale
+    }
+    for (const [index, lamp] of level.lamps.entries()) {
+      const [x, y, z] = lamp.position,
+        [dx, dy, dz] = driftBounds(lamp)
+      const light = { ...lamp, position: lamp.position.slice(), origin: lamp.position }
+      assert.equal(Boolean(lamp.drift), index < movingLights)
+      for (let t = 0; t < 60; t += 0.25) {
+        moveModelLight(light, t)
+        assert.ok(
+          Math.abs(light.position[0] - x) <= dx &&
+            Math.abs(light.position[1] - y) <= dy &&
+            Math.abs(light.position[2] - z) <= dz,
+        )
+      }
+      let nearest = Infinity
+      for (let i = 0; i < indices.length; i += 3) {
+        const a = 3 * indices[i],
+          b = 3 * indices[i + 1],
+          c = 3 * indices[i + 2]
+        let distance = 0
+        for (let k = 0; k < 3; k++) {
+          const lo = Math.min(geometry[a + k], geometry[b + k], geometry[c + k])
+          const hi = Math.max(geometry[a + k], geometry[b + k], geometry[c + k])
+          const center = lamp.position[k],
+            margin = k === 0 ? dx : k === 1 ? dy : dz
+          distance += Math.max(0, lo - center - margin, center - margin - hi) ** 2
+        }
+        nearest = Math.min(nearest, distance)
+      }
+      assert.ok(Math.sqrt(nearest) > lamp.radius, 'Lamp ' + (index + 1) + ' may intersect geometry')
+    }
+  })
+}

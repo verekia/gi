@@ -5,14 +5,14 @@ Interactive experiments in real-time global illumination with WebGPU.
 - [3D lighting lab](https://rc.verekia.com/) · Compare RHRC and [Sweep RC](https://rc.verekia.com/?solver=sweep&mode=quality) in a custom WebGPU renderer with up to 256 moving lights. Try [baked mesh occlusion](https://rc.verekia.com/?ao=mesh) for contact shadows. See the [3D implementation and benchmarks](src/3d/README.md).
 - [Hybrid sweep](https://rc.verekia.com/?solver=hybrid) · Cast sharp shadows from moving lamps using mesh depth maps. Sweep RC handles the bounced light.
 - [Split lighting](https://rc.verekia.com/?solver=split&budget=64) · Give the strongest lamps mesh shadows and use voxel cones for the rest. Try 32, 64 and 128 under **Mesh shadows**. See the [speed and image comparisons](src/3d/README.md#voxel-cones-and-split-lighting).
-- [Surface links](src/3d/README.md#surface-links) · Trace paths through a static level once, then reuse them for up to four bounces from moving lights. Try `/?solver=links&scene=room&reflections=4&sky=0` on the local server.
+- [Surface links](src/3d/README.md#surface-links) · Trace paths through a static level once, then reuse them for up to four bounces from moving lights. Try `/room/?solver=links&reflections=4&sky=0` on the local server.
 - [Voxel cones](https://rc.verekia.com/?solver=cones) · Trace broad beams through progressively coarser grids. Game is fast and soft. Quality tracks which side of a wall the light comes from.
 - [Image sweep](https://rc.verekia.com/?solver=image&count=256) · Trace through the world and store light on visible surfaces. Compare the memory cost and contact shadows with Sweep RC.
 - [2D playground](https://rc.verekia.com/2d/) · Paint lights, walls and fog using Reciprocal Holographic Radiance Cascades (RHRC). Includes a WebGL 2 fallback.
 
 ## Textured scenes and reference images
 
-Select **Sponza** or **Bistro** to load a textured level on demand. Try `/?scene=sponza&solver=split` or `/?scene=bistro&solver=split`. Each level uses two movable lights. Enable **Show lamps** to drag them. Use **Trace frame** to compare any scene with a progressive triangle path tracer. See [materials and reference limits](src/3d/README.md#textured-levels).
+Open [Sponza](https://rc.verekia.com/sponza/) or [Bistro](https://rc.verekia.com/bistro/) to load a textured level on demand. Both start with five lights. The first two move through open space. Increase **Lights** to add up to twelve stationary lamps, for fourteen lights in total. Turn on **Show lamps** to drag them. Use **Trace frame** to compare any scene with a progressive triangle path tracer. See [materials and reference limits](src/3d/README.md#textured-levels).
 
 Both [scene packages](scripts/scenes/README.md) ship in the Docker image under `/scenes/`. Each is about 12 MiB. The browser downloads a package only when you select that scene, so the default Citadel page loads neither file.
 
@@ -47,7 +47,7 @@ bun install --frozen-lockfile
 bun dev
 ```
 
-Open the URL printed by Portless. The home page runs the 3D WebGPU lab with Sweep RC, Game sampling, Solver + Mesh AO and the animated Lantern citadel. Controls read initial values from the URL and leave it unchanged as you experiment. Use `/2d/` for the 2D playground. Existing `/3d/` links still work with their query parameters.
+Open the URL printed by Portless. The home page runs the 3D WebGPU lab with Sweep RC, Game sampling, Solver + Mesh AO and the animated Lantern citadel. Each scene has a dedicated path. Try `/citadel/`, `/arcade/`, `/wells/`, `/room/`, `/sponza/` or `/bistro/`. The scene picker updates browser history. Other controls read presets from the URL without writing changes back. Use `/2d/` for the 2D playground. Existing `/3d/` links still work with their query parameters.
 
 Next.js exports the Pages Router views as static HTML. Each page loads its own browser renderer after mounting. The solvers live in [src/3d](src/3d) and [src/2d](src/2d). The 3D renderer uses WebGPU directly. For local testing use HTTPS or localhost.
 

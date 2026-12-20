@@ -1,9 +1,10 @@
 import { useEffect } from 'react'
+import { scenes } from '../src/3d/routes'
 import { Guide } from '../src/Guide'
 import { SolverComparison, solvers } from '../src/3d/SolverComparison'
 import { Header } from '../src/Header'
 
-export default function Lab() {
+export default function Lab({ initialScene = 'citadel' }: { initialScene?: string }) {
   useEffect(() => {
     void import('../src/3d/app.js')
   }, [])
@@ -58,13 +59,12 @@ export default function Lab() {
             </div>
             <div className="picker">
               <i data-icon="layers" />
-              <select id="scene" aria-label="Scene" defaultValue="citadel">
-                <option value="citadel">Lantern citadel</option>
-                <option value="arcade">Stone arcade</option>
-                <option value="wells">Light wells</option>
-                <option value="room">Cornell room</option>
-                <option value="sponza">Sponza</option>
-                <option value="bistro">Bistro</option>
+              <select id="scene" aria-label="Scene" defaultValue={initialScene}>
+                {Object.entries(scenes).map(([name, label]) => (
+                  <option key={name} value={name}>
+                    {label}
+                  </option>
+                ))}
               </select>
               <i data-icon="down" />
             </div>
@@ -315,7 +315,8 @@ export default function Lab() {
         <h3>Textured scenes</h3>
         <p>
           Sponza and Bistro download separately. Try Split lighting for detailed highlights on metal, fabric and stone.
-          Turn on Show lamps to see and drag the two moving lights. See the{' '}
+          Adjust Lights to use up to 14 lamps. Two drift through open space and the rest stay put. Turn on Show lamps to
+          drag a light. Dragging it or changing its height pins it in place until you reset the scene. See the{' '}
           <a href="/scene-credits.txt" target="_blank" rel="noreferrer">
             scene credits and licenses
           </a>

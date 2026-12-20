@@ -2,21 +2,69 @@
 // little-endian and dequantizes to the lab's 32-unit world on the GPU.
 import { mesh } from './scene.js'
 
+// The first two lights drift in open space. The others light architectural
+// features and keep their shadow maps until the user moves them.
+export const modelLightCount = 5
+export const movingLights = 2
+
+function lamp(x, y, z, hex, power, radius = 0.32, drift = null) {
+  return { position: [x, y, z], hex, power, radius, drift }
+}
+
 export const models = {
   sponza: {
     camera: [1.56, -0.206, 10, [13.5, 5.85, 15]],
     lamps: [
-      [17, 5.8, 13.6],
-      [9, 6, 16],
+      // Central aisle, inside the two rows of curtains.
+      lamp(16.5, 5.6, 14.15, '#ffc180', 43, 0.45, [1.25, 0.31, 0.39]),
+      lamp(10.7, 5.7, 15.65, '#92c6ff', 36, 0.44, [0.85, 0.4, -0.32]),
+      lamp(13.3, 3.6, 15.8, '#ffd198', 25, 0.34),
+      lamp(11.2, 9.5, 14.6, '#ffbf7b', 35, 0.43),
+      lamp(19.5, 5.1, 15.9, '#ff9966', 22, 0.32),
+      lamp(18, 10, 15.7, '#86bdff', 34, 0.4),
+      lamp(9.7, 3.3, 14.3, '#ffc08a', 19),
+      lamp(15, 8.2, 16.1, '#ffd686', 24),
+      lamp(20.4, 3.5, 14.1, '#85ccff', 24),
+      lamp(13.8, 11.2, 14.1, '#8bcfff', 33),
+      lamp(17, 3.4, 16, '#ffe19b', 17),
+      lamp(12.1, 6.7, 14.4, '#ff9772', 18),
+      lamp(20.2, 8.2, 14.4, '#ffb985', 23),
+      lamp(10, 8, 16.1, '#a6d2ff', 21),
     ],
   },
   bistro: {
     camera: [-0.86, 0.02, 10, [14.5, 4.65, 18.8]],
     lamps: [
-      [14, 4.9, 21.5],
-      [10, 7, 14],
+      // Pavement outside the awning and above the street on the corner.
+      lamp(14, 4.9, 22.4, '#ffc07b', 48, 0.48, [0.85, 0.27, 0.34]),
+      lamp(9.1, 7.3, 17.9, '#97caff', 39, 0.46, [0.51, 0.84, -0.29]),
+      lamp(12.4, 3.95, 18.9, '#ffb16a', 19, 0.29),
+      lamp(16.4, 7.8, 21, '#ffd99c', 37, 0.42),
+      lamp(9.4, 4.3, 17.8, '#ffbe75', 26, 0.36),
+      lamp(18.8, 4.9, 23.9, '#9bcbff', 25),
+      lamp(11, 7.2, 21.7, '#ffae7c', 24),
+      lamp(14.2, 4, 15.5, '#ffcc91', 24),
+      lamp(8, 4.5, 22.6, '#ffd792', 22),
+      lamp(18.1, 8.9, 22.8, '#a1caff', 32),
+      lamp(16.3, 3.95, 20.5, '#ffac69', 18, 0.26),
+      lamp(7.7, 7.5, 14, '#ffc786', 24),
+      lamp(13, 10, 22.1, '#9fc8ff', 28),
+      lamp(20, 6.3, 23.5, '#ffbc80', 24),
     ],
   },
+}
+
+export function moveModelLight(light, time) {
+  if (!light.drift) return
+  const [dx, dz, speed] = light.drift
+  const angle = time * speed
+  light.position[0] = light.origin[0] + dx * Math.sin(angle)
+  light.position[2] = light.origin[2] + dz * Math.sin(2 * angle)
+}
+
+export function driftBounds(light) {
+  const [x, z] = light.drift ?? [0, 0]
+  return [x, 0, z]
 }
 
 export function unpack(bytes) {

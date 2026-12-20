@@ -1,4 +1,4 @@
-import { shadowFaces, upload } from './models.js'
+import { shadowFaces, upload, models, movingLights, driftBounds } from './models.js'
 import { layout } from './mesh-ao.js'
 import { lightTypes, maxLights } from './lights.js'
 import { cacheResolution, faceBounds, surfacePoints, writeCharts, writeContacts } from './surface-sampling.js'
@@ -43,6 +43,11 @@ const depth =
 @group(0) @binding(0) var<uniform> lamps:Sources;
 @group(0) @binding(1) var<storage,read_write> blocks:array<Block>;
 
+// Set only the six faces of a changed lamp to far depth.
+@vertex fn clearFaces(@builtin(vertex_index) id:u32) -> @builtin(position) vec4f {
+  return vec4f(vec2f(f32((id<<1u)&2u),f32(id&2u))*2.-1.,1.,1.);
+}
+
 @vertex fn shadow(@location(0) p:vec3f,@builtin(instance_index) face:u32) -> @builtin(position) vec4f {
   let d=local(p-lamps.items[face/6].sphere.xyz,(face%6)/2);
   let z=select(d.z,-d.z,(face&1)!=0);
@@ -82,7 +87,10 @@ export const mappedVisibility =
 
 fn visible(delta:vec3f,n:vec3f,index:u32,contact:vec3f) -> f32 {
   let dims=vec2f(textureDimensions(shadows));
-  let width=dims.x/select(12.,${columns}.,sources.info.y>32.);
+  // The first two lamps occupy the top row. Each lower row holds
+  // four lamps at half resolution, with all six faces contiguous.
+  let smaller=sources.info.y<=32. && index>=${movingLights}u;
+  let width=dims.x/select(select(12.,24.,smaller),${columns}.,sources.info.y>32.);
   let major=max(max(abs(delta.x),abs(delta.y)),abs(delta.z));
   // Move the receiver toward the lit side by roughly one texel to
   // avoid self-shadowing on steep surfaces. Recompute the cube face.
@@ -93,7 +101,11 @@ fn visible(delta:vec3f,n:vec3f,index:u32,contact:vec3f) -> f32 {
   let z=max(abs(q.z),near);
   let face=index*6+axis*2+u32(q.z<0);
   let uv=(shadowProject(q.xy)/z*.5+.5)*width;
-  let origin=vec2f(tile(face))*width;
+  var origin=vec2f(tile(face))*width;
+  if(smaller){
+    let f=face-12u;
+    origin=vec2f(vec2u(f%24u,2u+f/24u))*width;
+  }
   let lo=vec2f(.5);
   let hi=vec2f(width-.5);
   // When the lamp faces both sides of a concave joint, depth taps
@@ -363,7 +375,7 @@ export function cachePipeline(device, shared) {
 
 export async function shadowPipelines(device) {
   const module = device.createShaderModule({ code: depth })
-  const [cache, draw, cluster] = await Promise.all([
+  const [cache, draw, cluster, clear] = await Promise.all([
     cachePipeline(device, false),
     device.createRenderPipelineAsync({
       layout: 'auto',
@@ -375,8 +387,13 @@ export async function shadowPipelines(device) {
       depthStencil: { format: 'depth24plus', depthWriteEnabled: true, depthCompare: 'less', depthBiasSlopeScale: 1.2 },
     }),
     device.createComputePipelineAsync({ layout: 'auto', compute: { module, entryPoint: 'cluster' } }),
+    device.createRenderPipelineAsync({
+      layout: 'auto',
+      vertex: { module, entryPoint: 'clearFaces' },
+      depthStencil: { format: 'depth24plus', depthWriteEnabled: true, depthCompare: 'always' },
+    }),
   ])
-  return { draw, cluster, cache }
+  return { draw, cluster, cache, clear }
 }
 
 // Cache conservative face lists for the animated city. Test each mesh
@@ -490,14 +507,16 @@ export class Shadows {
       return
     }
     if (this.city) this.casters = bounds(scene)
-    // Two-lamp scenes shade individual pixels. Twelve 640-wide faces
-    // keep even the close-up shadows inside the 8192 texture limit.
+    this.capacity = this.city ? maxLights : this.model ? models[this.model.name].lamps.length : 2
+    // Model levels share one atlas. Preserve stationary shadow maps
+    // between frames, including when their intensity or RGB changes.
+    this.lastPositions = this.model ? [] : null
+    const rows = this.city
+      ? Math.ceil((6 * maxLights) / columns)
+      : 1 + Math.ceil((this.capacity - movingLights) / 4) * 0.5
     this.width = this.city ? 64 : 640
     this.texture = device.createTexture({
-      size: [
-        this.width * (this.city ? columns : 12),
-        this.width * (this.city ? Math.ceil((6 * maxLights) / columns) : 1),
-      ],
+      size: [this.width * (this.city ? columns : 12), this.width * rows],
       format: 'depth24plus',
       usage: GPUTextureUsage.RENDER_ATTACHMENT | GPUTextureUsage.TEXTURE_BINDING,
     })
@@ -523,7 +542,7 @@ export class Shadows {
   }
 
   encode(encoder, mesh, lights, dt = 0, timestampWrites) {
-    if (!this.city && lights.length > 2) throw RangeError('This shadow atlas supports two lamps')
+    if (lights.length > this.capacity) throw RangeError('Shadow atlas capacity exceeded')
     const compute = encoder.beginComputePass({ label: 'Cluster direct lamps', timestampWrites })
     compute.setPipeline(this.pipelines.cluster)
     compute.setBindGroup(0, this.clusterGroup)
@@ -539,30 +558,42 @@ export class Shadows {
       depthStencilAttachment: {
         view: this.view,
         depthClearValue: 1,
-        depthLoadOp: 'clear',
+        depthLoadOp: this.model ? 'load' : 'clear',
         depthStoreOp: 'store',
       },
     })
     pass.setPipeline(this.model ? this.pipelines.materialDepth : this.pipelines.draw)
     pass.setBindGroup(0, this.materialGroup ?? this.drawGroup)
     pass.setVertexBuffer(0, this.model?.vertex ?? mesh)
-    const width = this.width
     for (const [i, lamp] of lights.entries()) {
       if (!(this.sources.mask[i >> 5] & (1 << (i & 31)))) continue
       if (!lamp.color.some(c => c > 0)) continue
       let list = this.lists[i]
+      const small = this.model && i >= movingLights
+      const width = small ? this.width / 2 : this.width
+      let left = ((i * 6) % columns) * width,
+        top = Math.floor((i * 6) / columns) * width
       if (this.model) {
-        // The two orbit centers are offset from their starting points.
-        // While dragging or changing the height, keep the original list
-        // and use the full geometry outside its guaranteed range.
-        if (!list) {
-          const center = (lamp.origin ?? lamp.position).slice()
-          if (lamp.origin) center[2] -= 1.8
-          const margin = [1.93, 0.5, 1.83]
+        const last = this.lastPositions[i]
+        if (last && lamp.position.every((x, k) => last[k] === x)) continue
+        this.lastPositions[i] = lamp.position.slice()
+        if (small) {
+          left = ((i - movingLights) % 4) * 6 * width
+          top = this.width + Math.floor((i - movingLights) / 4) * width
+        }
+        pass.setPipeline(this.pipelines.clear)
+        pass.setViewport(left, top, 6 * width, width, 0, 1)
+        pass.draw(3)
+        pass.setPipeline(this.pipelines.materialDepth)
+        pass.setBindGroup(0, this.materialGroup)
+        // Only moving lamps need persistent per-face geometry lists.
+        if (!list && lamp.drift) {
+          const center = lamp.origin.slice(),
+            margin = driftBounds(lamp)
           const { sizes, ordered } = shadowFaces(this.model, center, margin)
           list = this.lists[i] = { sizes, center, margin, buffer: upload(this.device, ordered, GPUBufferUsage.INDEX) }
         }
-        if (lamp.position.some((v, k) => Math.abs(v - list.center[k]) > list.margin[k])) list = null
+        if (list && lamp.position.some((v, k) => Math.abs(v - list.center[k]) > list.margin[k])) list = null
         pass.setIndexBuffer(list?.buffer ?? this.model.index, 'uint32')
       }
       if (this.city) {
@@ -580,7 +611,7 @@ export class Shadows {
       for (let k = 0; k < 6; k++) {
         const face = 6 * i + k
         if (list && !list.sizes[k]) continue
-        pass.setViewport((face % columns) * width, Math.floor(face / columns) * width, width, width, 0, 1)
+        pass.setViewport(left + k * width, top, width, width, 0, 1)
         if (list) {
           pass.drawIndexed(list.sizes[k], 1, start, 0, face)
           start += list.sizes[k]
