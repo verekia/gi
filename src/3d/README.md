@@ -142,6 +142,10 @@ In the [one-cell blocker test](../../tests/shadows.js) a square one world unit a
 
 ### Hybrid mesh preparation
 
+**The contact search is a lighting cleanup pass for overlapping meshes.** The procedural Citadel uses boxes that extend into one another. A lighting sample on a buried part of a face can darken the visible strip beside it. The pass finds those strips so the shader can move samples toward the exposed area. It leaves the mesh topology and baked AO unchanged.
+
+A clean manifold level with no buried faces may need little or none of this cleanup. Manifold meshes can still intersect one another, and even clean geometry can have ledges narrower than the lighting sample spacing. A game with known face adjacency and suitable lightmap UVs could use that information to place samples and skip the spatial search. The current demo always runs the search when building the Citadel cache. Shadow-map filtering and depth bias still help on clean geometry.
+
 **Budget for CPU work when loading a level.** The large-scene Hybrid path runs [mesh preparation](surface-sampling.js) synchronously on the main thread when it creates the surface cache. This happens on entering Hybrid in the Citadel, replacing the scene or rebuilding it after a grid change. Leaving Hybrid discards the cache, so switching back incurs setup again. Moving lights, changing their count and moving the camera reuse it. The other solvers and the two-lamp scenes skip this processing.
 
 The renderer computes face bounds and packs one patch per quad into a lighting texture. It then groups nearby faces in a 32³ spatial grid and checks each edge for a neighboring face within two lighting samples. The closest qualifying joint supplies a direction and width. This information travels with the vertices, so the GPU can place samples without searching the mesh each frame. No stair labels, box IDs or fixed world directions are needed for this search.
