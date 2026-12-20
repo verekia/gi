@@ -1,3 +1,4 @@
+import { Columns } from './columns.js'
 import { coverageScale } from './lights.js'
 import { citadel } from './citadel.js'
 
@@ -40,18 +41,20 @@ export function sphere(steps=10) {
   return new Float32Array(vertices)
 }
 
-export function buildScene(name,n) {
+export function buildScene(name,n,stream=false) {
   const extent=name==='citadel'?96:32
   const scale = n/extent
   const model = mesh()
-  const cells = new Float32Array(n**3*4)
-  const albedo = new Float32Array(cells.length)
+  const columns = stream ? new Columns(n) : null
+  const cells = stream ? null : new Float32Array(n**3*4)
+  const albedo = stream ? null : new Float32Array(cells.length)
   const id = (x,y,z)=>4*(x+n*(y+n*z))
   function solid(x,y,z,w,h,d,color,inside) {
     const lo = [x,y,z].map(v=>Math.max(0,Math.ceil(v*scale-.5)))
     const hi = [x+w,y+h,z+d].map(v=>Math.min(n,Math.ceil(v*scale-.5)))
     for(let k=lo[2];k<hi[2];k++) for(let j=lo[1];j<hi[1];j++) for(let i=lo[0];i<hi[0];i++) {
       if (inside && !inside((i+.5)/scale,(j+.5)/scale,(k+.5)/scale)) continue
+      if(columns) { columns.add(i,j,k); continue }
       const offset = id(i,j,k)
       cells[offset+3]=1
       albedo.set(color,offset)
@@ -154,6 +157,7 @@ export function buildScene(name,n) {
     box(9,3,12,6,10,6,marble)
     box(18,3,18,6,5,6,marble)
   }
+  if(columns) return {extent,mesh:new Float32Array(model.vertices),columns:columns.pack()}
   const voxels=mesh()
   for(let z=0;z<n;z++) for(let y=0;y<n;y++) for(let x=0;x<n;x++) {
     const i=id(x,y,z)

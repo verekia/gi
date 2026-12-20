@@ -86,7 +86,13 @@ export class LightPass {
 
   setScene(scene,volume) {
     this.extent=scene.extent
+    this.n=volume.n
     this.solids?.destroy()
+    if(scene.columns) {
+      this.solids=null
+      this.group=null
+      return
+    }
     this.solids=this.device.createBuffer({
       size:scene.cells.byteLength,usage:GPUBufferUsage.STORAGE|GPUBufferUsage.COPY_DST
     })
@@ -94,11 +100,10 @@ export class LightPass {
     this.device.queue.writeBuffer(volume.albedo,0,scene.albedo)
     this.group=this.device.createBindGroup({layout:this.pipeline.getBindGroupLayout(0),
       entries:[this.lights,this.solids,volume.cells].map((buffer,binding)=>({binding,resource:{buffer}}))})
-    this.n=volume.n
     this.groups=volume.n/4
   }
 
-  encode(encoder,lights) {
+  upload(lights) {
     if(lights.length>maxLights) throw RangeError('Too many lights')
     this.data[0]=lights.length
     this.data[1]=this.extent
@@ -111,6 +116,10 @@ export class LightPass {
       this.data[11+8*i]=coverageScale(l.radius,this.n,this.extent)
     }
     this.device.queue.writeBuffer(this.lights,0,this.data,0,4+8*lights.length)
+  }
+
+  encode(encoder,lights) {
+    this.upload(lights)
     const pass=encoder.beginComputePass({label:'Inject moving lights'})
     pass.setPipeline(this.pipeline)
     pass.setBindGroup(0,this.group)

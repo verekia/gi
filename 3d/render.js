@@ -1,14 +1,27 @@
+import { imageLighting } from './image-sweep.js'
 import { sphere } from './scene.js'
 import { layout, coordinates, loadVisibility } from './mesh-ao.js'
 import { lightTypes } from './lights.js'
 
-const geometry = lightTypes+`
+const volumeLighting = `fn sampleFace(p:vec3f, face:i32) -> vec3f {
+  return textureSampleLevel(light,linearSampler,vec3f(p.xy,(p.z+f32(face))/6),0).rgb;
+}
+fn lighting(p:vec3f, n:vec3f) -> vec3f {
+  let halfTexel = 0.5/v.params.x;
+  let uv = clamp(p/sources.info.y+n*halfTexel*1.2,vec3f(halfTexel),vec3f(1-halfTexel));
+  let sq = n*n;
+  return sq.x*sampleFace(uv,select(1,0,n.x>0)) +
+         sq.y*sampleFace(uv,select(3,2,n.y>0)) +
+         sq.z*sampleFace(uv,select(5,4,n.z>0));
+}
+`
+const geometry = image=>lightTypes+`
 struct View {
   eye:vec4f, right:vec4f, up:vec4f, forward:vec4f,
   params:vec4f, contact:vec4f,
 }
 @group(0) @binding(0) var<uniform> v:View;
-@group(0) @binding(1) var light:texture_3d<f32>;
+${image?'':'@group(0) @binding(1) var light:texture_3d<f32>;'}
 @group(0) @binding(2) var linearSampler:sampler;
 @group(0) @binding(3) var<uniform> sources:Sources;
 struct Vertex {
@@ -40,17 +53,7 @@ fn project(pos:vec3f, normal:vec3f, m:vec3f, index:u32) -> Vertex {
     (z-4.0)*160.0/156.0,z);
   return Vertex(clip,p,normal,color,vec2f(0));
 }
-fn sampleFace(p:vec3f, face:i32) -> vec3f {
-  return textureSampleLevel(light,linearSampler,vec3f(p.xy,(p.z+f32(face))/6),0).rgb;
-}
-fn lighting(p:vec3f, n:vec3f) -> vec3f {
-  let halfTexel = 0.5/v.params.x;
-  let uv = clamp(p/sources.info.y+n*halfTexel*1.2,vec3f(halfTexel),vec3f(1-halfTexel));
-  let sq = n*n;
-  return sq.x*sampleFace(uv,select(1,0,n.x>0)) +
-         sq.y*sampleFace(uv,select(3,2,n.y>0)) +
-         sq.z*sampleFace(uv,select(5,4,n.z>0));
-}
+${image?imageLighting:volumeLighting}
 fn hash(p:vec3f) -> f32 {
   var q = fract(p*.1031);
   q += dot(q,q.yzx+33.33);
@@ -72,14 +75,17 @@ fn shade(i:Vertex, ambient:f32) -> vec4f {
     if (all(c==vec3f(0))) { discard; }
     return vec4f(c*(0.6+0.4*facing)+vec3f(2.5*pow(facing,3)),1);
   }
-  let indirect = lighting(i.world,n)/3.14159265;
+  ${image?`let sample = imageSample(i.world,n,i.clip.xy);
+  let indirect = sample.rgb;
+  let contact = ambient*sample.a;`:`let indirect = lighting(i.world,n)/3.14159265;
+  let contact = ambient;`}
   let sky = 0.15+0.68*max(0.0,dot(n,normalize(vec3f(-.4,1,.3))))+0.15*n.y;
   let base = vec3f(.17,.21,.3)*sky;
   let grain = 0.94+0.12*hash(floor(i.world*15));
   let surface = i.material*grain;
   // The field combines direct and bounced radiance. Limit additional
   // attenuation there and apply the full occlusion to the unshadowed sky.
-  var rgb = surface*(indirect*mix(1.0,ambient,.8)+base*ambient);
+  var rgb = surface*(indirect*mix(1.0,contact,.8)+base*contact);
   if (v.params.z==1) { rgb = indirect; }
   return vec4f(rgb*v.params.y,1);
 }
@@ -263,7 +269,7 @@ export class Renderer {
     const format = navigator.gpu.getPreferredCanvasFormat()
     renderer.context=canvas.getContext('webgpu')
     renderer.context.configure({device,format,alphaMode:'opaque'})
-    const module=device.createShaderModule({code:geometry})
+    const module=device.createShaderModule({code:geometry(false)})
     const post=device.createShaderModule({code:screen})
     for (const shader of [module,post]) {
       const {messages} = await shader.getCompilationInfo()
@@ -276,15 +282,23 @@ export class Renderer {
     })
     const attributes=[0,1,2].map(i=>({shaderLocation:i,offset:12*i,format:'float32x3'}))
     const meshBuffers=[{arrayStride:36,attributes}]
-    const pipeline=(vertex,fragment,buffers)=>device.createRenderPipelineAsync({
-      layout:'auto',vertex:{module,entryPoint:vertex,buffers},
-      fragment:{module,entryPoint:fragment,targets:[{format:hdr}]},
+    const pipeline=(vertex,fragment,buffers,moduleOverride=module)=>device.createRenderPipelineAsync({
+      layout:'auto',vertex:{module:moduleOverride,entryPoint:vertex,buffers},
+      fragment:{module:moduleOverride,entryPoint:fragment,targets:[{format:hdr}]},
       depthStencil:{format:'depth24plus',depthWriteEnabled:true,depthCompare:'less'},
       multisample:{count:4}
     })
     renderer.draw=await pipeline('vertex','material',meshBuffers)
-    renderer.createMapped=()=>pipeline('mapped','mappedMaterial',[...meshBuffers,
-      {arrayStride:8,attributes:[{shaderLocation:3,offset:0,format:'float32x2'}]}])
+    const uvBuffers=[...meshBuffers,{arrayStride:8,attributes:[{shaderLocation:3,offset:0,format:'float32x2'}]}]
+    renderer.createMapped=()=>pipeline('mapped','mappedMaterial',uvBuffers)
+    renderer.prepareImage=async()=>{
+      if(renderer.imageDraw)return
+      const image=device.createShaderModule({code:geometry(true)})
+      const [draw,mapped]=await Promise.all([pipeline('vertex','material',meshBuffers,image),
+        pipeline('mapped','mappedMaterial',uvBuffers,image)])
+      renderer.imageDraw=draw
+      renderer.imageMapped=mapped
+    }
     renderer.reduce=await fullscreen('reduce',hdr)
     renderer.smooth=await fullscreen('smoothBloom',hdr)
     renderer.ao=await fullscreen('ssao','rg16float')
@@ -297,7 +311,7 @@ export class Renderer {
   }
 
   bind(pipeline,...resources) {
-    const entries = resources.map((resource,binding)=>({binding,resource}))
+    const entries = resources.map((resource,binding)=>({binding,resource})).filter(e=>e.resource)
     return this.device.createBindGroup({layout:pipeline.getBindGroupLayout(0),entries})
   }
   upload(data) {
@@ -310,17 +324,27 @@ export class Renderer {
     this.mesh?.destroy()
     this.voxels?.destroy()
     this.mesh=this.upload(scene.mesh)
-    this.voxels=this.upload(scene.voxels)
-    this.resources=[{buffer:this.options},volume.view,this.sampler,{buffer:sources.lights}]
-    this.group=this.bind(this.draw,...this.resources)
+    this.voxels=scene.voxels?this.upload(scene.voxels):null
     if(this.scene!==scene) {
       this.map?.uv.destroy()
       this.map?.texture.destroy()
       this.scene=scene
       this.map=null
-    } else if(this.map) {
-      this.map.group=this.bind(this.mapped,...this.resources,this.map.texture.createView())
     }
+    this.image=scene.columns?volume:null
+    this.sources=sources
+    if(this.image) this.image.setScene(scene,sources,this.options)
+    else this.bindLighting(volume.view)
+  }
+
+  bindLighting(view) {
+    this.resources=[{buffer:this.options},view,this.sampler,{buffer:this.sources.lights}]
+    this.group=this.bind(this.image?this.imageDraw:this.draw,...this.resources,null,this.image?.surface)
+    if(this.map) this.map.group=this.mapGroup(this.map.texture)
+  }
+
+  mapGroup(texture) {
+    return this.bind(this.image?this.imageMapped:this.mapped,...this.resources,texture.createView(),this.image?.surface)
   }
 
   // The optional path loads a map only on request. A scene change while
@@ -337,7 +361,7 @@ export class Renderer {
       const texture=device.createTexture({size,format:'rgba8unorm',
         usage:GPUTextureUsage.TEXTURE_BINDING|GPUTextureUsage.COPY_DST|GPUTextureUsage.RENDER_ATTACHMENT})
       device.queue.copyExternalImageToTexture({source:image},{texture},size)
-      const group=this.bind(this.mapped,...this.resources,texture.createView())
+      const group=this.image && !this.image.view ? null : this.mapGroup(texture)
       this.map={uv:this.upload(coordinates(atlas)),texture,group}
     } finally { image.close() }
   }
@@ -368,25 +392,32 @@ export class Renderer {
     ]})
     this.final=this.bind(this.compose,hdr.createView(),this.sampler,this.depth,{buffer:this.options},this.occlusion)
   }
-  encode(encoder,view,lights,settings,ssao=false,smoothBloom=false,meshStrength=0) {
+  encode(encoder,view,lights,settings,ssao=false,smoothBloom=false,meshStrength=0,imageOptions) {
     const mapped=meshStrength>0 && settings[2]===0 && this.map
     const enableAO=!mapped && ssao && settings[2]!==1
-    const uniforms=[...view.data,...settings,meshStrength,0,0,0]
+    const uniforms=[...view.data,...settings,meshStrength,this.scene.extent,this.canvas.width,this.canvas.height]
     uniforms[3]=Number(enableAO) // eye.w is unused by geometry
     uniforms[15]=Number(smoothBloom)
     this.device.queue.writeBuffer(this.options,0,new Float32Array(uniforms))
+    if(this.image) {
+      const {bounce,contacts,stamp,limit}=imageOptions
+      if(this.image.resize(this.canvas.width,this.canvas.height,limit) || this.resources?.[1]!==this.image.view)
+        this.bindLighting(this.image.view)
+      this.image.encode(encoder,this.mesh,bounce,contacts,stamp)
+    }
+    const draw=this.image?this.imageDraw:this.draw
     const main=encoder.beginRenderPass({
       colorAttachments:[{view:this.msaa,resolveTarget:this.mips[0],clearValue:[0,0,0,0],loadOp:'clear',storeOp:'discard'}],
       depthStencilAttachment:{view:this.depth,depthClearValue:1,depthLoadOp:'clear',depthStoreOp:'store'}
     })
-    main.setPipeline(mapped?this.mapped:this.draw)
+    main.setPipeline(mapped?(this.image?this.imageMapped:this.mapped):draw)
     main.setBindGroup(0,mapped?this.map.group:this.group)
     if(mapped) main.setVertexBuffer(1,this.map.uv)
     const buffer=settings[2]===2?this.voxels:this.mesh
     main.setVertexBuffer(0,buffer)
     main.draw(buffer.size/36)
     if(mapped) {
-      main.setPipeline(this.draw)
+      main.setPipeline(draw)
       main.setBindGroup(0,this.group)
     }
     const lamps=lights.length>32?this.balls:this.detailed

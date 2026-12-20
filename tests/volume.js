@@ -2,6 +2,8 @@ import {lanterns} from '../3d/citadel.js'
 import {LightPass} from '../3d/lights.js'
 import {createKernels,Volume,sampling} from '../3d/volume.js'
 import {buildScene} from '../3d/scene.js'
+import {ImageSweep,imageKernels} from '../3d/image-sweep.js'
+import {camera,Renderer} from '../3d/render.js'
 
 export async function checkVolume(check) {
   const adapter=await navigator.gpu.requestAdapter()
@@ -18,10 +20,71 @@ export async function checkVolume(check) {
       await checkGameInput(device,kernels,algorithm,(name,ok)=>check(algorithm+' '+name,ok))
     }
     await checkLanterns(device,kernels,check)
+    await checkImage(device,kernels,check)
     check('3D GPU validation',!await device.popErrorScope())
   } finally {
     device.destroy()
   }
+}
+
+async function checkImage(device,kernels,check) {
+  const canvas=document.createElement('canvas')
+  canvas.style.cssText='position:absolute;left:-9999px;width:240px;height:180px'
+  document.body.append(canvas)
+  try {
+    const renderer=await Renderer.create(device,canvas)
+    await renderer.prepareImage()
+    renderer.resize()
+    const {width,height}=canvas
+    const copy=new OffscreenCanvas(width,height).getContext('2d',{willReadFrequently:true})
+    const emit=await LightPass.create(device)
+    const compiled=await imageKernels(device)
+    const view=camera(.3,.44,44,width/height)
+    const lamps=[{position:[16,14,15],radius:1.1,color:[30,20,10]}]
+    for(const n of [16,32]) {
+      const init=(solver,image)=>{
+        const scene=buildScene('room',n,image)
+        emit.setScene(scene,solver)
+        renderer.setScene(scene,solver,emit)
+      }
+      const render=(solver,lights=lamps,{contacts=false,bounce=false,shaded=false,eye=view}={})=>{
+        const encoder=device.createCommandEncoder()
+        if(solver instanceof ImageSweep) solver.upload(lights)
+        else {
+          emit.encode(encoder,lights)
+          solver.encodeGPU(encoder,false)
+        }
+        // Omit the lamp meshes so the comparison measures received light.
+        renderer.encode(encoder,eye,[],[n,1,shaded?0:1,0],false,false,0,{bounce,contacts})
+        device.queue.submit([encoder.finish()])
+        copy.drawImage(canvas,0,0)
+        return copy.getImageData(0,0,width,height).data
+      }
+      const volume=new Volume(device,kernels,n,{order:2})
+      init(volume,false)
+      const reference=render(volume)
+      volume.dispose()
+      const image=new ImageSweep(device,compiled,n,2)
+      init(image,true)
+      const direct=render(image)
+      const dark=render(image,[])
+      const bounced=render(image,lamps,{bounce:true})
+      const shaded=render(image,lamps,{shaded:true})
+      const contacts=render(image,lamps,{shaded:true,contacts:true})
+      const diff=(x,y)=>x.reduce((sum,v,i)=>sum+Math.abs(v-y[i]),0)/(3*width*height)
+      check('Image sweep matches direct room lighting at '+n,diff(direct,reference)<2)
+      check('Image sweep clears stale light at '+n,diff(direct,dark)>2 && diff(dark,render(image,[]))===0)
+      check('Image sweep adds reflected light at '+n,bounced.some((v,i)=>v>direct[i]+3))
+      check('Image sweep contact attenuation at '+n,contacts.some((v,i)=>v+5<shaded[i]) &&
+        contacts.every((v,i)=>v<=shaded[i]+1))
+      check('Image sweep uses only 2D textures at '+n,image.objects.every(x=>!x.dimension || x.dimension==='2d'))
+      const eye=camera(0,0,12,width/height,[16,10,12])
+      const behind=[{...lamps[0],position:[16,14,26]}]
+      check('Image sweep retains lamps behind camera at '+n,
+        diff(render(image,behind,{eye}),render(image,[],{eye}))>1)
+      image.dispose()
+    }
+  } finally { canvas.remove() }
 }
 
 async function checkMode(device,kernels,n,mode,algorithm,check) {

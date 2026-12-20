@@ -4,6 +4,7 @@ Interactive experiments in real-time global illumination with WebGPU.
 
 - [2D playground](https://reciprocal-hrc.alive-lemur-6345.chatgpt.site/) · Paint lights, walls and fog using Reciprocal Holographic Radiance Cascades (RHRC). Includes a WebGL 2 fallback.
 - [3D lighting lab](https://reciprocal-hrc.alive-lemur-6345.chatgpt.site/3d/) · Compare RHRC and [Sweep RC](https://reciprocal-hrc.alive-lemur-6345.chatgpt.site/3d/?solver=sweep&mode=quality) in a custom WebGPU renderer with up to 256 moving lights. Try [baked mesh occlusion](https://reciprocal-hrc.alive-lemur-6345.chatgpt.site/3d/?ao=mesh) for contact shadows. See the [3D implementation and benchmarks](3d/README.md).
+- [Image sweep](https://reciprocal-hrc.alive-lemur-6345.chatgpt.site/3d/?solver=image&count=256) · Trace through the world and store light on visible surfaces. Compare the memory cost and contact shadows with Sweep RC.
 
 ## Credits and references
 

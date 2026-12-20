@@ -97,4 +97,5 @@ dialog a { display:inline; color:var(--accent); text-decoration:underline }
 #many { display:grid; gap:12px }
 #count { margin:0 }
 .picker:has(#ao) { width:156px }
-#aoStatus { color:var(--muted); font-size:12px }
+#aoStatus,#memory { color:var(--muted); font-size:12px }
+#memory { text-align:right; margin-top:-7px; font-variant-numeric:tabular-nums }

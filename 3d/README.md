@@ -2,7 +2,7 @@
 
 Open [the 3D lab](http://127.0.0.1:4173/3d/) after running `bun run dev` from the project root. This experimental extension uses WebGPU and WGSL directly. The 2D playground retains its WebGL fallback.
 
-The 3D lab opens on Lantern citadel. Every scene starts animating on load and reset. Press Space or use **Pause lights** to freeze the scene. Drag to orbit and pinch or scroll to zoom. With the lights paused, moving the camera reuses the cached illumination. In the three smaller scenes, drag either orb to move it horizontally. **Voxels** displays the actual solid cells. Toggle **Diffuse bounce** to compare the direct and twice-solved fields.
+The 3D lab opens on Lantern citadel. Every scene starts animating on load and reset. Press Space or use **Pause lights** to freeze the scene. Drag to orbit and pinch or scroll to zoom. With the lights paused, RHRC and Sweep RC reuse the cached illumination as you move the camera. [Image sweep](#image-sweep) recomputes visible lighting. In the three smaller scenes, drag either orb to move it horizontally. **Voxels** displays the actual solid cells. Toggle **Diffuse bounce** to compare the direct and twice-solved fields.
 
 ## Lantern citadel
 
@@ -12,7 +12,7 @@ The world spans 96 units on each axis. At 32³ each voxel covers three units per
 
 **[Fast (16³)](https://reciprocal-hrc.alive-lemur-6345.chatgpt.site/3d/?grid=16)** uses six-unit voxels in the citadel. A tiny lamp needs a minimum footprint to stay visible between cell centers. Without compensation that footprint covers four times as much world area as in **[Fine (32³)](https://reciprocal-hrc.alive-lemur-6345.chatgpt.site/3d/?grid=32)**. [Light injection](lights.js) scales each lamp’s coverage using the cell face area and the integral of its radial falloff. This matches average emission in open space while keeping the visible lamp, exposure and bloom unchanged. Fast can still lose thin barriers and blur nearby shadows.
 
-## Transport
+## Volume transport
 
 [scene.js](scene.js) emits triangle geometry and a cubic array of source radiance and opacity from the same primitives. The two representations intentionally differ in detail. An arch is a smooth opening in the mesh and a stair-stepped one on the light grid.
 
@@ -22,7 +22,7 @@ The world spans 96 units on each axis. At 32³ each voxel covers three units per
 
 [render.js](render.js) rasterizes triangle meshes into a multisampled HDR target. It samples the directional field through a linearly filtered 3D texture. Sky fill, optional contact shading, bloom and tone mapping are display effects. Lighting only removes surface color, sky and screen-space contact shading.
 
-**Occlusion** defaults to [Solver only](https://reciprocal-hrc.alive-lemur-6345.chatgpt.site/3d/?ao=solver). Both solvers already attenuate incoming light along paths through nearby voxels. A second darkening pass can exaggerate contacts and vary with the camera. [Solver + SSAO](https://reciprocal-hrc.alive-lemur-6345.chatgpt.site/3d/?ao=ssao) can help with visible mesh details smaller than the grid spacing. It reconstructs surface positions from depth at half resolution and uses depth-aware upsampling to limit halos. Off-screen geometry cannot contribute to SSAO. Switching modes while paused reuses the solved field. Solver only and Lighting only skip the SSAO pass entirely.
+In both volume solvers, **Occlusion** defaults to [Solver only](https://reciprocal-hrc.alive-lemur-6345.chatgpt.site/3d/?ao=solver). Both solvers already attenuate incoming light along paths through nearby voxels. A second darkening pass can exaggerate contacts and vary with the camera. [Solver + SSAO](https://reciprocal-hrc.alive-lemur-6345.chatgpt.site/3d/?ao=ssao) can help with visible mesh details smaller than the grid spacing. It reconstructs surface positions from depth at half resolution and uses depth-aware upsampling to limit halos. Off-screen geometry cannot contribute to SSAO. Switching modes while paused reuses the solved field. Solver only and Lighting only skip the SSAO pass entirely.
 
 [Solver + Mesh AO](https://reciprocal-hrc.alive-lemur-6345.chatgpt.site/3d/?ao=mesh&solver=sweep&mode=quality) adds view-independent contact shading to the static architecture. Use **AO strength** to adjust it from 0 to 100%. Try pausing and orbiting the stairs to see how the shadows stay on the surfaces. It is an artistic approximation. The renderer attenuates the sky fill and applies 80% of that attenuation to the combined lighting, so excessive strength can double-darken occluded areas. The baked map leaves emitters, Lighting only and Voxels unchanged.
 
@@ -83,7 +83,35 @@ The signed experiment adds two one-axis refinements and subtracts the double-cou
 
 For these three default views Quality is a useful starting point. Over 99% of RGB components were within two levels of Sweep Full at 800 × 600 with bounce. The largest difference was 10 out of 255. Game differed by up to 58. The comparison includes the background. Use Full to inspect distant compact sources. A dense sweep can still soften shadows because each step spreads light across adjacent cells.
 
-## Integrating with a WebGPU game
+## Image sweep
+
+[Try the Citadel with 256 lights](https://reciprocal-hrc.alive-lemur-6345.chatgpt.site/3d/?solver=image&count=256&ao=horizon) or choose **Solver → Image sweep**. Pause the lights, zoom in on the stairs, then switch **Occlusion** between Horizon and Solver only. Toggle **Screen bounce** separately to see the color reflected by nearby visible surfaces.
+
+[Image sweep](image-sweep.js) uses the same world-space directions and interpolation as Sweep RC. The change is where radiance is stored. The original sweep streams two planes but saves incident radiance for every voxel in batches of 96 directions. That scratch buffer alone uses 24 MiB at 32³. The new path has no dense 3D arrays, probe volume or 3D texture.
+
+1. The mesh draw records visible positions, octahedral normals, albedo and depth in a 2D light image. Three lists group pixel IDs by the adjacent pair of sweep planes needed along each axis.
+2. Each direction streams two planes through 16 KiB of workgroup memory. [Vertical solid intervals](columns.js) and lamp lists per XZ column provide opacity and emission on demand. Lamps and walls behind the camera still affect direct light. The demo supports up to eight solid intervals per column and 16 or 32 slices.
+3. When the planes straddle a visible point, the shader interpolates incident light and projects it onto the mesh normal. Fixed-point atomic adds integrate directions into RGB per pixel. Curved surfaces can differ from the volume solver's six-lobe interpolation.
+4. Eight screen-space searches track the local horizon. Newly covered angles estimate contact darkening and light reflected from nearby facing surfaces. Position and normal weights guide upsampling to the display resolution. Horizon, baked Mesh AO and SSAO are mutually exclusive.
+
+Direct lighting retains coarse-grid blur, missed thin barriers and angular sampling errors. Screen bounce is a short-range approximation to one reflection. Both it and Horizon can lose detail at silhouettes, behind objects and at screen edges. The volume solvers support a second world-space solve and camera-independent reuse. The Voxels debug draw is available only for those solvers.
+
+With P light-image pixels, N slices and D directions, persistent solver storage is O(P + N² + D) for the demo's bounded column lists. The estimate counts 48 bytes per pixel plus GPU tables, excludes shared display targets, mesh and lamp uniforms, and assumes four bytes per depth sample. Actual allocation can vary with driver padding. Work still includes D × N³ world steps and up to D × P receiver evaluations. The current workgroup layout caps N at 32. At 16³, the original Sweep RC uses about 3.8 MiB and can be smaller than Image sweep.
+
+| Citadel, 32 slices | Light image | Solver storage | Completed FPS | Queue time, p95 |
+| --- | ---: | ---: | ---: | ---: |
+| Sweep RC, Game | — | 30 MiB | 59.9 | 11.5 ms |
+| Image sweep, Game | 384 × 216 | 3.8 MiB | 59.9 | 14.8 ms |
+| Image sweep, Game | 512 × 288 | 6.8 MiB | 59.9 | 15.2 ms |
+| Image sweep, Quality | 512 × 288 | 6.8 MiB | 59.8 | 17.1 ms |
+| Image sweep, Full | 512 × 288 | 6.8 MiB | 59.6 | 18.3 ms |
+| Image sweep, Game | 768 × 432 | 15.2 MiB | 59.9 | 16.8 ms |
+
+Separate four-second Chrome runs on an Apple M3 at 1920 × 1080 with 256 animated lamps, camera motion, bounce and Smooth bloom. Image sweep used Horizon and Sweep RC used Solver only. Queue time covers submission through completion of the whole frame. The on-screen timer covers only compute passes. A 60 Hz display limits the average frame rate, and several configurations exceeded 16.7 ms at the 95th percentile.
+
+The [GPU checks](../tests/volume.js) compare direct lighting in the Cornell room with bounce, contact shading, bloom and lamp meshes disabled. Mean absolute RGB differences across the entire frame were 0.89 at 16 slices and 0.70 at 32 on a 0–255 scale. These checks also cover illumination from a lamp behind the camera, clearing previous light, contact attenuation and reflected light.
+
+## Integrating the volume solvers with a WebGPU game
 
 Create pipelines and allocate buffers once. Supply a GPUDevice shared by the game and the solver.
 

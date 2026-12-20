@@ -1,4 +1,5 @@
 import { lanterns } from './citadel.js'
+import { ImageSweep, imageKernels } from './image-sweep.js'
 import { icon } from '../src/icons.js'
 import { Renderer, camera } from './render.js'
 import { buildScene } from './scene.js'
@@ -10,12 +11,13 @@ const canvas = $('canvas')
 const params=new URLSearchParams(location.search)
 const mode=$('#mode')
 const algorithm=$('#solver')
-const presets=[mode,algorithm,$('#grid'),$('#scene'),$('#bloom'),$('#ao')]
+const presets=[mode,algorithm,$('#grid'),$('#scene'),$('#bloom'),$('#ao'),$('#size')]
 if(params.get('strength')) $('#strength').value=params.get('strength')
 if(params.get('count')) $('#count').value=params.get('count')
 function updateURL() {
   const url=new URL(location.href)
   for(const control of presets) url.searchParams.set(control.id,control.value)
+  if(algorithm.value!=='image') url.searchParams.delete('size')
   if($('#ao').value==='mesh') url.searchParams.set('strength',$('#strength').value)
   else url.searchParams.delete('strength')
   if(isCity()) url.searchParams.set('count',$('#count').value)
@@ -27,6 +29,20 @@ for(const control of presets) {
   const value=params.get(control.id)
   if([...control.options].some(o=>o.value===value)) control.value=value
 }
+function imageControls(useDefault) {
+  const image=algorithm.value==='image'
+  const horizon=$('#ao option[value="horizon"]')
+  horizon.disabled=horizon.hidden=!image
+  if(!image && $('#ao').value==='horizon') $('#ao').value='solver'
+  if(image && useDefault && $('#ao').value==='solver') $('#ao').value='horizon'
+  $('#view option[value="2"]').disabled=image
+  if(image && $('#view').value==='2') $('#view').value='0'
+  $('#imageRow').hidden=$('#memory').hidden=!image
+  $('#bounceLabel').textContent=image?'Screen bounce':'Diffuse bounce'
+  $('#gridLabel').textContent=image?'Sweep slices':'Light grid'
+  for(const option of $('#grid').options) option.textContent=option.value+(image?'':'³')+(option.value==='16'?' · Fast':' · Fine')
+}
+imageControls(!params.has('ao'))
 const animationSpeed=2
 const clamp = (v,a,b)=>Math.max(a,Math.min(b,v))
 const tabs = [...document.querySelectorAll('[data-light]')]
@@ -40,6 +56,7 @@ const defaults = {
 }
 
 let device, kernels, renderer, solver, scene, view, lights, timer, sources
+let imageReady, buildId=0
 let target,allLights
 let frames=0, lastCount=0
 let selected=0, yaw=.5, pitch=.5, distance=49, dirty=true, running=false
@@ -76,7 +93,7 @@ function gpuTimer() {
       try {
         await copy.mapAsync(GPUMapMode.READ)
         const t=new BigUint64Array(copy.getMappedRange())
-        if(solver===volume) $('#cost').value=volume.n+'³ · '+(Number(t[1]-t[0])/1e6).toFixed(1)+' ms solve'
+        if(solver===volume) $('#cost').value=(volume instanceof ImageSweep?volume.width+'×'+volume.height:volume.n+'³')+' · '+(Number(t[1]-t[0])/1e6).toFixed(1)+' ms solve'
       } finally {
         copy.unmap()
         pending=false
@@ -113,7 +130,12 @@ function frame(time) {
   view=camera(yaw,pitch,distance,canvas.width/canvas.height,target)
   const encoder=device.createCommandEncoder()
   let stamp
-  if(dirty) {
+  const image=solver instanceof ImageSweep
+  if(image) {
+    if(dirty) solver.upload(lights)
+    stamp=timer?.start(time)
+    dirty=false
+  } else if(dirty) {
     sources.encode(encoder,lights)
     stamp=timer?.start(time)
     solver.encodeGPU(encoder,$('#bounce').checked,stamp)
@@ -123,7 +145,14 @@ function frame(time) {
   const bloom=$('#bloom').value
   renderer.encode(encoder,view,lights,[solver.n,isCity() ? .44 : 1,+$('#view').value,
     bloom==='off'?0:.34],$('#ao').value==='ssao',bloom==='smooth',
-    $('#ao').value==='mesh'?+$('#strength').value/100:0)
+    $('#ao').value==='mesh'?+$('#strength').value/100:0,
+    image?{bounce:$('#bounce').checked,contacts:$('#ao').value==='horizon' && $('#view').value==='0',
+      limit:+$('#size').value,stamp}:null)
+  if(image) {
+    const info=solver.width+' × '+solver.height+' · ~'+(solver.bytes/1048576).toFixed(1)+' MiB solver'
+    if($('#memory').value!==info) $('#memory').value=info
+  }
+  if(image && stamp) timer.end(encoder)
   device.queue.submit([encoder.finish()])
   if(stamp) timer.read(solver).catch(fail)
   queued++
@@ -186,6 +215,22 @@ function setCount() {
   redraw(true)
 }
 function build(reset) {
+  const id=++buildId
+  if(algorithm.value==='image' && !imageReady?.trace) {
+    $('main').inert=true
+    message.hidden=false
+    message.textContent='Preparing image sweep…'
+    Promise.all([imageKernels(device),renderer.prepareImage()]).then(([compiled])=>{
+      if(id!==buildId) return
+      imageReady=compiled
+      build(reset)
+      message.hidden=true
+      $('main').inert=false
+    }).catch(fail)
+    return
+  }
+  const image=algorithm.value==='image'
+  const method=image?'sweep':algorithm.value
   const name=$('#scene').value, n=+$('#grid').value
   if(reset) {
     home()
@@ -209,20 +254,20 @@ function build(reset) {
     setCount()
     toggle(true)
   }
-  const config=sampling(mode.value,n,algorithm.value)
+  const config=sampling(mode.value,n,method)
   for(const option of mode.options) {
     const level=option.value[0].toUpperCase()+option.value.slice(1)
-    const {order}=sampling(option.value,n,algorithm.value)
+    const {order}=sampling(option.value,n,method)
     option.textContent=order?level+' · '+24*order**2:level
   }
-  const resize=solver?.n!==n
+  const resize=solver?.n!==n || image!==(solver instanceof ImageSweep)
   if(resize || solver.order!==config.order || (!config.order &&
     (solver.cap!==config.cap || solver.firstCap!==config.firstCap))) {
     solver?.dispose()
-    solver=new Volume(device,kernels,n,config)
-    $('#cost').value=n+'³ grid'
+    solver=image?new ImageSweep(device,imageReady,n,config.order):new Volume(device,kernels,n,config)
+    $('#cost').value=n+(image?' slices':'³ grid')
   }
-  if(reset || resize) scene=buildScene(name,n)
+  if(reset || resize) scene=buildScene(name,n,image)
   sources.setScene(scene,solver)
   renderer.setScene(scene,solver,sources)
   syncOcclusion()
@@ -392,7 +437,8 @@ function interaction() {
   $('#reset').onclick=()=>{ $('#count').value=128;updateURL();build(true) }
   $('#motion').onclick=()=>toggle(!running)
   $('#home').onclick=home
-  algorithm.onchange=mode.onchange=$('#grid').onchange=()=>{
+  algorithm.onchange=mode.onchange=$('#grid').onchange=e=>{
+    if(e.target===algorithm) imageControls(true)
     updateURL()
     build(false)
   }
@@ -401,6 +447,7 @@ function interaction() {
   $('#strength').onchange=updateURL
   $('#ao').onchange=()=>{updateURL();syncOcclusion()}
   $('#bloom').onchange=()=>{updateURL();redraw()}
+  $('#size').onchange=()=>{updateURL();redraw()}
   $('#bounce').onchange=()=>redraw(true)
   $('#expand').hidden=!document.fullscreenEnabled
   $('#expand').onclick=()=>document.fullscreenElement?document.exitFullscreen():stage.requestFullscreen()
@@ -419,6 +466,7 @@ async function init() {
   kernels=await createKernels(device)
   sources=await LightPass.create(device)
   renderer=await Renderer.create(device,canvas)
+  if(algorithm.value==='image') [imageReady]=await Promise.all([imageKernels(device),renderer.prepareImage()])
   build(true)
   interaction()
   message.hidden=true
