@@ -317,7 +317,7 @@ export class Renderer {
     ]})
     this.final=this.bind(this.compose,hdr.createView(),this.sampler,this.depth,{buffer:this.options},this.occlusion)
   }
-  encode(encoder,view,lights,settings,ssao=true,smoothBloom=false) {
+  encode(encoder,view,lights,settings,ssao=false,smoothBloom=false) {
     const enableAO=ssao && settings[2]!==1
     const uniforms=[...view.data,...settings]
     uniforms[3]=Number(enableAO) // eye.w is unused by geometry

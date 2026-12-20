@@ -79,7 +79,8 @@ export async function compare3d(algorithm='rhrc') {
         const encoder=device.createCommandEncoder()
         emit.encode(encoder,lights)
         volume.encodeGPU(encoder,true)
-        renderer.encode(encoder,camera(.5,.5,49,4/3),lights,[32,1,0,.34])
+        // Keep SSAO enabled to reproduce the original image comparisons.
+        renderer.encode(encoder,camera(.5,.5,49,4/3),lights,[32,1,0,.34],true)
         device.queue.submit([encoder.finish()])
         ctx.drawImage(canvas,0,0,800,600)
         const data=ctx.getImageData(0,0,800,600).data
