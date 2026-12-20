@@ -245,6 +245,10 @@ export default function Lab({ initialScene = 'citadel' }: { initialScene?: strin
               <span id="bounceLabel">Diffuse bounce</span>
               <input type="checkbox" role="switch" id="bounce" defaultChecked />
             </label>
+            <label className="row" id="marginRow" hidden>
+              <span>Bounce margin</span>
+              <input type="checkbox" role="switch" id="margin" />
+            </label>
             <div className="row">
               <label htmlFor="ao">Occlusion</label>
               <div className="picker small">
@@ -450,7 +454,8 @@ export default function Lab({ initialScene = 'citadel' }: { initialScene?: strin
         <p>
           Like Sweep RC, Image sweep accounts for lamps and walls behind you, but saves light only where the camera can
           see a surface. That can save memory. Moving the camera means doing the work again. In Sponza and Bistro, the
-          light image picks up the material colors and normal maps. Only visible surfaces can bounce light.
+          light image picks up the material colors and normal maps. Turn on <strong>Bounce margin</strong> to include
+          surfaces just outside the frame.
         </p>
         <h3>Reciprocal HRC</h3>
         <p>
@@ -508,8 +513,10 @@ export default function Lab({ initialScene = 'citadel' }: { initialScene?: strin
             as new light sources and runs the solver a second time.
           </p>
           <p>
-            In Image sweep, <strong>Screen bounce</strong> borrows color from nearby surfaces visible on screen. Turn
-            away from the wall and its reflection can fade. Try this in the <strong>Cornell room</strong>.
+            In Image sweep, <strong>Screen bounce</strong> borrows color from nearby surfaces in the light image. Try
+            turning away from the red wall in the <strong>Cornell room</strong>. With <strong>Bounce margin</strong> on,
+            the wall can still tint the floor just after it leaves the frame. The extra 16 pixels on each side cost some
+            memory and GPU time. Surfaces hidden behind objects or behind the camera still cannot contribute.
           </p>
         </details>
         <details>

@@ -50,11 +50,17 @@ fn receiver(s:vec4f)->vec3f {
 }
 fn lower(q:vec3f)->vec3u {return min(vec3u(q),vec3u(p.n-2));}
 
-// Sort the visible pixel IDs into slab lists. Each receiver appears once
+// Sort receiver pixel IDs into slab lists. Each receiver appears once
 // per axis. There are no per-voxel lists, including in empty space.
 fn classify(i:u32,scatter:bool) {
   if(i>=p.width*p.height){return;}
-  let s=textureLoad(surf,coords(i),0);
+  let xy=coords(i);
+  // The two low bits select bounce and contact shading. The remaining
+  // bits hold the guard band in light-image pixels. Only the offscreen
+  // ring shares samples. Keep one complete receiver per 2x2 block.
+  let border=p.flags>>2;
+  if(any(xy-border>=vec2u(p.width,p.height)-2*border) && ((xy.x|xy.y)&1)!=0){return;}
+  let s=textureLoad(surf,xy,0);
   if(s.w==0){return;}
   let base=lower(receiver(s));
   for(var axis=0u;axis<3;axis++){
@@ -187,8 +193,11 @@ fn direct(i:u32)->vec3f {
 // radiance from the facing surface. Reject distant depth discontinuities.
 @compute @workgroup_size(8,8)
 fn resolve(@builtin(global_invocation_id) id:vec3u) {
-  if(id.x>=p.width || id.y>=p.height){return;}
-  let s=textureLoad(surf,id.xy,0);
+  let size=textureDimensions(result);
+  if(any(id.xy>=size)){return;}
+  let border=p.flags>>2;
+  let origin=id.xy+border;
+  let s=textureLoad(surf,origin,0);
   if(s.w==0){textureStore(result,id.xy,vec4f(0));return;}
   let n=decodeNormal(s.w);
   let radius=lights.info.y/26;
@@ -198,13 +207,22 @@ fn resolve(@builtin(global_invocation_id) id:vec3u) {
   let reach=select(radius,lights.info.y/8,wide);
   var indirect=vec3f(0);
   var covered=0.0;
+  // The eight spokes alternate between axial and diagonal. Round
+  // diagonal offsets to the same pixels as the unit circle directions.
+  const spokes=array(vec2i(1,0),vec2i(1,1),vec2i(0,1),vec2i(-1,1),
+                      vec2i(-1,0),vec2i(-1,-1),vec2i(0,-1),vec2i(1,-1));
   for(var a=0u;a<8 && p.flags!=0;a++){
-    let angle=f32(a)*.78539816;
-    let dir=vec2f(cos(angle),sin(angle));
+    let dir=spokes[a];
+    let diagonal=(a&1)!=0;
     var horizon=0.0;
     for(var k=1;k<=6;k++){
-      let q=vec2i(id.xy)+vec2i(round(dir*f32(select(k*(k+1)/2,k*k,wide))));
+      let step=select(k*(k+1)/2,k*k,wide);
+      let offset=select(step,i32(.5+.70710678*f32(step)),diagonal);
+      var q=vec2i(origin)+dir*offset;
       if(any(q<vec2i(0)) || any(q>=vec2i(i32(p.width),i32(p.height)))){break;}
+      // Snap the entire offscreen sample, including material and depth,
+      // so the lookup always matches a receiver shaded in classify().
+      if(any(vec2u(q)-border>=size)){q&=vec2i(-2);}
       let other=textureLoad(surf,q,0);
       if(other.w==0){continue;}
       let d=other.xyz-s.xyz;
@@ -224,7 +242,7 @@ fn resolve(@builtin(global_invocation_id) id:vec3u) {
     }
   }
   let visibility=select(1.0,max(.42,1-covered*.19),(p.flags&2)!=0);
-  textureStore(result,id.xy,vec4f(direct(id.x+id.y*p.width)+indirect*select(.25,.35,wide),visibility));
+  textureStore(result,id.xy,vec4f(direct(origin.x+origin.y*p.width)+indirect*select(.25,.35,wide),visibility));
 }
 `
 
@@ -237,13 +255,14 @@ export const imageLighting =
 @group(0) @binding(5) var surfaces:texture_2d<f32>;
 fn imageSample(p:vec3f,n:vec3f,screen:vec2f)->vec4f {
   let size=textureDimensions(lit);
+  let inset=vec2i((textureDimensions(surfaces)-size)/2);
   let q=screen/v.contact.zw*vec2f(size)-.5;
   let f=fract(q);
   var value=vec4f(0);
   var total=0.0;
   for(var y=0;y<2;y++){for(var x=0;x<2;x++){
     let id=clamp(vec2i(floor(q))+vec2i(x,y),vec2i(0),vec2i(size)-1);
-    let s=textureLoad(surfaces,id,0);
+    let s=textureLoad(surfaces,id+inset,0);
     if(s.w==0){continue;}
     let h=abs(dot(s.xyz-p,n))/sources.info.y;
     // At 1:1 the central sample can be empty at a partially covered
@@ -302,6 +321,7 @@ export class ImageSweep {
     this.count = rays.length
     this.table = this.buffer('Sweep directions', rays.length * 32)
     device.queue.writeBuffer(this.table, 0, new Float32Array(rays.flat()))
+    this.camera = this.buffer('Light image projection', 112, GPUBufferUsage.UNIFORM)
     this.params = this.buffer('Image sweep', 16, GPUBufferUsage.UNIFORM)
     this.bins = this.buffer('Slice counts', 3 * n * 12)
     // Each demo lamp overlaps at most five columns along each axis.
@@ -330,30 +350,41 @@ export class ImageSweep {
     this.extent = scene.extent
     this.sources = sources
     this.device.queue.writeBuffer(this.solids, 0, scene.columns)
-    this.surfaceGroup = this.device.createBindGroup({
-      layout: this.surfacePipeline.getBindGroupLayout(0),
-      entries: [
-        { binding: 0, resource: { buffer: options } },
-        { binding: this.model ? 3 : 1, resource: { buffer: sources.lights } },
-        ...(this.model?.maps ?? []).map((resource, i) => ({ binding: 8 + i, resource })),
-        { binding: 14, resource: sources.sunView },
-      ],
-    })
+    const bindCamera = camera =>
+      this.device.createBindGroup({
+        layout: this.surfacePipeline.getBindGroupLayout(0),
+        entries: [
+          { binding: 0, resource: { buffer: camera } },
+          { binding: this.model ? 3 : 1, resource: { buffer: sources.lights } },
+          ...(this.model?.maps ?? []).map((resource, i) => ({ binding: 8 + i, resource })),
+          { binding: 14, resource: sources.sunView },
+        ],
+      })
+    this.surfaceGroup = bindCamera(options)
+    this.marginGroup = bindCamera(this.camera)
   }
-  resize(w, h, limit = 512) {
+  resize(w, h, limit = 512, margin = 0) {
+    if (!Number.isInteger(margin) || margin < 0 || margin > 36 || margin % 2)
+      throw RangeError('Use an even bounce margin between 0 and 36')
     const scale = Math.min(1, limit / Math.max(w, h))
     const width = Math.max(1, Math.round(w * scale)),
       height = Math.max(1, Math.round(h * scale))
-    if (width === this.width && height === this.height) return false
+    if (width === this.width && height === this.height && margin === this.margin) return false
+    this.margin = margin
+    this.paddedWidth = width + 2 * margin
+    this.paddedHeight = height + 2 * margin
     this.width = width
     this.height = height
     for (const r of this.objects.splice(this.fixed)) r.destroy()
-    const size = width * height
-    this.pixels = this.buffer('Visible pixel lists', size * 3 * 4)
+    const size = this.paddedWidth * this.paddedHeight
+    // Count even coordinates outside the centered rectangle, including
+    // the last row/column of odd-sized targets. Each ID appears on 3 axes.
+    const ring = (Math.ceil(width / 2) + Math.ceil(height / 2) + margin) * margin
+    this.pixels = this.buffer('Receiver pixel lists', (width * height + ring) * 3 * 4)
     this.energy = this.buffer('Image irradiance', size * 12)
     const texture = (format, usage = GPUTextureUsage.RENDER_ATTACHMENT) => {
       const t = this.device.createTexture({
-        size: [width, height],
+        size: usage === GPUTextureUsage.STORAGE_BINDING ? [width, height] : [this.paddedWidth, this.paddedHeight],
         format,
         usage: usage | GPUTextureUsage.TEXTURE_BINDING,
       })
@@ -364,7 +395,12 @@ export class ImageSweep {
     this.albedo = texture('rgba8unorm')
     this.depth = texture('depth24plus')
     this.view = texture('rgba16float', GPUTextureUsage.STORAGE_BINDING)
-    this.bytes = this.objects.slice(0, this.fixed).reduce((s, b) => s + b.size, 0) + this.solids.size + size * 48
+    this.bytes =
+      this.objects.slice(0, this.fixed).reduce((s, b) => s + b.size, 0) +
+      this.solids.size +
+      this.pixels.size +
+      size * 28 +
+      width * height * 8
     const resources = [
       this.params,
       this.sources.lights,
@@ -423,11 +459,19 @@ export class ImageSweep {
     indices[n * n] = next
     this.device.queue.writeBuffer(this.lamps, 0, indices, 0, next)
   }
-  encode(encoder, mesh, bounce, contacts, timestampWrites, frameStart) {
+  encode(encoder, mesh, uniforms, bounce, contacts, timestampWrites, frameStart) {
+    // Widen only the receiver pass. A one-pixel step in the visible
+    // rectangle still covers exactly one pixel in the wider projection.
+    if (this.margin) {
+      const projection = new Float32Array(uniforms)
+      projection[7] *= this.width / this.paddedWidth
+      projection[11] *= this.height / this.paddedHeight
+      this.device.queue.writeBuffer(this.camera, 0, projection)
+    }
     this.device.queue.writeBuffer(
       this.params,
       0,
-      new Uint32Array([this.n, this.width, this.height, +bounce + 2 * contacts]),
+      new Uint32Array([this.n, this.paddedWidth, this.paddedHeight, +bounce + 2 * contacts + this.margin * 4]),
     )
     const raster = encoder.beginRenderPass({
       timestampWrites: frameStart,
@@ -440,7 +484,7 @@ export class ImageSweep {
       depthStencilAttachment: { view: this.depth, depthClearValue: 1, depthLoadOp: 'clear', depthStoreOp: 'discard' },
     })
     raster.setPipeline(this.surfacePipeline)
-    raster.setBindGroup(0, this.surfaceGroup)
+    raster.setBindGroup(0, this.margin ? this.marginGroup : this.surfaceGroup)
     raster.setVertexBuffer(0, this.model?.vertex ?? mesh)
     if (this.model) {
       raster.setIndexBuffer(this.model.index, 'uint32')

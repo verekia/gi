@@ -736,10 +736,13 @@ export class Renderer {
     this.device.queue.writeBuffer(this.options, 0, new Float32Array(uniforms))
     if (this.image) {
       this.staticSun?.encode(encoder, this.mesh, this.scene.sun)
-      const { bounce, contacts, stamp, limit } = imageOptions
-      if (this.image.resize(this.canvas.width, this.canvas.height, limit) || this.resources?.[1] !== this.image.view)
+      const { bounce, contacts, stamp, limit, margin = 0 } = imageOptions
+      if (
+        this.image.resize(this.canvas.width, this.canvas.height, limit, bounce ? margin : 0) ||
+        this.resources?.[1] !== this.image.view
+      )
         this.bindLighting(this.image.view)
-      this.image.encode(encoder, this.mesh, bounce, contacts, stamp, frameStart)
+      this.image.encode(encoder, this.mesh, uniforms, bounce, contacts, stamp, frameStart)
     }
     const draw = this.activeDraw
     const main = encoder.beginRenderPass({

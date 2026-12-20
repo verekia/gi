@@ -566,7 +566,7 @@ export async function benchmarkHybrid(
           false,
           true,
           0,
-          image ? { bounce: true, contacts: false, limit: 512 } : null,
+          image ? { bounce: true, contacts: false, limit: 512, margin: method.margin } : null,
           pair < 0 ? undefined : { querySet, endOfPassWriteIndex: 2 * pair + 1 },
           drawOnly || image ? start : undefined,
         )

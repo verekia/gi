@@ -171,7 +171,7 @@ function Feature({
   description = label + (enabled ? ' supported' : ' unavailable'),
 }: {
   label: string
-  enabled: boolean
+  enabled: boolean | 'partial'
   detail?: string
   description?: string
 }) {
@@ -179,7 +179,7 @@ function Feature({
     <td className="feature">
       <span className="metric-label">{label}</span>
       <span className="feature-value" role="img" aria-label={description} title={description}>
-        <i data-icon={enabled ? 'check' : 'close'} />
+        {enabled !== 'partial' && <i data-icon={enabled ? 'check' : 'close'} />}
         {detail}
       </span>
     </td>
@@ -339,7 +339,14 @@ export function SolverComparison() {
                   description={shadowDescriptions[shadows]}
                 />
                 <Feature label="Moving lamps" enabled={solver.id !== 'apv'} />
-                <Feature label="Offscreen bounce" enabled={solver.id !== 'image'} />
+                <Feature
+                  label="Offscreen bounce"
+                  enabled={solver.id === 'image' ? 'partial' : true}
+                  detail={solver.id === 'image' ? 'Edges only' : undefined}
+                  description={
+                    solver.id === 'image' ? 'Optional bounce from a 16-pixel margin outside the frame' : undefined
+                  }
+                />
                 <td className="strength">{solver.strength}</td>
                 <td className="weakness">{solver.weakness}</td>
                 <td className="references">
@@ -376,8 +383,9 @@ export function SolverComparison() {
         </p>
         <p>
           A green check means supported, a red X means unsupported and a gray slash means the column does not apply.
-          Offscreen bounce means a surface can reflect light even when the camera cannot see it. Image sweep only
-          gathers bounce from visible surfaces. Baked APV stores bounce for fixed lamps.
+          Offscreen bounce means a surface can reflect light even when the camera cannot see it. Image sweep can include
+          a narrow strip outside the frame with Bounce margin enabled. The benchmark leaves it off. Baked APV stores
+          bounce for fixed lamps.
         </p>
         <p>
           Mesh uses a shadow map for each lamp. Grid tests the light path against a shared 3D grid. Live SH and Surface

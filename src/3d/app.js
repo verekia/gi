@@ -38,6 +38,8 @@ const presets = [
   $('#ao'),
   $('#size'),
 ]
+const bounceMargin = $('#margin')
+bounceMargin.checked = params.get('margin') === 'on'
 if (params.get('bounce') === 'off') $('#bounce').checked = false
 // Presets only initialize the controls. Only switching scenes changes the URL.
 $('#scene').value = sceneFromURL(new URL(location.href))
@@ -472,6 +474,7 @@ function frame(time) {
           bounce: $('#bounce').checked,
           contacts: !capture && $('#ao').value === 'horizon' && $('#view').value === '0',
           limit: +$('#size').value,
+          margin: bounceMargin.checked ? 16 : 0,
           stamp,
         }
       : null,
@@ -576,6 +579,7 @@ function samplingControls() {
   updateAtmosphere()
   const hybrid = surfaceLighting()
   const split = algorithm.value === 'split'
+  $('#marginRow').hidden = algorithm.value !== 'image' || !$('#bounce').checked
   $('#reflectionsRow').hidden = algorithm.value !== 'links' || !$('#bounce').checked
   $('#visibilityRow').hidden = !!model || (algorithm.value !== 'links' && !(algorithm.value === 'sh' && isCity()))
   $('#budgetRow').hidden = !split || !isCity()
@@ -1134,6 +1138,7 @@ function interaction() {
   $('#markers').addEventListener('change', () => redraw())
   $('#bloom').addEventListener('change', () => redraw())
   $('#size').addEventListener('change', () => redraw())
+  bounceMargin.addEventListener('change', () => redraw())
   $('#bounce').addEventListener('change', () => {
     samplingControls()
     redraw(true)

@@ -63,7 +63,7 @@ async function checkImage(device, kernels, check) {
       const render = (
         solver,
         lights = lamps,
-        { contacts = false, bounce = false, shaded = false, eye = view } = {},
+        { contacts = false, bounce = false, shaded = false, eye = view, margin = 0, limit } = {},
       ) => {
         const encoder = device.createCommandEncoder()
         if (solver instanceof ImageSweep) solver.upload(lights)
@@ -72,7 +72,12 @@ async function checkImage(device, kernels, check) {
           solver.encodeGPU(encoder, false)
         }
         // Omit the lamp meshes so the comparison measures received light.
-        renderer.encode(encoder, eye, [], [n, 1, shaded ? 0 : 1, 0], false, false, 0, { bounce, contacts })
+        renderer.encode(encoder, eye, [], [n, 1, shaded ? 0 : 1, 0], false, false, 0, {
+          bounce,
+          contacts,
+          margin,
+          limit,
+        })
         device.queue.submit([encoder.finish()])
         copy.drawImage(canvas, 0, 0)
         return copy.getImageData(0, 0, width, height).data
@@ -114,6 +119,38 @@ async function checkImage(device, kernels, check) {
         'Image sweep retains lamps behind camera at ' + n,
         diff(render(image, behind, { eye }), render(image, [], { eye })) > 1,
       )
+      if (n === 32) {
+        // The red wall ends at x=5, z=8. Its far edge projects five
+        // light pixels to the left of the viewport. Only the wider
+        // receiver pass can see it. Use an odd width to exercise packing.
+        const limit = 239
+        const x = 5 + (16 * (1 + 10 / limit) * (width / height)) / 2.36
+        const settings = { eye: camera(0, 0, 16, width / height, [x, 16, 8]), bounce: true, limit }
+        const light = [{ ...lamps[0], position: [8, 16, 12] }]
+        const before = render(image, light, settings)
+        const baseBytes = image.bytes
+        const wider = render(image, light, { ...settings, margin: 16 })
+        let red = 0,
+          green = 0,
+          center = 0
+        for (let i = 0; i < before.length; i += 4) {
+          const u = ((i / 4) % width) / width
+          const v = Math.floor(i / 4 / width) / height
+          if (u < 0.08) {
+            red += wider[i] - before[i]
+            green += wider[i + 1] - before[i + 1]
+          } else if (u > 0.2 && u < 0.8 && v > 0.2 && v < 0.8) center += Math.abs(wider[i] - before[i])
+        }
+        check('Offscreen red wall reflects color at the left edge', red > 100 && red > 2 * green)
+        check(
+          'Bounce margin preserves visible light image resolution and interior',
+          image.width === limit && image.paddedWidth === limit + 32 && center / (width * height) < 0.05,
+        )
+        check(
+          'Disabling bounce margin restores the original solve and memory',
+          diff(before, render(image, light, settings)) === 0 && image.bytes === baseBytes,
+        )
+      }
       image.dispose()
     }
   } finally {
