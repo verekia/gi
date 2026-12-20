@@ -1,12 +1,14 @@
 import test from 'node:test'
 import assert from 'node:assert/strict'
-import { coneWeights, chords, pathWeight } from '../src/weights.js'
+import { coneWeights, chords, pathWeight } from '../src/2d/weights.js'
 
 for (const tent of [false, true]) {
   test('path distributions preserve slope, tent=' + tent, () => {
     for (let n = 2; n <= 512; n *= 2) {
       for (let d = -n; d <= n; d++) {
-        let mass = 0, mean = 0, variance = 0
+        let mass = 0,
+          mean = 0,
+          variance = 0
         for (let b = -2; b <= 2; b++) {
           const w = pathWeight(n, d, b, tent)
           if (!w) continue
@@ -14,17 +16,18 @@ for (const tent of [false, true]) {
           assert.ok(Math.abs(d - b) <= n && Math.abs(d + b) <= n)
           mass += w
           mean += w * b
-          variance += w * b * b / 4
+          variance += (w * b * b) / 4
         }
         assert.equal(mass, 1)
         assert.equal(mean, 0)
-        assert.equal(variance, (d & 1) || (tent && Math.abs(d) >= 2 && Math.abs(d) <= n - 2) ? 0.25 : 0)
+        assert.equal(variance, d & 1 || (tent && Math.abs(d) >= 2 && Math.abs(d) <= n - 2) ? 0.25 : 0)
       }
     }
   })
 
   test('angular mass, symmetry and furnace normalization, tent=' + tent, () => {
-    const n = 256, width = 2 * n + 1
+    const n = 256,
+      width = 2 * n + 1
     const w = coneWeights(n, tent)
     const total = w[0] + w[1] + w[2]
     for (let span = 1, i = 0; span <= n; span *= 2, i += width) {

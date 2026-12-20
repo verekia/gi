@@ -2,16 +2,16 @@
 
 Interactive experiments in real-time global illumination with WebGPU.
 
-- [2D playground](https://reciprocal-hrc.alive-lemur-6345.chatgpt.site/) · Paint lights, walls and fog using Reciprocal Holographic Radiance Cascades (RHRC). Includes a WebGL 2 fallback.
-- [3D lighting lab](https://reciprocal-hrc.alive-lemur-6345.chatgpt.site/3d/) · Compare RHRC and [Sweep RC](https://reciprocal-hrc.alive-lemur-6345.chatgpt.site/3d/?solver=sweep&mode=quality) in a custom WebGPU renderer with up to 256 moving lights. Try [baked mesh occlusion](https://reciprocal-hrc.alive-lemur-6345.chatgpt.site/3d/?ao=mesh) for contact shadows. See the [3D implementation and benchmarks](3d/README.md).
-- [Image sweep](https://reciprocal-hrc.alive-lemur-6345.chatgpt.site/3d/?solver=image&count=256) · Trace through the world and store light on visible surfaces. Compare the memory cost and contact shadows with Sweep RC.
+- [3D lighting lab](https://rc.verekia.com/) · Compare RHRC and [Sweep RC](https://rc.verekia.com/?solver=sweep&mode=quality) in a custom WebGPU renderer with up to 256 moving lights. Try [baked mesh occlusion](https://rc.verekia.com/?ao=mesh) for contact shadows. See the [3D implementation and benchmarks](src/3d/README.md).
+- [Image sweep](https://rc.verekia.com/?solver=image&count=256) · Trace through the world and store light on visible surfaces. Compare the memory cost and contact shadows with Sweep RC.
+- [2D playground](https://rc.verekia.com/2d/) · Paint lights, walls and fog using Reciprocal Holographic Radiance Cascades (RHRC). Includes a WebGL 2 fallback.
 
 ## Credits and references
 
 - **Alexander Sannikov** introduced [Radiance Cascades](https://github.com/Raikiri/RadianceCascadesPaper).
 - **Rouli Freeman, Alexander Sannikov and Adrian Margel** describe the underlying ray hierarchy in [Holographic Radiance Cascades for 2D Global Illumination](https://arxiv.org/abs/2505.02041).
-- **Orion Reed** developed Reciprocal HRC. The [volumetric demo](https://orionreed.github.io/radiance/reciprocal-hrc/) and [reference implementation](https://github.com/OrionReed/radiance/blob/3db482a50d6eeee9e0dc6cd857c86b44f2a553a2/site/reciprocal-hrc/rhrc.ts) informed our 2D solver, including the chord lengths and tent weights in [weights.js](src/weights.js). His [original clip](https://x.com/OrionReedOne/status/2134462440645808482) inspired the pegboard. See his notes on the [reverse pass](https://x.com/OrionReedOne/status/2134462444299014165), [reciprocity](https://x.com/OrionReedOne/status/2134462446911807750) and [relationship to HRC](https://x.com/OrionReedOne/status/2134486833870553179).
-- **Jason McGhee** demonstrated 2D radiance sweeping in the [Sweep RC explainer](https://jason.today/src-explainer). Our [3D sweep](3d/sweep.js) extends the interpolation to four upstream voxels per slice and integrates directions over six cube faces.
+- **Orion Reed** developed Reciprocal HRC. The [volumetric demo](https://orionreed.github.io/radiance/reciprocal-hrc/) and [reference implementation](https://github.com/OrionReed/radiance/blob/3db482a50d6eeee9e0dc6cd857c86b44f2a553a2/site/reciprocal-hrc/rhrc.ts) informed our 2D solver, including the chord lengths and tent weights in [weights.js](src/2d/weights.js). His [original clip](https://x.com/OrionReedOne/status/2134462440645808482) inspired the pegboard. See his notes on the [reverse pass](https://x.com/OrionReedOne/status/2134462444299014165), [reciprocity](https://x.com/OrionReedOne/status/2134462446911807750) and [relationship to HRC](https://x.com/OrionReedOne/status/2134486833870553179).
+- **Jason McGhee** demonstrated 2D radiance sweeping in the [Sweep RC explainer](https://jason.today/src-explainer). Our [3D sweep](src/3d/sweep.js) extends the interpolation to four upstream voxels per slice and integrates directions over six cube faces.
 - Thanks to [**Cody Bennett**](https://github.com/codyjasonbennett) for his guidance on these experiments.
 
 ## License
@@ -20,7 +20,26 @@ The original code and documentation in this repository are available under the [
 
 ## Run
 
-Run `bun run dev` or `python3 -m http.server 4173 --bind 127.0.0.1` and open [localhost:4173](http://127.0.0.1:4173/). There are no packages to install. The playground uses WebGPU by default on HTTPS or localhost. If WebGPU is unavailable or the device is lost, it switches to WebGL 2 with `EXT_color_buffer_float`. The active backend appears beside the frame rate.
+Install Bun 1.4.4 and run these commands from the repository root.
+
+```sh
+bun install --frozen-lockfile
+bun dev
+```
+
+Open the URL printed by Portless. The home page runs the 3D WebGPU lab with Sweep RC, Game sampling and the animated Lantern citadel. Use `/2d/` for the 2D playground. Existing `/3d/` links still work with their query parameters.
+
+Next.js exports the Pages Router views as static HTML. Each page loads its own browser renderer after mounting. The solvers live in [src/3d](src/3d) and [src/2d](src/2d). The 3D renderer uses WebGPU directly. For local testing use HTTPS or localhost.
+
+## Build and deployment
+
+- `bun run all` checks formatting, lint, types, Warden and CPU tests.
+- `bun run build` produces `out/`. Run `bun start` to serve that export locally.
+- `./deploy.sh` builds the ARM64 `verekia/rc` image, streams it to the `midgar` SSH host and starts only the `rc` Compose service. Midgar's Traefik routes `rc.verekia.com` to Nginx on port 80. The Compose definition lives in the separate cloud repository.
+
+## 2D playground
+
+The playground uses WebGPU by default on HTTPS or localhost. If WebGPU is unavailable or the device is lost, it switches to WebGL 2 with `EXT_color_buffer_float`. The active backend appears beside the frame rate.
 
 Drag to paint, right-drag to erase, and press ⌘/Ctrl Z to undo. Space toggles animation, R restarts the scene and clears the drawing, and F toggles full screen. The brush sizes and opacity use a 256 × 256 reference grid. Switching resolution preserves the drawing. Switching scenes clears it. The brush changes light transport only. Pegboard collisions use the original pegs.
 
@@ -28,12 +47,12 @@ Try **Pixel light** in **Banded** view, then toggle **Tent filter** to inspect d
 
 On WebGPU, choose **1024 × 1024** to reveal **Ray sampling**. **Grouped** is the faster default at this size. **Full** runs the original hierarchy for comparison. Grouping can soften shadows, change brightness near occluders and alter the pattern around a one-pixel source. Both options rasterize the scene and compute light for every pixel each frame.
 
-Direct links on the development server open [1024 Full](http://127.0.0.1:4173/?resolution=1024&sampling=full) or [2048 Full](http://127.0.0.1:4173/?resolution=2048). The experimental 2048 size is only available through its link. It starts paused and needs over 1 GiB of GPU memory. Press Play to animate. Check the resolution and backend if the browser switches to the 512 WebGL fallback.
+Direct links open [1024 Full](https://rc.verekia.com/2d/?resolution=1024&sampling=full) or [2048 Full](https://rc.verekia.com/2d/?resolution=2048). The experimental 2048 size is only available through its link. It starts paused and needs over 1 GiB of GPU memory. Press Play to animate. Check the resolution and backend if the browser switches to the 512 WebGL fallback.
 
 ## Use the solver
 
 ```js
-import { WebGPURHRC } from './src/webgpu.js'
+import { WebGPURHRC } from './src/2d/webgpu.js'
 
 const n = 256
 const solver = await WebGPURHRC.create(document.querySelector('canvas'), n)
@@ -74,15 +93,15 @@ The standalone solver defaults to full ray sampling. For the fast 1024 mode, use
 
 ## Implementation
 
-- [Weights](src/weights.js) integrates angular measure at the longest span, then propagates it to shorter spans with the same path weights used by the shaders.
-- [Scene rasterization](src/raster.js) sends a short list of preset shapes to the GPU each frame. The paint layer only uploads when edited.
-- [WGSL shaders](src/compute.js) compose two half cells into each leaf. Longer rays store the radiance exiting both ends and their common transmittance. Odd rises split between two paths. The optional tent filter distributes eligible even rises over three paths.
-- [WebGPU passes](src/webgpu.js) traverse the hierarchy in reverse to gather the transpose of each merge. Each orientation handles both directions. A black guard row absorbs wrapped paths. The final pass combines the two orientations and accounts for emission within each cell.
-- [Grouped rays](src/bundles.js) trace parallel paths through four columns of the 1024 grid at a time, in each orientation. They project the endpoints into a 256 × 256 hierarchy for longer paths. The return pass uses the same weights and wall visibility checks, then traces back to individual pixels using shared workgroup memory. The approximation mixes radiance between nearby paths at each join.
+- [Weights](src/2d/weights.js) integrates angular measure at the longest span, then propagates it to shorter spans with the same path weights used by the shaders.
+- [Scene rasterization](src/2d/raster.js) sends a short list of preset shapes to the GPU each frame. The paint layer only uploads when edited.
+- [WGSL shaders](src/2d/compute.js) compose two half cells into each leaf. Longer rays store the radiance exiting both ends and their common transmittance. Odd rises split between two paths. The optional tent filter distributes eligible even rises over three paths.
+- [WebGPU passes](src/2d/webgpu.js) traverse the hierarchy in reverse to gather the transpose of each merge. Each orientation handles both directions. A black guard row absorbs wrapped paths. The final pass combines the two orientations and accounts for emission within each cell.
+- [Grouped rays](src/2d/bundles.js) trace parallel paths through four columns of the 1024 grid at a time, in each orientation. They project the endpoints into a 256 × 256 hierarchy for longer paths. The return pass uses the same weights and wall visibility checks, then traces back to individual pixels using shared workgroup memory. The approximation mixes radiance between nearby paths at each join.
 
 Compact storage splits a ray into separately addressed words. A flag in the unused sign bit of the nonnegative opacity records whether the extra words are needed. A similar flag handles the two directions of incoming radiance. Each pass overwrites its flags, so a dark ray never reads previous-frame data. The leaf pixel pass uses densely stored pairs. Shape masks cull primitives outside each 64 × 64 tile while preserving paint order.
 
-The dispatch count is fixed by resolution. Timing depends on how many paths carry light. Each orientation uses O(N² log N) work and storage for an N × N scene. The solver keeps only the inward radiance for each level and reuses temporary buffers across passes and axes. For hierarchies of 512 and above, the WebGPU solver visits independent 64-column strips before merging the long rays across the whole grid. The reverse pass follows the opposite order. This keeps the short-range scratch buffers small without dropping directions, reducing resolution or reusing earlier frames. Compact mode packs the six incoming RGB components into 12 bytes per ray. Solver buffers use about 16 MiB at 256 and 61 MiB at 512. The [WebGL 2 fallback](src/rhrc.js) uses full precision. The display and scene editor are independent of the solve.
+The dispatch count is fixed by resolution. Timing depends on how many paths carry light. Each orientation uses O(N² log N) work and storage for an N × N scene. The solver keeps only the inward radiance for each level and reuses temporary buffers across passes and axes. For hierarchies of 512 and above, the WebGPU solver visits independent 64-column strips before merging the long rays across the whole grid. The reverse pass follows the opposite order. This keeps the short-range scratch buffers small without dropping directions, reducing resolution or reusing earlier frames. Compact mode packs the six incoming RGB components into 12 bytes per ray. Solver buffers use about 16 MiB at 256 and 61 MiB at 512. The [WebGL 2 fallback](src/2d/rhrc.js) uses full precision. The display and scene editor are independent of the solve.
 
 ## Full mode performance
 
@@ -92,7 +111,7 @@ At 60 FPS the entire frame has 16.67 ms. Even if lighting had the entire budget,
 
 ## Verification
 
-Run `bun run test` with Node.js installed to check path distributions, angular normalization, opacity scaling and rasterization. Open [the GPU checks](http://127.0.0.1:4173/tests/gpu.html) on the same server for vacuum, furnace, barrier, edge, reciprocity and resize tests. A separate CPU implementation computes the scalar energy of a small scene. Finite differences of that energy verify the GPU downward pass for both filter settings.
+Run `bun run test` to check path distributions, angular normalization, opacity scaling and rasterization. Run `bun run test:gpu` with Python 3 and open [the GPU checks](http://127.0.0.1:4173/tests/gpu.html) for vacuum, furnace, barrier, edge, reciprocity and resize tests. A separate CPU implementation computes the scalar energy of a small scene. Finite differences of that energy verify the GPU downward pass for both filter settings.
 
 The GPU test page checks both WebGPU precisions, WebGL 2 and all nine presets at both 256 and 512. At 1024 it checks the grouped solver’s uniform enclosure, one-pixel barrier and reciprocity, then compares the pegboard against full sampling. A browser without a WebGPU adapter skips the WebGPU checks. To time the compute pass, open the GPU test page and run this in the browser console on a device supporting timestamp queries.
 

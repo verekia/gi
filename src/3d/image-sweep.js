@@ -1,0 +1,440 @@
+import { directions } from './sweep.js'
+import { lightTypes, maxLights } from './lights.js'
+
+// The alpha channel of the position buffer holds a 10-bit octahedral
+// normal plus one (zero denotes background), exactly representable in f16.
+const surfaces = `
+fn fold(p:vec2f)->vec2f {
+  return (1-abs(p.yx))*select(vec2f(-1),vec2f(1),p>=vec2f(0));
+}
+fn encodeNormal(n:vec3f)->f32 {
+  let d=n/(abs(n.x)+abs(n.y)+abs(n.z));
+  let p=select(d.xy,fold(d.xy),d.z<0);
+  return 1+dot(round(p*15+15),vec2f(1,32));
+}
+fn decodeNormal(code:f32)->vec3f {
+  let k=u32(code)-1;
+  let p=vec2f(vec2u(k%32,k/32))/15-1;
+  let z=1-abs(p.x)-abs(p.y);
+  return normalize(vec3f(select(p,fold(p),z<0),z));
+}
+`
+
+const surfaceShader =
+  surfaces +
+  `
+struct View { eye:vec4f, right:vec4f, up:vec4f, forward:vec4f, params:vec4f, contact:vec4f }
+@group(0) @binding(0) var<uniform> view:View;
+struct V { @builtin(position) clip:vec4f, @location(0) p:vec3f, @location(1) n:vec3f, @location(2) color:vec3f }
+@vertex fn vertex(@location(0) pos:vec3f,@location(1) n:vec3f,@location(2) color:vec3f)->V {
+  let d=(pos-view.eye.xyz)*(32/view.contact.y);
+  let z=dot(d,view.forward.xyz);
+  return V(vec4f(dot(d,view.right.xyz)*view.right.w,dot(d,view.up.xyz)*view.up.w,(z-4)*160/156,z),pos,n,color);
+}
+struct Out { @location(0) surface:vec4f, @location(1) color:vec4f }
+@fragment fn surface(i:V)->Out {
+  return Out(vec4f(i.p,encodeNormal(i.n)),vec4f(i.color,1));
+}
+`
+
+const compute =
+  lightTypes +
+  surfaces +
+  `
+struct Params { n:u32, width:u32, height:u32, flags:u32 }
+struct Ray { local:vec4f, world:vec4f }
+struct Bin { count:atomic<u32>, start:u32, next:atomic<u32> }
+struct RGB { r:atomic<u32>, g:atomic<u32>, b:atomic<u32> }
+@group(0) @binding(0) var<uniform> p:Params;
+@group(0) @binding(1) var<uniform> lights:Sources;
+@group(0) @binding(2) var surf:texture_2d<f32>;
+@group(0) @binding(3) var<storage,read_write> bins:array<Bin>;
+@group(0) @binding(4) var<storage,read_write> pixels:array<u32>;
+@group(0) @binding(5) var<storage,read_write> energy:array<RGB>;
+@group(0) @binding(6) var<storage,read> rays:array<Ray>;
+@group(0) @binding(7) var<storage,read> solids:array<vec4u>;
+@group(0) @binding(8) var<storage,read> lamps:array<u32>;
+@group(0) @binding(9) var albedo:texture_2d<f32>;
+@group(0) @binding(10) var result:texture_storage_2d<rgba16float,write>;
+
+fn coords(id:u32)->vec2u {return vec2u(id%p.width,id/p.width);}
+fn receiver(s:vec4f)->vec3f {
+  return clamp(s.xyz*(f32(p.n)/lights.info.y)+.6*decodeNormal(s.w)-.5,vec3f(0),vec3f(f32(p.n-1)));
+}
+fn lower(q:vec3f)->vec3u {return min(vec3u(q),vec3u(p.n-2));}
+
+// Sort the visible pixel IDs into slab lists. Each receiver appears once
+// per axis. There are no per-voxel lists, including in empty space.
+fn classify(i:u32,scatter:bool) {
+  if(i>=p.width*p.height){return;}
+  let s=textureLoad(surf,coords(i),0);
+  if(s.w==0){return;}
+  let base=lower(receiver(s));
+  for(var axis=0u;axis<3;axis++){
+    let j=axis*p.n+base[axis];
+    if(scatter){ pixels[bins[j].start+atomicAdd(&bins[j].next,1)]=i; }
+    else { atomicAdd(&bins[j].count,1); }
+  }
+}
+@compute @workgroup_size(128) fn count(@builtin(global_invocation_id) id:vec3u){ classify(id.x,false); }
+@compute @workgroup_size(1) fn prefix(){
+  var start=0u;
+  for(var j=0u;j<3*p.n;j++){
+    bins[j].start=start;
+    start+=atomicLoad(&bins[j].count);
+  }
+}
+@compute @workgroup_size(128) fn scatter(@builtin(global_invocation_id) id:vec3u){ classify(id.x,true); }
+
+// Material is evaluated at the current step from vertical intervals and
+// the light indices overlapping the column. No 3D material texture.
+fn transport(pos:vec3u,incident:vec3f,travel:f32)->vec3f {
+  let j=pos.x+p.n*pos.z;
+  let spans=solids[j];
+  for(var k=0u;k<8;k++){
+    let run=(spans[k>>1]>>((k&1)*16))&65535;
+    if(run==0 || pos.y<(run&255)){break;}
+    if(pos.y<(run>>8)){return vec3f(0);}
+  }
+  let scale=f32(p.n)/lights.info.y;
+  var rgb=vec3f(0);
+  var opacity=0.0;
+  for(var i=lamps[j];i<lamps[j+1];i++){
+    let l=lights.items[lamps[i]];
+    let d=distance(vec3f(pos)+.5,l.sphere.xyz*scale);
+    let a=l.color.w*clamp(max(1.1,l.sphere.w*scale+.65)-d,0.0,1.0);
+    rgb+=l.color.rgb*a;
+    opacity=max(opacity,a);
+  }
+  if(opacity==0){return incident;}
+  return mix(rgb/opacity,incident,pow(1-opacity,travel));
+}
+
+fn pack(v:vec3f)->vec2u {return vec2u(pack2x16float(v.xy),pack2x16float(vec2f(v.z,0)));}
+fn unpack(v:vec2u)->vec3f {return vec3f(unpack2x16float(v.x),unpack2x16float(v.y).x);}
+var<workgroup> planes:array<vec2u,2048>;
+fn bilinear(i:u32,t:vec2f)->vec3f {
+  return mix(mix(unpack(planes[i]),unpack(planes[i+1]),t.x),
+    mix(unpack(planes[i+p.n]),unpack(planes[i+p.n+1]),t.x),t.y);
+}
+
+// Each workgroup walks a complete direction. While the two incident
+// planes straddle a receiver, interpolate it and project directly against
+// its mesh normal. Fixed-point addition makes direction order irrelevant.
+const fixed=131072.0;
+@compute @workgroup_size(256)
+fn trace(@builtin(workgroup_id) group:vec3u,@builtin(local_invocation_index) lane:u32){
+  let ray=rays[group.x];
+  let axis=u32(ray.local.x);
+  let u=(axis+1)%3;
+  let v=(axis+2)%3;
+  let reverse=ray.local.y>0;
+  let n=p.n;
+  let step=vec2u(select(vec2i(-1),vec2i(1),ray.local.zw>vec2f(0)));
+  let uv=abs(ray.local.zw);
+  let travel=length(vec3f(1,uv));
+  var incident:array<vec3f,4>;
+  for(var slice=0u;slice<n;slice++){
+    let x=select(slice,n-1-slice,reverse);
+    for(var j=lane;j<n*n;j+=256){
+      let q=vec2u(j%n,j/n);
+      let valid=q+step<vec2u(n);
+      let offset=select(vec2u(0),step*vec2u(1,n),valid);
+      let a=unpack(planes[j]);
+      let b=select(vec3f(0),unpack(planes[j+offset.x]),valid.x);
+      let c=select(vec3f(0),unpack(planes[j+offset.y]),valid.y);
+      let d=select(vec3f(0),unpack(planes[j+offset.x+offset.y]),all(valid));
+      incident[j/256]=mix(mix(a,b,uv.x),mix(c,d,uv.x),uv.y);
+    }
+    workgroupBarrier();
+    for(var j=lane;j<n*n;j+=256){planes[j]=pack(incident[j/256]);}
+    workgroupBarrier();
+    if(slice>0){
+      let bin=axis*n+select(x-1,x,reverse);
+      let end=bins[bin].start+atomicLoad(&bins[bin].count);
+      for(var i=bins[bin].start+lane;i<end;i+=256){
+        let id=pixels[i];
+        let s=textureLoad(surf,coords(id),0);
+        let cosine=dot(decodeNormal(s.w),ray.world.xyz);
+        if(cosine<=0){continue;}
+        let r=receiver(s);
+        let base=lower(r);
+        let f=r-vec3f(base);
+        let t=vec2f(f[u],f[v]);
+        let k=base[u]+n*base[v];
+        let light=mix(bilinear(k,t),bilinear(1024+k,t),select(1-f[axis],f[axis],reverse));
+        let quant=vec3u(round(light*(fixed*ray.world.w*cosine/3.14159265)));
+        if(any(quant!=vec3u(0))){
+          atomicAdd(&energy[id].r,quant.r);
+          atomicAdd(&energy[id].g,quant.g);
+          atomicAdd(&energy[id].b,quant.b);
+        }
+      }
+    }
+    workgroupBarrier();
+    for(var j=lane;j<n*n;j+=256){
+      var pos=vec3u(0);
+      pos[axis]=x;
+      pos[u]=j%n;
+      pos[v]=j/n;
+      let incoming=incident[j/256];
+      planes[1024+j]=pack(incoming);
+      planes[j]=pack(transport(pos,incoming,travel));
+    }
+    workgroupBarrier();
+  }
+}
+
+fn direct(i:u32)->vec3f {
+  return vec3f(vec3u(atomicLoad(&energy[i].r),atomicLoad(&energy[i].g),atomicLoad(&energy[i].b)))/fixed;
+}
+
+// Walk outward along eight image-space spokes. Each newly covered
+// horizon interval contributes local visibility and optionally reflected
+// radiance from the facing surface. Reject distant depth discontinuities.
+@compute @workgroup_size(8,8)
+fn resolve(@builtin(global_invocation_id) id:vec3u) {
+  if(id.x>=p.width || id.y>=p.height){return;}
+  let s=textureLoad(surf,id.xy,0);
+  if(s.w==0){textureStore(result,id.xy,vec4f(0));return;}
+  let n=decodeNormal(s.w);
+  let radius=lights.info.y/26;
+  var indirect=vec3f(0);
+  var covered=0.0;
+  for(var a=0u;a<8 && p.flags!=0;a++){
+    let angle=f32(a)*.78539816;
+    let dir=vec2f(cos(angle),sin(angle));
+    var horizon=0.0;
+    for(var k=1;k<=6;k++){
+      let q=vec2i(id.xy)+vec2i(round(dir*f32(k*(k+1)/2)));
+      if(any(q<vec2i(0)) || any(q>=vec2i(i32(p.width),i32(p.height)))){break;}
+      let other=textureLoad(surf,q,0);
+      if(other.w==0){continue;}
+      let d=other.xyz-s.xyz;
+      let r=length(d);
+      if(r>=radius*2 || r<.001){continue;}
+      let h=max(0.0,(dot(n,d)-radius*.012)/r);
+      let gain=max(0.0,h-horizon);
+      horizon=max(horizon,h);
+      covered+=gain*(1-smoothstep(0.0,radius,r));
+      if((p.flags&1)!=0 && gain>0){
+        let facing=max(0.0,dot(decodeNormal(other.w),-d)/r);
+        indirect+=direct(u32(q.x)+u32(q.y)*p.width)*textureLoad(albedo,q,0).rgb*
+          (gain*facing*(1-smoothstep(0.0,2*radius,r)));
+      }
+    }
+  }
+  let visibility=select(1.0,max(.42,1-covered*.19),(p.flags&2)!=0);
+  textureStore(result,id.xy,vec4f(direct(id.x+id.y*p.width)+indirect*.25,visibility));
+}
+`
+
+// Reconstruct from the four closest image samples. Match world positions
+// and normals to avoid blending lighting across foreground silhouettes.
+export const imageLighting =
+  surfaces +
+  `
+@group(0) @binding(1) var lit:texture_2d<f32>;
+@group(0) @binding(5) var surfaces:texture_2d<f32>;
+fn imageSample(p:vec3f,n:vec3f,screen:vec2f)->vec4f {
+  let size=textureDimensions(lit);
+  let q=screen/v.contact.zw*vec2f(size)-.5;
+  let f=fract(q);
+  var value=vec4f(0);
+  var total=0.0;
+  for(var y=0;y<2;y++){for(var x=0;x<2;x++){
+    let id=clamp(vec2i(floor(q))+vec2i(x,y),vec2i(0),vec2i(size)-1);
+    let s=textureLoad(surfaces,id,0);
+    if(s.w==0){continue;}
+    let h=abs(dot(s.xyz-p,n))/sources.info.y;
+    let w=mix(1-f.x,f.x,f32(x))*mix(1-f.y,f.y,f32(y))*
+      (.01+max(0.0,dot(n,decodeNormal(s.w))))/(1+500000*h*h);
+    value+=w*textureSampleLevel(lit,linearSampler,(vec2f(id)+.5)/vec2f(size),0);
+    total+=w;
+  }}
+  if(total<.000001){return vec4f(0,0,0,1);}
+  return value/total;
+}
+`
+
+export async function imageKernels(device) {
+  const shader = device.createShaderModule({ code: compute })
+  const module = device.createShaderModule({ code: surfaceShader })
+  for (const m of [shader, module]) {
+    const info = await m.getCompilationInfo()
+    const errors = info.messages.filter(x => x.type === 'error')
+    if (errors.length) throw Error(errors.map(x => x.lineNum + ' ' + x.message).join('\n'))
+  }
+  const surface = await device.createRenderPipelineAsync({
+    layout: 'auto',
+    vertex: {
+      module,
+      entryPoint: 'vertex',
+      buffers: [
+        {
+          arrayStride: 36,
+          attributes: [0, 1, 2].map(i => ({ shaderLocation: i, offset: 12 * i, format: 'float32x3' })),
+        },
+      ],
+    },
+    fragment: { module, entryPoint: 'surface', targets: [{ format: 'rgba16float' }, { format: 'rgba8unorm' }] },
+    depthStencil: { format: 'depth24plus', depthCompare: 'less', depthWriteEnabled: true },
+  })
+  const entries = await Promise.all(
+    ['count', 'prefix', 'scatter', 'trace', 'resolve'].map(async entryPoint => [
+      entryPoint,
+      await device.createComputePipelineAsync({ layout: 'auto', compute: { module: shader, entryPoint } }),
+    ]),
+  )
+  return { surface, ...Object.fromEntries(entries) }
+}
+
+export class ImageSweep {
+  constructor(device, kernels, n, order) {
+    if (n !== 16 && n !== 32) throw RangeError('Image sweep needs 16 or 32 slices')
+    this.device = device
+    this.kernels = kernels
+    this.n = n
+    this.order = order
+    this.objects = []
+    const rays = directions(order)
+    this.count = rays.length
+    this.table = this.buffer('Sweep directions', rays.length * 32)
+    device.queue.writeBuffer(this.table, 0, new Float32Array(rays.flat()))
+    this.params = this.buffer('Image sweep', 16, GPUBufferUsage.UNIFORM)
+    this.solids = this.buffer('Solid spans', n * n * 16)
+    this.bins = this.buffer('Slice counts', 3 * n * 12)
+    // Each demo lamp overlaps at most five columns along each axis.
+    this.indices = new Uint32Array(n * n + 1 + maxLights * 25)
+    this.lamps = this.buffer('Column lamps', this.indices.byteLength)
+    this.columns = Array.from({ length: n * n }, () => [])
+    this.fixed = this.objects.length
+  }
+  buffer(label, size, usage = GPUBufferUsage.STORAGE) {
+    const b = this.device.createBuffer({ label, size, usage: usage | GPUBufferUsage.COPY_DST })
+    this.objects.push(b)
+    return b
+  }
+  setScene(scene, sources, options) {
+    this.extent = scene.extent
+    this.sources = sources
+    this.device.queue.writeBuffer(this.solids, 0, scene.columns)
+    this.surfaceGroup = this.device.createBindGroup({
+      layout: this.kernels.surface.getBindGroupLayout(0),
+      entries: [{ binding: 0, resource: { buffer: options } }],
+    })
+  }
+  resize(w, h, limit = 512) {
+    const scale = Math.min(1, limit / Math.max(w, h))
+    const width = Math.max(1, Math.round(w * scale)),
+      height = Math.max(1, Math.round(h * scale))
+    if (width === this.width && height === this.height) return false
+    this.width = width
+    this.height = height
+    for (const r of this.objects.splice(this.fixed)) r.destroy()
+    const size = width * height
+    this.pixels = this.buffer('Visible pixel lists', size * 3 * 4)
+    this.energy = this.buffer('Image irradiance', size * 12)
+    const texture = (format, usage = GPUTextureUsage.RENDER_ATTACHMENT) => {
+      const t = this.device.createTexture({
+        size: [width, height],
+        format,
+        usage: usage | GPUTextureUsage.TEXTURE_BINDING,
+      })
+      this.objects.push(t)
+      return t.createView()
+    }
+    this.surface = texture('rgba16float')
+    this.albedo = texture('rgba8unorm')
+    this.depth = texture('depth24plus')
+    this.view = texture('rgba16float', GPUTextureUsage.STORAGE_BINDING)
+    this.bytes = this.objects.slice(0, this.fixed).reduce((s, b) => s + b.size, 0) + size * 48
+    const resources = [
+      this.params,
+      this.sources.lights,
+      this.surface,
+      this.bins,
+      this.pixels,
+      this.energy,
+      this.table,
+      this.solids,
+      this.lamps,
+      this.albedo,
+      this.view,
+    ]
+    const step = (name, slots, x, y = 1) => {
+      const pipeline = this.kernels[name]
+      const entries = slots.map(binding => {
+        const b = resources[binding]
+        return { binding, resource: b instanceof GPUBuffer ? { buffer: b } : b }
+      })
+      const group = this.device.createBindGroup({ layout: pipeline.getBindGroupLayout(0), entries })
+      return pass => {
+        pass.setPipeline(pipeline)
+        pass.setBindGroup(0, group)
+        pass.dispatchWorkgroups(x, y)
+      }
+    }
+    const blocks = Math.ceil(size / 128)
+    this.steps = [
+      step('count', [0, 1, 2, 3, 4], blocks),
+      step('prefix', [0, 3], 1),
+      step('scatter', [0, 1, 2, 3, 4], blocks),
+      step('trace', [0, 1, 2, 3, 4, 5, 6, 7, 8], this.count),
+      step('resolve', [0, 1, 2, 5, 9, 10], Math.ceil(width / 8), Math.ceil(height / 8)),
+    ]
+    return true
+  }
+  upload(lights) {
+    const { n, columns, indices } = this
+    const scale = n / this.extent
+    this.sources.upload(lights)
+    for (const col of columns) col.length = 0
+    lights.forEach((l, i) => {
+      if (!l.color.some(c => c > 0)) return
+      const r = Math.max(1.1, l.radius * scale + 0.65)
+      const x = l.position[0] * scale - 0.5,
+        z = l.position[2] * scale - 0.5
+      for (let j = Math.max(0, Math.ceil(z - r)); j <= Math.min(n - 1, z + r); j++)
+        for (let k = Math.max(0, Math.ceil(x - r)); k <= Math.min(n - 1, x + r); k++) columns[k + j * n].push(i)
+    })
+    let next = n * n + 1
+    for (let j = 0; j < columns.length; j++) {
+      indices[j] = next
+      indices.set(columns[j], next)
+      next += columns[j].length
+    }
+    indices[n * n] = next
+    this.device.queue.writeBuffer(this.lamps, 0, indices, 0, next)
+  }
+  encode(encoder, mesh, bounce, contacts, timestampWrites) {
+    this.device.queue.writeBuffer(
+      this.params,
+      0,
+      new Uint32Array([this.n, this.width, this.height, +bounce + 2 * contacts]),
+    )
+    const raster = encoder.beginRenderPass({
+      colorAttachments: [this.surface, this.albedo].map(view => ({
+        view,
+        loadOp: 'clear',
+        storeOp: 'store',
+        clearValue: [0, 0, 0, 0],
+      })),
+      depthStencilAttachment: { view: this.depth, depthClearValue: 1, depthLoadOp: 'clear', depthStoreOp: 'discard' },
+    })
+    raster.setPipeline(this.kernels.surface)
+    raster.setBindGroup(0, this.surfaceGroup)
+    raster.setVertexBuffer(0, mesh)
+    raster.draw(mesh.size / 36)
+    raster.end()
+    encoder.clearBuffer(this.bins)
+    encoder.clearBuffer(this.energy)
+    const pass = encoder.beginComputePass({ label: 'Image sweep', timestampWrites })
+    for (const step of this.steps) step(pass)
+    pass.end()
+  }
+  dispose() {
+    for (const r of this.objects) r.destroy()
+    this.objects = []
+  }
+}

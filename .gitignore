@@ -1,4 +1,10 @@
-.playwright-mcp/
+node_modules
+.next/
+out/
+dist
+next-env.d.ts
 .DS_Store
-node_modules/
-/sites/reciprocal-hrc/
+*.log
+*.tsbuildinfo
+.playwright-mcp/
+/sites/

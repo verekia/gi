@@ -1,126 +1,135 @@
-import {lanterns} from '../3d/citadel.js'
-import {maxLights} from '../3d/lights.js'
-import {directions} from '../3d/sweep.js'
-import {test} from 'node:test'
+import { lanterns } from '../src/3d/citadel.js'
+import { maxLights } from '../src/3d/lights.js'
+import { directions } from '../src/3d/sweep.js'
+import { test } from 'node:test'
 import assert from 'node:assert/strict'
-import {solidAngles} from '../3d/weights.js'
-import {buildScene} from '../3d/scene.js'
-import {camera} from '../3d/render.js'
+import { solidAngles } from '../src/3d/weights.js'
+import { buildScene } from '../src/3d/scene.js'
+import { camera } from '../src/3d/render.js'
 
-for(const n of [16,32]) {
-  test('Image sweep spans match solid cells in every scene at '+n,()=>{
-    for(const name of ['room','arcade','wells','citadel']) {
-      const world=buildScene(name,n)
-      const image=buildScene(name,n,true)
-      assert.deepEqual(image.mesh,world.mesh)
-      assert.deepEqual(Object.keys(image).sort(),['columns','extent','mesh'])
-      assert.equal(image.columns.byteLength,16*n*n)
-      const solid=new Uint8Array(n**3)
-      for(let z=0;z<n;z++) for(let x=0;x<n;x++) for(let k=0;k<8;k++) {
-        const word=image.columns[(x+n*z)*4+(k>>1)]
-        const span=(word>>>((k%2)*16))&65535
-        for(let y=span&255;y<(span>>8);y++) solid[x+n*(y+n*z)]=1
-      }
-      assert.ok(solid.every((v,i)=>v===world.cells[4*i+3]),name)
+for (const n of [16, 32]) {
+  test('Image sweep spans match solid cells in every scene at ' + n, () => {
+    for (const name of ['room', 'arcade', 'wells', 'citadel']) {
+      const world = buildScene(name, n)
+      const image = buildScene(name, n, true)
+      assert.deepEqual(image.mesh, world.mesh)
+      assert.deepEqual(Object.keys(image).toSorted(), ['columns', 'extent', 'mesh'])
+      assert.equal(image.columns.byteLength, 16 * n * n)
+      const solid = new Uint8Array(n ** 3)
+      for (let z = 0; z < n; z++)
+        for (let x = 0; x < n; x++)
+          for (let k = 0; k < 8; k++) {
+            const word = image.columns[(x + n * z) * 4 + (k >> 1)]
+            const span = (word >>> ((k % 2) * 16)) & 65535
+            for (let y = span & 255; y < span >> 8; y++) solid[x + n * (y + n * z)] = 1
+          }
+      assert.ok(
+        solid.every((v, i) => v === world.cells[4 * i + 3]),
+        name,
+      )
     }
   })
 }
 
-for(const n of [8,16,32]) {
-  test('3D solid angle, symmetry and normalization at '+n,()=>{
-    for(const [s,weights] of solidAngles(n)) {
-      const w=2*s+1
-      assert.equal(weights.length,w*w)
-      assert.ok(Math.abs(6*weights.reduce((x,y)=>x+y,0)-4*Math.PI)<1e-10)
-      for(let i=0;i<w*w;i++) {
-        assert.ok(weights[i]>0)
-        assert.ok(Math.abs(weights[i]-weights[w*w-1-i])<1e-11)
-        assert.ok(Math.abs(weights[i]-weights[(i%w)*w+Math.floor(i/w)])<1e-11)
+for (const n of [8, 16, 32]) {
+  test('3D solid angle, symmetry and normalization at ' + n, () => {
+    for (const [s, weights] of solidAngles(n)) {
+      const w = 2 * s + 1
+      assert.equal(weights.length, w * w)
+      assert.ok(Math.abs(6 * weights.reduce((x, y) => x + y, 0) - 4 * Math.PI) < 1e-10)
+      for (let i = 0; i < w * w; i++) {
+        assert.ok(weights[i] > 0)
+        assert.ok(Math.abs(weights[i] - weights[w * w - 1 - i]) < 1e-11)
+        assert.ok(Math.abs(weights[i] - weights[(i % w) * w + Math.floor(i / w)]) < 1e-11)
       }
     }
   })
 }
 
-test('Camera picking inverts screen projection',()=>{
-  for (const angle of [-2.5,0,.4,1.8]) {
-    const view=camera(angle,.6,50,1.25)
-    const p=[10,7,15]
-    const q=view.plane(...view.project(p),p[1])
-    assert.ok(q.every((v,i)=>Math.abs(v-p[i])<1e-10))
+test('Camera picking inverts screen projection', () => {
+  for (const angle of [-2.5, 0, 0.4, 1.8]) {
+    const view = camera(angle, 0.6, 50, 1.25)
+    const p = [10, 7, 15]
+    const q = view.plane(...view.project(p), p[1])
+    assert.ok(q.every((v, i) => Math.abs(v - p[i]) < 1e-10))
   }
 })
 
-for(const name of ['arcade','wells','room']) {
-  test('3D geometry and reversible source update in '+name,()=>{
-    const world=buildScene(name,32)
-    const initial=world.cells.slice()
-    for(const a of [world.mesh,world.voxels]) {
-      assert.ok(a.length>0 && a.length%27===0)
+for (const name of ['arcade', 'wells', 'room']) {
+  test('3D geometry and reversible source update in ' + name, () => {
+    const world = buildScene(name, 32)
+    const initial = world.cells.slice()
+    for (const a of [world.mesh, world.voxels]) {
+      assert.ok(a.length > 0 && a.length % 27 === 0)
       assert.ok(a.every(Number.isFinite))
     }
-    world.update([{position:[12,15,18],color:[12,1,.5],radius:1.2}])
-    assert.ok(world.cells.some(v=>v>1))
-    for(let i=3;i<initial.length;i+=4) if(initial[i]===1) assert.equal(world.cells[i],1)
+    world.update([{ position: [12, 15, 18], color: [12, 1, 0.5], radius: 1.2 }])
+    assert.ok(world.cells.some(v => v > 1))
+    for (let i = 3; i < initial.length; i += 4) if (initial[i] === 1) assert.equal(world.cells[i], 1)
     world.update([])
-    assert.deepEqual(world.cells,initial)
+    assert.deepEqual(world.cells, initial)
   })
 }
 
-for(const order of [2,4,6]) {
-  test('3D sweep integrates a sphere at order '+order,()=>{
-    const rows=directions(order)
-    assert.equal(rows.length,24*order**2)
-    const moment=[0,0,0]
-    const face=[0,0,0]
-    let total=0
-    for(const [axis,sign,u,v,x,y,z,w] of rows) {
-      assert.ok(w>0 && Math.abs(u)<1 && Math.abs(v)<1)
-      assert.ok(Math.abs(Math.hypot(x,y,z)-1)<1e-10)
-      assert.equal(Math.sign([x,y,z][axis]),sign)
-      total+=w
-      for(const [i,c] of [x,y,z].entries()) {
-        moment[i]+=w*c
-        face[i]+=w*Math.max(0,c)
+for (const order of [2, 4, 6]) {
+  test('3D sweep integrates a sphere at order ' + order, () => {
+    const rows = directions(order)
+    assert.equal(rows.length, 24 * order ** 2)
+    const moment = [0, 0, 0]
+    const face = [0, 0, 0]
+    let total = 0
+    for (const [axis, sign, u, v, x, y, z, w] of rows) {
+      assert.ok(w > 0 && Math.abs(u) < 1 && Math.abs(v) < 1)
+      assert.ok(Math.abs(Math.hypot(x, y, z) - 1) < 1e-10)
+      assert.equal(Math.sign([x, y, z][axis]), sign)
+      total += w
+      for (const [i, c] of [x, y, z].entries()) {
+        moment[i] += w * c
+        face[i] += w * Math.max(0, c)
       }
     }
-    assert.ok(Math.abs(total-4*Math.PI)<1e-10)
-    assert.ok(moment.every(x=>Math.abs(x)<1e-10))
-    assert.ok(face.every(x=>Math.abs(x-Math.PI)<.02))
+    assert.ok(Math.abs(total - 4 * Math.PI) < 1e-10)
+    assert.ok(moment.every(x => Math.abs(x) < 1e-10))
+    assert.ok(face.every(x => Math.abs(x - Math.PI) < 0.02))
   })
 }
 
-for(const n of [16,32]) {
-  test('Every citadel lamp contributes at '+n+'³',()=>{
-    const scene=buildScene('citadel',n)
-    const lights=lanterns()
-    assert.equal(lights.length,maxLights)
-    assert.equal(scene.extent,96)
+for (const n of [16, 32]) {
+  test('Every citadel lamp contributes at ' + n + '³', () => {
+    const scene = buildScene('citadel', n)
+    const lights = lanterns()
+    assert.equal(lights.length, maxLights)
+    assert.equal(scene.extent, 96)
     assert.ok(scene.mesh.every(Number.isFinite))
-    for(const [i,l] of lights.entries()) {
-      scene.update([{...l,color:[1,1,1]}])
-      assert.ok(scene.cells.some((x,k)=>k%4===0 && x>0),'Occluded light '+(i+1))
+    for (const [i, l] of lights.entries()) {
+      scene.update([{ ...l, color: [1, 1, 1] }])
+      assert.ok(
+        scene.cells.some((x, k) => k % 4 === 0 && x > 0),
+        'Occluded light ' + (i + 1),
+      )
     }
   })
 }
 
-test('Fast and Fine preserve mean emitting area for moving citadel lamps',()=>{
-  const grids=[16,32].map(n=>({n,scene:buildScene('citadel',n)}))
-  // Sample a whole voxel of positions in open space above the roofs.
-  // The integral of emitted RGB over voxel faces should stay the same.
-  function meanArea({n,scene},radius) {
-    const side=scene.extent/n
-    const steps=6
-    let sum=0
-    for(let k=0;k<steps**3;k++) {
-      const position=[48,72,48].map((x,i)=>x+side*(Math.floor(k/steps**i)%steps+.5)/steps)
-      scene.update([{position,radius,color:[1,0,0]}])
-      const cells=scene.cells
-      for(let i=0;i<cells.length;i+=4) sum+=cells[i]*cells[i+3]
-    }
-    return sum*side**2/steps**3
+// Sample a whole voxel of positions in open space above the roofs.
+// The integral of emitted RGB over voxel faces should stay the same.
+function meanArea({ n, scene }, radius) {
+  const side = scene.extent / n
+  const steps = 6
+  let sum = 0
+  for (let k = 0; k < steps ** 3; k++) {
+    const position = [48, 72, 48].map((x, i) => x + (side * ((Math.floor(k / steps ** i) % steps) + 0.5)) / steps)
+    scene.update([{ position, radius, color: [1, 0, 0] }])
+    const cells = scene.cells
+    for (let i = 0; i < cells.length; i += 4) sum += cells[i] * cells[i + 3]
   }
-  for(const radius of new Set(lanterns().map(l=>l.radius))) {
-    const [fast,fine]=grids.map(grid=>meanArea(grid,radius))
-    assert.ok(fine>0 && Math.abs(fast/fine-1)<.01,`radius ${radius}: ${fast} vs ${fine}`)
+  return (sum * side ** 2) / steps ** 3
+}
+
+test('Fast and Fine preserve mean emitting area for moving citadel lamps', () => {
+  const grids = [16, 32].map(n => ({ n, scene: buildScene('citadel', n) }))
+  for (const radius of new Set(lanterns().map(l => l.radius))) {
+    const [fast, fine] = grids.map(grid => meanArea(grid, radius))
+    assert.ok(fine > 0 && Math.abs(fast / fine - 1) < 0.01, `radius ${radius}: ${fast} vs ${fine}`)
   }
 })

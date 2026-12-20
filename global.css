@@ -1,0 +1,19 @@
+@import './src/3d/lab.css';
+@import './src/2d/playground.css';
+
+:root {
+  color-scheme: dark;
+  background: #101113;
+}
+
+body {
+  margin: 0;
+}
+
+* {
+  box-sizing: border-box;
+}
+
+[hidden] {
+  display: none !important;
+}

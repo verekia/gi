@@ -1,0 +1,466 @@
+:where(.lab) {
+  --accent: #ffb16f;
+  --muted: #aaaeb7;
+  --edge: #303238;
+  --control: #23252a;
+  font:
+    14px/1.4 -apple-system,
+    BlinkMacSystemFont,
+    'Segoe UI',
+    sans-serif;
+  color: #f0f1f4;
+  background: #101113;
+  h1,
+  h2 {
+    margin: 0;
+  }
+  h1,
+  h2 {
+    font-weight: 600;
+    letter-spacing: -0.025em;
+  }
+  h1 {
+    font-size: 21px;
+  }
+  h2 {
+    font-size: 16px;
+  }
+  button,
+  select,
+  input,
+  a {
+    color: inherit;
+    font: inherit;
+    font-weight: 500;
+    background: none;
+    border: 0;
+    padding: 0;
+    cursor: pointer;
+    appearance: none;
+  }
+  button,
+  a {
+    display: inline-flex;
+    align-items: center;
+    justify-content: center;
+    gap: 9px;
+    border-radius: 8px;
+    text-decoration: none;
+  }
+  button:hover,
+  a:hover,
+  .picker:hover,
+  .color:hover {
+    background: #2c2e34;
+    color: white;
+  }
+  :focus-visible {
+    outline: 2px solid var(--accent);
+    outline-offset: 2px;
+  }
+  i,
+  svg {
+    display: block;
+    width: 17px;
+    height: 17px;
+    pointer-events: none;
+  }
+  header,
+  .row,
+  #stats,
+  #bar,
+  .color,
+  nav,
+  .picker,
+  .tabs {
+    display: flex;
+    align-items: center;
+  }
+  header {
+    height: 70px;
+    padding: 0 28px;
+    gap: 12px;
+    border-bottom: 1px solid var(--edge);
+  }
+  nav,
+  .tabs {
+    padding: 3px;
+    background: #101114;
+    gap: 3px;
+    border-radius: 10px;
+    border: 1px solid var(--edge);
+  }
+  nav {
+    margin-left: 12px;
+  }
+  nav a {
+    padding: 5px 14px;
+    color: var(--muted);
+    font-size: 13px;
+    border-radius: 6px;
+  }
+  a[aria-current],
+  .tabs [aria-pressed='true'] {
+    background: #303137;
+    color: white;
+    box-shadow: 0 1px 4px #0005;
+  }
+  #info {
+    margin-left: auto;
+    font-size: 13px;
+    color: #cccfd5;
+    padding: 9px 12px;
+  }
+  main {
+    display: grid;
+    grid-template-columns: minmax(0, 1fr) clamp(306px, 24vw, 370px);
+    height: calc(100dvh - 70px);
+  }
+  #stage {
+    position: relative;
+    background: #0a0b0d;
+    min-height: 0;
+    min-width: 0;
+    overflow: hidden;
+  }
+  canvas {
+    width: 100%;
+    height: 100%;
+    display: block;
+    touch-action: none;
+    cursor: grab;
+    outline-offset: -2px;
+  }
+  canvas:active {
+    cursor: grabbing;
+  }
+  #stats,
+  #hint,
+  #bar,
+  #message {
+    position: absolute;
+    font-size: 12px;
+  }
+  #stats,
+  #hint {
+    color: var(--muted);
+    pointer-events: none;
+  }
+  #stats {
+    top: 22px;
+    left: 26px;
+    gap: 10px;
+    font:
+      12px ui-monospace,
+      monospace;
+    font-variant-numeric: tabular-nums;
+  }
+  #stats b {
+    background: #71ddb9;
+    width: 7px;
+    height: 7px;
+    border-radius: 50%;
+    box-shadow: 0 0 9px #5aeebd55;
+  }
+  #stats span {
+    height: 12px;
+    width: 1px;
+    background: #53555c;
+    margin: 0 3px;
+  }
+  #message {
+    top: 48%;
+    width: min(90%, 500px);
+    left: 50%;
+    transform: translate(-50%, -50%);
+    text-align: center;
+    font-size: 15px;
+    color: #ced0d6;
+  }
+  #bar {
+    bottom: 24px;
+    left: 26px;
+    background: #18191ce8;
+    border: 1px solid var(--edge);
+    padding: 4px;
+    border-radius: 12px;
+    gap: 3px;
+    box-shadow: 0 3px 18px #0002;
+  }
+  #bar button {
+    height: 34px;
+    padding: 0 10px;
+  }
+  #motion i {
+    color: var(--accent);
+  }
+  #bar #motion {
+    white-space: nowrap;
+    min-width: 133px;
+    font-size: 13px;
+  }
+  #hint {
+    bottom: 38px;
+    right: 28px;
+  }
+  em {
+    padding: 0 4px;
+    color: #6a6e78;
+  }
+  aside {
+    border-left: 1px solid var(--edge);
+    background: #18191c;
+    overflow: auto;
+  }
+  aside section {
+    padding: clamp(16px, 2.55vh, 30px) 25px;
+    display: grid;
+    gap: clamp(12px, 2vh, 23px);
+    border-bottom: 1px solid var(--edge);
+  }
+  aside section:last-child {
+    border: none;
+  }
+  .row {
+    justify-content: space-between;
+  }
+  #reset {
+    gap: 6px;
+    color: var(--muted);
+    font-size: 12px;
+    padding: 4px 6px;
+  }
+  #reset i,
+  #reset svg {
+    width: 15px;
+    height: 15px;
+  }
+  .picker,
+  .color {
+    position: relative;
+    background: var(--control);
+    border: 1px solid #383a41;
+    border-radius: 8px;
+    height: 40px;
+    cursor: pointer;
+  }
+  .picker i {
+    position: absolute;
+    left: 13px;
+  }
+  .picker i:last-child {
+    left: auto;
+    right: 10px;
+    color: var(--muted);
+  }
+  select {
+    width: 100%;
+    height: 100%;
+    padding: 0 30px 0 40px;
+  }
+  .small {
+    width: 145px;
+    height: 35px;
+  }
+  .small select {
+    padding-left: 12px;
+    font-size: 13px;
+  }
+  .tabs button {
+    flex: 1;
+    gap: 8px;
+    height: 34px;
+    color: #c2c4ca;
+    font-size: 13px;
+    border-radius: 6px;
+  }
+  .tabs b,
+  .color:before {
+    content: '';
+    background: var(--color);
+    border-radius: 50%;
+    width: 13px;
+    height: 13px;
+  }
+  .color {
+    gap: 9px;
+    padding: 0 10px;
+    height: 32px;
+    font:
+      12px ui-monospace,
+      monospace;
+    text-transform: uppercase;
+  }
+  .color input {
+    opacity: 0;
+    position: absolute;
+    inset: 0;
+    width: 100%;
+    height: 100%;
+    margin: 0;
+  }
+  .color:focus-within {
+    outline: 2px solid var(--accent);
+  }
+  label {
+    color: #e1e2e5;
+    font-size: 13px;
+  }
+  .range output {
+    float: right;
+    font-variant-numeric: tabular-nums;
+  }
+  input[type='range'] {
+    display: block;
+    width: 100%;
+    height: 16px;
+    margin: 7px 0 0;
+    background: linear-gradient(to right, var(--accent) var(--fill), #404249 var(--fill)) center / 100% 3px no-repeat;
+  }
+  input[type='range']::-webkit-slider-thumb {
+    appearance: none;
+    background: #ffdfc3;
+    height: 13px;
+    width: 13px;
+    border-radius: 50%;
+  }
+  input[type='checkbox'] {
+    background: #41444c;
+    padding: 3px;
+    margin: 0;
+    width: 35px;
+    border-radius: 12px;
+  }
+  input[type='checkbox']:before {
+    display: block;
+    content: '';
+    background: white;
+    height: 14px;
+    width: 14px;
+    border-radius: 50%;
+  }
+  input:checked {
+    background: var(--accent);
+  }
+  input:checked:before {
+    transform: translateX(15px);
+    background: #261d17;
+  }
+  dialog {
+    background: #1c1e23;
+    border: 1px solid #41434b;
+    border-radius: 15px;
+    padding: 24px;
+    width: min(480px, 92%);
+    line-height: 1.55;
+  }
+  dialog::backdrop {
+    background: #000a;
+  }
+  dialog button {
+    width: 30px;
+    height: 30px;
+  }
+  dialog p {
+    color: #c9cbd1;
+    margin: 14px 0 0;
+  }
+  @media (max-width: 960px) {
+    #hint {
+      display: none;
+    }
+  }
+  @media (max-width: 760px) {
+    header {
+      height: 58px;
+      padding: 0 14px;
+      gap: 8px;
+    }
+    header img {
+      width: 25px;
+      height: 25px;
+    }
+    h1 {
+      font-size: 17px;
+    }
+    nav {
+      margin: 0;
+    }
+    nav a {
+      padding: 4px 9px;
+    }
+    #info {
+      font-size: 0;
+      gap: 0;
+      padding: 7px;
+    }
+    main {
+      display: block;
+      height: auto;
+    }
+    #stage {
+      height: clamp(360px, 80vw, 590px);
+    }
+    #stage:fullscreen {
+      height: 100%;
+    }
+    #stats {
+      left: 16px;
+      top: 14px;
+      font-size: 11px;
+    }
+    #bar {
+      bottom: 12px;
+      left: 50%;
+      transform: translateX(-50%);
+    }
+    aside {
+      border-top: 1px solid var(--edge);
+      border-left: none;
+    }
+    aside section {
+      padding: 19px;
+    }
+  }
+  .row:has(#ao:disabled) {
+    opacity: 0.5;
+  }
+  #ao:disabled {
+    cursor: default;
+  }
+  dialog a {
+    display: inline;
+    color: var(--accent);
+    text-decoration: underline;
+  }
+  @media (min-width: 761px) and (max-height: 900px) {
+    aside section {
+      padding-block: 16px;
+      gap: 12px;
+    }
+  }
+  #countLabel {
+    color: var(--accent);
+    font-variant-numeric: tabular-nums;
+  }
+  #many {
+    display: grid;
+    gap: 12px;
+  }
+  #count {
+    margin: 0;
+  }
+  .picker:has(#ao) {
+    width: 156px;
+  }
+  #aoStatus,
+  #memory {
+    color: var(--muted);
+    font-size: 12px;
+  }
+  #memory {
+    text-align: right;
+    margin-top: -7px;
+    font-variant-numeric: tabular-nums;
+  }
+}

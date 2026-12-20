@@ -1,0 +1,13 @@
+.git
+.github
+.playwright-mcp
+.next
+out
+dist
+sites
+node_modules
+*.tsbuildinfo
+next-env.d.ts
+*.log
+.env*
+.DS_Store

@@ -1,41 +1,56 @@
-import {LightPass} from '../3d/lights.js'
-import {directions} from '../3d/sweep.js'
-import {buildScene} from '../3d/scene.js'
-import {Volume,createKernels,sampling} from '../3d/volume.js'
+import { LightPass } from '../src/3d/lights.js'
+import { directions } from '../src/3d/sweep.js'
+import { buildScene } from '../src/3d/scene.js'
+import { Volume, createKernels, sampling } from '../src/3d/volume.js'
 
 // Time the light field (including the optional bounce and texture write)
 // with no mesh drawing, display synchronization or CPU readback in the loop.
-export async function benchmark3d(n=32,bounce=true,samples=20,mode='full',algorithm='rhrc') {
-  const adapter=await navigator.gpu.requestAdapter({powerPreference:'high-performance'})
+export async function benchmark3d(n = 32, bounce = true, samples = 20, mode = 'full', algorithm = 'rhrc') {
+  const adapter = await navigator.gpu.requestAdapter({ powerPreference: 'high-performance' })
   if (!adapter?.features.has('timestamp-query')) throw Error('GPU timestamps unavailable')
-  const device=await adapter.requestDevice({requiredFeatures:['timestamp-query']})
+  const device = await adapter.requestDevice({ requiredFeatures: ['timestamp-query'] })
   try {
-    const volume=new Volume(device,await createKernels(device),n,sampling(mode,n,algorithm))
-    const scene=buildScene('arcade',n)
+    const volume = new Volume(device, await createKernels(device), n, sampling(mode, n, algorithm))
+    const scene = buildScene('arcade', n)
     scene.update([
-      {position:[11.3,6.1,16],radius:1.15,color:[32,5,.35]},
-      {position:[23,11.2,17.7],radius:1.05,color:[.25,9,32]},
+      { position: [11.3, 6.1, 16], radius: 1.15, color: [32, 5, 0.35] },
+      { position: [23, 11.2, 17.7], radius: 1.05, color: [0.25, 9, 32] },
     ])
-    const warmup=device.createCommandEncoder()
-    for(let i=0;i<4;i++) volume.encode(warmup,scene,bounce)
+    const warmup = device.createCommandEncoder()
+    for (let i = 0; i < 4; i++) volume.encode(warmup, scene, bounce)
     device.queue.submit([warmup.finish()])
     await device.queue.onSubmittedWorkDone()
-    const querySet=device.createQuerySet({type:'timestamp',count:2*samples})
-    const size=16*samples
-    const resolve=device.createBuffer({size,usage:GPUBufferUsage.QUERY_RESOLVE|GPUBufferUsage.COPY_SRC})
-    const copy=device.createBuffer({size,usage:GPUBufferUsage.COPY_DST|GPUBufferUsage.MAP_READ})
-    const encoder=device.createCommandEncoder()
-    for(let i=0;i<samples;i++) {
-      volume.encode(encoder,scene,bounce,{querySet,beginningOfPassWriteIndex:2*i,endOfPassWriteIndex:2*i+1})
+    const querySet = device.createQuerySet({ type: 'timestamp', count: 2 * samples })
+    const size = 16 * samples
+    const resolve = device.createBuffer({ size, usage: GPUBufferUsage.QUERY_RESOLVE | GPUBufferUsage.COPY_SRC })
+    const copy = device.createBuffer({ size, usage: GPUBufferUsage.COPY_DST | GPUBufferUsage.MAP_READ })
+    const encoder = device.createCommandEncoder()
+    for (let i = 0; i < samples; i++) {
+      volume.encode(encoder, scene, bounce, {
+        querySet,
+        beginningOfPassWriteIndex: 2 * i,
+        endOfPassWriteIndex: 2 * i + 1,
+      })
     }
-    encoder.resolveQuerySet(querySet,0,2*samples,resolve,0)
-    encoder.copyBufferToBuffer(resolve,0,copy,0,size)
+    encoder.resolveQuerySet(querySet, 0, 2 * samples, resolve, 0)
+    encoder.copyBufferToBuffer(resolve, 0, copy, 0, size)
     device.queue.submit([encoder.finish()])
     await copy.mapAsync(GPUMapMode.READ)
-    const t=new BigUint64Array(copy.getMappedRange())
-    const ms=Array.from({length:samples},(_,i)=>Number(t[2*i+1]-t[2*i])/1e6).sort((a,b)=>a-b)
+    const t = new BigUint64Array(copy.getMappedRange())
+    const ms = Array.from({ length: samples }, (_, i) => Number(t[2 * i + 1] - t[2 * i]) / 1e6).toSorted(
+      (a, b) => a - b,
+    )
     copy.unmap()
-    return {n,mode,algorithm,bounce,samples,median:ms[Math.floor(samples/2)],p95:ms[Math.ceil(samples*.95)-1],MiB:volume.bytes/2**20}
+    return {
+      n,
+      mode,
+      algorithm,
+      bounce,
+      samples,
+      median: ms[Math.floor(samples / 2)],
+      p95: ms[Math.ceil(samples * 0.95) - 1],
+      MiB: volume.bytes / 2 ** 20,
+    }
   } finally {
     device.destroy()
   }
@@ -43,63 +58,78 @@ export async function benchmark3d(n=32,bounce=true,samples=20,mode='full',algori
 
 // Compare displayed RGB, including background, using the same camera and
 // post-processing for each mode. Run from tests/gpu.html in the foreground.
-export async function compare3d(algorithm='rhrc') {
-  const {Renderer,camera}=await import('../3d/render.js')
-  const adapter=await navigator.gpu.requestAdapter()
-  const device=await adapter.requestDevice()
-  const canvas=document.createElement('canvas')
-  canvas.style.cssText='width:800px;height:600px;position:absolute;left:-900px;top:0'
+export async function compare3d(algorithm = 'rhrc') {
+  const { Renderer, camera } = await import('../src/3d/render.js')
+  const adapter = await navigator.gpu.requestAdapter()
+  const device = await adapter.requestDevice()
+  const canvas = document.createElement('canvas')
+  canvas.style.cssText = 'width:800px;height:600px;position:absolute;left:-900px;top:0'
   document.body.append(canvas)
   try {
-    const output=document.createElement('canvas')
-    output.width=800
-    output.height=600
-    const ctx=output.getContext('2d',{willReadFrequently:true})
-    const kernels=await createKernels(device)
-    const renderer=await Renderer.create(device,canvas)
+    const output = document.createElement('canvas')
+    output.width = 800
+    output.height = 600
+    const ctx = output.getContext('2d', { willReadFrequently: true })
+    const kernels = await createKernels(device)
+    const renderer = await Renderer.create(device, canvas)
     renderer.resize()
-    const emit=await LightPass.create(device)
-    const positions={
-      arcade:[[11.3,6.1,16],[23,11.2,17.7]],
-      wells:[[10,6,15.5],[22,7.5,17]],
-      room:[[11,15,14],[21,11,20]],
+    const emit = await LightPass.create(device)
+    const positions = {
+      arcade: [
+        [11.3, 6.1, 16],
+        [23, 11.2, 17.7],
+      ],
+      wells: [
+        [10, 6, 15.5],
+        [22, 7.5, 17],
+      ],
+      room: [
+        [11, 15, 14],
+        [21, 11, 20],
+      ],
     }
-    const rows=[]
-    for (const [name,p] of Object.entries(positions)) {
-      const scene=buildScene(name,32)
-      const lights=[
-        {position:p[0],radius:1.15,color:[32,5,.35]},
-        {position:p[1],radius:1.05,color:[.25,9,32]},
+    const rows = []
+    for (const [name, p] of Object.entries(positions)) {
+      const scene = buildScene(name, 32)
+      const lights = [
+        { position: p[0], radius: 1.15, color: [32, 5, 0.35] },
+        { position: p[1], radius: 1.05, color: [0.25, 9, 32] },
       ]
       let ref
-      for(const mode of ['full','quality','game']) {
-        const volume=new Volume(device,kernels,32,sampling(mode,32,algorithm))
-        emit.setScene(scene,volume)
-        renderer.setScene(scene,volume,emit)
-        const encoder=device.createCommandEncoder()
-        emit.encode(encoder,lights)
-        volume.encodeGPU(encoder,true)
+      for (const mode of ['full', 'quality', 'game']) {
+        const volume = new Volume(device, kernels, 32, sampling(mode, 32, algorithm))
+        emit.setScene(scene, volume)
+        renderer.setScene(scene, volume, emit)
+        const encoder = device.createCommandEncoder()
+        emit.encode(encoder, lights)
+        volume.encodeGPU(encoder, true)
         // Keep SSAO enabled to reproduce the original image comparisons.
-        renderer.encode(encoder,camera(.5,.5,49,4/3),lights,[32,1,0,.34],true)
+        renderer.encode(encoder, camera(0.5, 0.5, 49, 4 / 3), lights, [32, 1, 0, 0.34], true)
         device.queue.submit([encoder.finish()])
-        ctx.drawImage(canvas,0,0,800,600)
-        const data=ctx.getImageData(0,0,800,600).data
+        ctx.drawImage(canvas, 0, 0, 800, 600)
+        const data = ctx.getImageData(0, 0, 800, 600).data
         volume.dispose()
-        if(!data.some((v,i)=>i%4!==3 && v>180)) throw Error('Empty render')
-        if(!ref) { ref=data; continue }
-        const hist=new Uint32Array(256)
-        let total=0,count=0,peak=0
-        for(let i=0;i<data.length;i++) {
-          if(i%4===3) continue
-          const d=Math.abs(data[i]-ref[i])
+        if (!data.some((v, i) => i % 4 !== 3 && v > 180)) throw Error('Empty render')
+        if (!ref) {
+          ref = data
+          continue
+        }
+        const hist = new Uint32Array(256)
+        let total = 0,
+          count = 0,
+          peak = 0
+        for (let i = 0; i < data.length; i++) {
+          if (i % 4 === 3) continue
+          const d = Math.abs(data[i] - ref[i])
           hist[d]++
-          total+=d
-          peak=Math.max(peak,d)
+          total += d
+          peak = Math.max(peak, d)
           count++
         }
-        let p99=0, cumulative=hist[0]
-        while(cumulative<.99*count) cumulative+=hist[++p99]
-        rows.push({name,mode,mean:total/count,p99,peak})
+        let p99 = 0,
+          cumulative = hist[0]
+        while (cumulative < 0.99 * count) cumulative += hist[++p99]
+        rows.push({ name, mode, mean: total / count, p99, peak })
       }
     }
     return rows
@@ -113,28 +143,29 @@ export async function compare3d(algorithm='rhrc') {
 // otherwise stays put. After r slices each offset has a binomial weight.
 // Integrate the two independent offsets over a dense cube-face quadrature.
 // This reference isolates angular error from spatial diffusion.
-export function sweepReference(n,resolution=128) {
-  const phi=new Float64Array(n**3)
-  const offsets=Array.from({length:resolution},(_,i)=>(i+.5)/resolution)
-  for(let r=1;r<n;r++) {
-    const bins=offsets.map(u=>{
-      const row=[(1-u)**r]
-      for(let k=1;k<=r;k++) row.push(row[k-1]*(r+1-k)/k*u/(1-u))
-      row[0]*=2 // both signs reach zero
+export function sweepReference(n, resolution = 128) {
+  const phi = new Float64Array(n ** 3)
+  const offsets = Array.from({ length: resolution }, (_, i) => (i + 0.5) / resolution)
+  for (let r = 1; r < n; r++) {
+    const bins = offsets.map(u => {
+      const row = [(1 - u) ** r]
+      for (let k = 1; k <= r; k++) row.push((((row[k - 1] * (r + 1 - k)) / k) * u) / (1 - u))
+      row[0] *= 2 // both signs reach zero
       return row
     })
-    for(let i=0;i<resolution;i++) {
-      const marginal=new Float64Array(r+1)
-      for(let j=0;j<resolution;j++) {
-        const w=(1+offsets[i]**2+offsets[j]**2)**(-1.5)/resolution**2
-        for(let v=0;v<=r;v++) marginal[v]+=w*bins[j][v]
+    for (let i = 0; i < resolution; i++) {
+      const marginal = new Float64Array(r + 1)
+      for (let j = 0; j < resolution; j++) {
+        const w = (1 + offsets[i] ** 2 + offsets[j] ** 2) ** -1.5 / resolution ** 2
+        for (let v = 0; v <= r; v++) marginal[v] += w * bins[j][v]
       }
-      for(let u=0;u<=r;u++) for(let v=0;v<=r;v++) {
-        const light=bins[i][u]*marginal[v]
-        phi[r+n*(u+n*v)]+=light
-        phi[v+n*(r+n*u)]+=light
-        phi[u+n*(v+n*r)]+=light
-      }
+      for (let u = 0; u <= r; u++)
+        for (let v = 0; v <= r; v++) {
+          const light = bins[i][u] * marginal[v]
+          phi[r + n * (u + n * v)] += light
+          phi[v + n * (r + n * u)] += light
+          phi[u + n * (v + n * r)] += light
+        }
     }
   }
   return phi
@@ -143,39 +174,47 @@ export function sweepReference(n,resolution=128) {
 // Sparse tensor combination. Add each one-axis refinement, then remove
 // the coarse term counted twice. Keep signed sums until the last batch.
 export function signedDirections() {
-  const coarse=directions(2)
-  for(const row of coarse) row[7]*=-1
-  return [...directions(2,4),...directions(4,2),...coarse]
+  const coarse = directions(2)
+  for (const row of coarse) row[7] *= -1
+  return [...directions(2, 4), ...directions(4, 2), ...coarse]
 }
 
 export async function compareDistance() {
-  const n=32
-  const device=await (await navigator.gpu.requestAdapter()).requestDevice()
+  const n = 32
+  const device = await (await navigator.gpu.requestAdapter()).requestDevice()
   try {
-    const kernels=await createKernels(device)
-    const cells=new Float32Array(4*n**3)
-    cells.set([1,0,0,1])
-    const ref=sweepReference(n)
-    const rows=[]
-    for(const mode of ['game','quality','full','signed']) {
-      const config=mode==='signed'?{order:4,quadrature:signedDirections}:sampling(mode,n,'sweep')
-      const volume=new Volume(device,kernels,n,config)
-      const encoder=device.createCommandEncoder()
-      volume.encode(encoder,{cells})
+    const kernels = await createKernels(device)
+    const cells = new Float32Array(4 * n ** 3)
+    cells.set([1, 0, 0, 1])
+    const ref = sweepReference(n)
+    const rows = []
+    for (const mode of ['game', 'quality', 'full', 'signed']) {
+      const config = mode === 'signed' ? { order: 4, quadrature: signedDirections } : sampling(mode, n, 'sweep')
+      const volume = new Volume(device, kernels, n, config)
+      const encoder = device.createCommandEncoder()
+      volume.encode(encoder, { cells })
       device.queue.submit([encoder.finish()])
-      const data=await volume.read()
+      const data = await volume.read()
       volume.dispose()
-      for(const [lo,hi] of [[1,4],[5,12],[13,24],[25,31]]) {
-        let error=0,energy=0
-        for(let i=0;i<ref.length;i++) {
-          const r=Math.max(i%n,Math.floor(i/n)%n,Math.floor(i/(n*n)))
-          if(r<lo || r>hi) continue
-          error+=(data[24*i+3]-ref[i])**2
-          energy+=ref[i]**2
+      for (const [lo, hi] of [
+        [1, 4],
+        [5, 12],
+        [13, 24],
+        [25, 31],
+      ]) {
+        let error = 0,
+          energy = 0
+        for (let i = 0; i < ref.length; i++) {
+          const r = Math.max(i % n, Math.floor(i / n) % n, Math.floor(i / (n * n)))
+          if (r < lo || r > hi) continue
+          error += (data[24 * i + 3] - ref[i]) ** 2
+          energy += ref[i] ** 2
         }
-        rows.push({mode,lo,hi,rms:Math.sqrt(error/energy),axisRatio:data[24*hi+3]/ref[hi]})
+        rows.push({ mode, lo, hi, rms: Math.sqrt(error / energy), axisRatio: data[24 * hi + 3] / ref[hi] })
       }
     }
     return rows
-  } finally { device.destroy() }
+  } finally {
+    device.destroy()
+  }
 }

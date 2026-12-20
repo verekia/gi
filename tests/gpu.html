@@ -1,139 +1,163 @@
 <!doctype html>
-<meta charset="utf-8">
+<meta charset="utf-8" />
 <title>RHRC GPU tests</title>
-<link rel="icon" href="data:,">
+<link rel="icon" href="data:," />
 <pre id="log"></pre>
 <script type="module">
-import { RHRC } from '../src/rhrc.js'
-import { WebGPURHRC } from '../src/webgpu.js'
-import { surface, scenes, pegboard, paintLayer } from '../src/scenes.js'
-import { createRasterPipeline, gpuSurface } from '../src/raster.js'
-import { energy } from './energy.js'
-import { checkBundles } from './bundles.js'
-import { checkVolume } from './volume.js'
-const log = document.querySelector('#log')
-function check(name, ok) {
-  log.textContent += (ok ? 'PASS ' : 'FAIL ') + name + '\n'
-  if (!ok) throw Error(name)
-}
-async function verify(backend) {
-  const compact = backend === 'WebGPU compact'
-  log.textContent += backend + '\n'
-  const n = 32, idx = (x, y) => 4 * (n * y + x)
-  const canvas = document.createElement('canvas')
-  const solver = backend === 'WebGL' ? new RHRC(canvas, n) : await WebGPURHRC.create(canvas,n,{compact})
-  solver.device?.pushErrorScope('validation')
-  const data = new Float32Array(n * n * 4)
-  for (const tent of [false, true]) {
-    log.textContent += 'Tent ' + tent + '\n'
-    function solve() {
-      solver.solve(data, tent)
-      return solver.read()
-    }
-    data.fill(0)
-    check('vacuum', (await solve()).every((v,i) => v === (i % 4 === 3 ? 1 : 0)))
-    data.fill(1)
-    check('white furnace', (await solve()).every((v,i) => Math.abs(v - (i % 4 === 3 ? 1 : 2*Math.PI)) < 2e-5))
-    data.fill(0)
-    data.set([1, 0, 0, 1], idx(7, 6))
-    for (let y = 0; y < n; y++) data[idx(14, y) + 3] = 1
-    const wall = await solve()
-    check('opaque barrier', wall[idx(11, 6)] > 0 && wall.every((v,i) => i%4 === 3 || (i>>2)%n <= 14 || v === 0))
-    data.fill(0)
-    data.set([1, 0, 0, 1], idx(7, 0))
-    const edge = await solve()
-    check('absorbing border', edge[idx(7, 1)] > 10 * edge[idx(7, n-1)])
-
-    // For fixed opacity the source variable is emission density sigma*S.
-    // Compare both transfers at once by separating their colour channels.
-    let maxError = 0, visible = 0
-    for (let t = 0; t < 12; t++) {
-      data.fill(0)
-      for (let i = 3; i < data.length; i += 4) data[i] = ((i * 7) % 17) / 200
-      for (let y = 9; y < 15; y++) data[idx(16, y) + 3] = 1
-      const a = idx(3+t, 3), b = idx(22, 7 + 2*t)
-      data.set([1 / -Math.log1p(-0.05), 0, 0, 0.05], a)
-      data.set([0, 1 / -Math.log1p(-0.25), 0, 0.25], b)
-      const result = await solve()
-      const pq = result[b], qp = result[a+1]
-      maxError = Math.max(maxError, Math.abs(pq-qp) / Math.max(pq, qp, 1e-7))
-      if (pq > 0) visible++
-      check('reciprocity ' + t, maxError < (compact ? 0.003 : 0.0001) && result.every(v => Number.isFinite(v) && v >= 0))
-    }
-    check('nonzero transfers', visible >= 6)
-    log.textContent += 'Max relative difference ' + maxError + '\n'
+  import { RHRC } from '../src/2d/rhrc.js'
+  import { WebGPURHRC } from '../src/2d/webgpu.js'
+  import { surface, scenes, pegboard, paintLayer } from '../src/2d/scenes.js'
+  import { createRasterPipeline, gpuSurface } from '../src/2d/raster.js'
+  import { energy } from './energy.js'
+  import { checkBundles } from './bundles.js'
+  import { checkVolume } from './volume.js'
+  const log = document.querySelector('#log')
+  function check(name, ok) {
+    log.textContent += (ok ? 'PASS ' : 'FAIL ') + name + '\n'
+    if (!ok) throw Error(name)
   }
-  solver.resize(8)
-  const small = new Float32Array(8*8*4)
-  small.set([1,0,0,1], 4*9)
-  small.set([0.5,0,0,1], 4*55)
-  small.set([0,0,0,1], 4*28)
-  for (const tent of [false, true]) {
-    solver.solve(small, tent)
-    const result = await solver.read()
-    for (const probe of [0, 12, 24, 35, 50, 62]) {
-      const E = value => energy(small, 8, tent, 4*probe, value)
-      const expected = (E(1) - E(-1)) / 4
-      check('energy derivative ' + probe + ', tent=' + tent, Math.abs(expected - result[4*probe]) < (compact ? 0.001 : 1e-6))
-    }
-  }
-  solver.resize(64)
-  solver.solve(new Float32Array(64*64*4))
-  solver.display()
-  await solver.read()
-  check('resize and display', solver.gl ? solver.gl.getError() === solver.gl.NO_ERROR : !await solver.device.popErrorScope())
-  solver.dispose()
-}
-
-async function compare(n) {
-  log.textContent += 'Scene comparison ' + n + ' × ' + n + '\n'
-  const gl = new RHRC(document.createElement('canvas'), n)
-  const gpu = await WebGPURHRC.create(document.createElement('canvas'), n)
-  const raster = gpuSurface(gpu, await createRasterPipeline(gpu.device))
-  const brush = paintLayer(n, [
-    { points: [[44, 61]], radius: 7, material: [3, 1, 0, 1] },
-    { points: [[60, 66]], radius: 6, material: [0, 0, 0, 1] },
-    { points: [[80, 80]], radius: 20, material: [0.3, 0, 1, 0.05] },
-  ])
-  const grid = surface(n)
-  for (const [name, render] of Object.entries({ ...scenes, Pegboard: pegboard() })) {
-    grid.clear()
-    raster.clear()
-    render(grid,0)
-    render(raster,0)
-    const paint = name === 'Empty' ? brush : null
-    paint?.composite(grid)
-    for (const tent of [false,true]) {
-      gl.solve(grid.data, tent)
-      const encoder = gpu.device.createCommandEncoder()
-      raster.encode(encoder, paint)
-      gpu.encode(encoder, tent)
-      gpu.device.queue.submit([encoder.finish()])
-      const reference = gl.read(), result = await gpu.read()
-      let error = 0, power = 0
-      for (let i = 0; i < result.length; i++) {
-        if (i % 4 === 3 || grid.data[i - i%4 + 3] === 1) continue
-        error += (result[i] - reference[i])**2
-        power += reference[i]**2
+  async function verify(backend) {
+    const compact = backend === 'WebGPU compact'
+    log.textContent += backend + '\n'
+    const n = 32,
+      idx = (x, y) => 4 * (n * y + x)
+    const canvas = document.createElement('canvas')
+    const solver = backend === 'WebGL' ? new RHRC(canvas, n) : await WebGPURHRC.create(canvas, n, { compact })
+    solver.device?.pushErrorScope('validation')
+    const data = new Float32Array(n * n * 4)
+    for (const tent of [false, true]) {
+      log.textContent += 'Tent ' + tent + '\n'
+      function solve() {
+        solver.solve(data, tent)
+        return solver.read()
       }
-      const relative = Math.sqrt(error / power)
-      check(name + ' tent=' + tent + ' relative RMS ' + relative.toPrecision(3), relative < 0.003)
+      data.fill(0)
+      check(
+        'vacuum',
+        (await solve()).every((v, i) => v === (i % 4 === 3 ? 1 : 0)),
+      )
+      data.fill(1)
+      check(
+        'white furnace',
+        (await solve()).every((v, i) => Math.abs(v - (i % 4 === 3 ? 1 : 2 * Math.PI)) < 2e-5),
+      )
+      data.fill(0)
+      data.set([1, 0, 0, 1], idx(7, 6))
+      for (let y = 0; y < n; y++) data[idx(14, y) + 3] = 1
+      const wall = await solve()
+      check(
+        'opaque barrier',
+        wall[idx(11, 6)] > 0 && wall.every((v, i) => i % 4 === 3 || (i >> 2) % n <= 14 || v === 0),
+      )
+      data.fill(0)
+      data.set([1, 0, 0, 1], idx(7, 0))
+      const edge = await solve()
+      check('absorbing border', edge[idx(7, 1)] > 10 * edge[idx(7, n - 1)])
+
+      // For fixed opacity the source variable is emission density sigma*S.
+      // Compare both transfers at once by separating their colour channels.
+      let maxError = 0,
+        visible = 0
+      for (let t = 0; t < 12; t++) {
+        data.fill(0)
+        for (let i = 3; i < data.length; i += 4) data[i] = ((i * 7) % 17) / 200
+        for (let y = 9; y < 15; y++) data[idx(16, y) + 3] = 1
+        const a = idx(3 + t, 3),
+          b = idx(22, 7 + 2 * t)
+        data.set([1 / -Math.log1p(-0.05), 0, 0, 0.05], a)
+        data.set([0, 1 / -Math.log1p(-0.25), 0, 0.25], b)
+        const result = await solve()
+        const pq = result[b],
+          qp = result[a + 1]
+        maxError = Math.max(maxError, Math.abs(pq - qp) / Math.max(pq, qp, 1e-7))
+        if (pq > 0) visible++
+        check(
+          'reciprocity ' + t,
+          maxError < (compact ? 0.003 : 0.0001) && result.every(v => Number.isFinite(v) && v >= 0),
+        )
+      }
+      check('nonzero transfers', visible >= 6)
+      log.textContent += 'Max relative difference ' + maxError + '\n'
     }
+    solver.resize(8)
+    const small = new Float32Array(8 * 8 * 4)
+    small.set([1, 0, 0, 1], 4 * 9)
+    small.set([0.5, 0, 0, 1], 4 * 55)
+    small.set([0, 0, 0, 1], 4 * 28)
+    for (const tent of [false, true]) {
+      solver.solve(small, tent)
+      const result = await solver.read()
+      for (const probe of [0, 12, 24, 35, 50, 62]) {
+        const E = value => energy(small, 8, tent, 4 * probe, value)
+        const expected = (E(1) - E(-1)) / 4
+        check(
+          'energy derivative ' + probe + ', tent=' + tent,
+          Math.abs(expected - result[4 * probe]) < (compact ? 0.001 : 1e-6),
+        )
+      }
+    }
+    solver.resize(64)
+    solver.solve(new Float32Array(64 * 64 * 4))
+    solver.display()
+    await solver.read()
+    check(
+      'resize and display',
+      solver.gl ? solver.gl.getError() === solver.gl.NO_ERROR : !(await solver.device.popErrorScope()),
+    )
+    solver.dispose()
   }
-  raster.dispose()
-  gpu.dispose()
-  gl.dispose()
-}
 
-await verify('WebGL')
-if (await navigator.gpu?.requestAdapter()) {
-  await verify('WebGPU full')
-  await verify('WebGPU compact')
-  await compare(256)
-  await compare(512)
-  await checkBundles(check)
-  await checkVolume(check)
-} else log.textContent += 'SKIP WebGPU unsupported\n'
+  async function compare(n) {
+    log.textContent += 'Scene comparison ' + n + ' × ' + n + '\n'
+    const gl = new RHRC(document.createElement('canvas'), n)
+    const gpu = await WebGPURHRC.create(document.createElement('canvas'), n)
+    const raster = gpuSurface(gpu, await createRasterPipeline(gpu.device))
+    const brush = paintLayer(n, [
+      { points: [[44, 61]], radius: 7, material: [3, 1, 0, 1] },
+      { points: [[60, 66]], radius: 6, material: [0, 0, 0, 1] },
+      { points: [[80, 80]], radius: 20, material: [0.3, 0, 1, 0.05] },
+    ])
+    const grid = surface(n)
+    for (const [name, render] of Object.entries({ ...scenes, Pegboard: pegboard() })) {
+      grid.clear()
+      raster.clear()
+      render(grid, 0)
+      render(raster, 0)
+      const paint = name === 'Empty' ? brush : null
+      paint?.composite(grid)
+      for (const tent of [false, true]) {
+        gl.solve(grid.data, tent)
+        const encoder = gpu.device.createCommandEncoder()
+        raster.encode(encoder, paint)
+        gpu.encode(encoder, tent)
+        gpu.device.queue.submit([encoder.finish()])
+        const reference = gl.read(),
+          result = await gpu.read()
+        let error = 0,
+          power = 0
+        for (let i = 0; i < result.length; i++) {
+          if (i % 4 === 3 || grid.data[i - (i % 4) + 3] === 1) continue
+          error += (result[i] - reference[i]) ** 2
+          power += reference[i] ** 2
+        }
+        const relative = Math.sqrt(error / power)
+        check(name + ' tent=' + tent + ' relative RMS ' + relative.toPrecision(3), relative < 0.003)
+      }
+    }
+    raster.dispose()
+    gpu.dispose()
+    gl.dispose()
+  }
 
-log.textContent += 'Done'
+  await verify('WebGL')
+  if (await navigator.gpu?.requestAdapter()) {
+    await verify('WebGPU full')
+    await verify('WebGPU compact')
+    await compare(256)
+    await compare(512)
+    await checkBundles(check)
+    await checkVolume(check)
+  } else log.textContent += 'SKIP WebGPU unsupported\n'
+
+  log.textContent += 'Done'
 </script>
