@@ -3,7 +3,7 @@
 import { cubeDirections, directions } from './sweep.js'
 
 export function coneDirections(order) {
-  if (order === 2) return cubeDirections([[0.43, 1]])
+  if (order === 2) return directions(1)
   if (order === 4) return directions(2)
   return cubeDirections([
     [0.1, 0.25],

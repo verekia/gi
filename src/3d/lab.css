@@ -529,7 +529,7 @@
 }
 
 .lab .comparison {
-  width: min(1250px, 96vw);
+  width: min(1480px, 96vw);
   padding: 0 22px 18px;
   font-size: 14px;
   line-height: 1.4;
@@ -566,26 +566,12 @@
   tbody button {
     width: 100%;
     height: auto;
-    justify-content: space-between;
+    justify-content: flex-start;
     font-weight: 600;
     white-space: nowrap;
     padding: 10px 6px;
-    i,
-    svg {
-      width: 15px;
-      height: 15px;
-    }
-    i:last-child {
-      display: none;
-    }
     &[aria-current='true'] {
       color: var(--accent);
-      i:first-child {
-        display: none;
-      }
-      i:last-child {
-        display: block;
-      }
     }
   }
   .conditions {
@@ -640,6 +626,46 @@
   [data-cost='high'] {
     color: #ff7878;
   }
+  .fidelity {
+    text-align: right;
+    white-space: nowrap;
+    font-variant-numeric: tabular-nums;
+    strong {
+      color: #9bc9ff;
+    }
+    small {
+      color: var(--muted);
+      font-size: 11px;
+      margin-left: 2px;
+    }
+  }
+  .feature-key {
+    margin-bottom: 9px;
+  }
+  .feature {
+    text-align: center;
+    font-size: 12px;
+    white-space: nowrap;
+  }
+  .feature-value {
+    display: inline-flex;
+    align-items: center;
+    gap: 4px;
+    vertical-align: middle;
+    font-variant-numeric: tabular-nums;
+    i {
+      display: flex;
+    }
+    svg {
+      stroke-width: 2.4;
+    }
+    [data-icon='close'] {
+      color: #ff7878;
+    }
+    [data-icon='check'] {
+      color: #68dba6;
+    }
+  }
   .frame .amount {
     font-weight: 600;
   }
@@ -672,7 +698,15 @@
     color: var(--muted);
     margin-top: 6px;
   }
-  @media (max-width: 1030px) {
+  @media (min-width: 1151px) and (max-width: 1380px) {
+    padding-inline: 14px;
+    font-size: 13px;
+    th,
+    td {
+      padding-inline: 6px;
+    }
+  }
+  @media (max-width: 1150px) {
     padding: 0 12px 14px;
     max-height: 94dvh;
     font-size: 13px;
@@ -710,10 +744,21 @@
     td {
       padding: 0;
     }
-    tbody th,
+    tbody th {
+      grid-column: span 7;
+    }
+    .fidelity {
+      grid-column: span 5;
+      align-self: center;
+      .metric-label {
+        display: inline;
+        margin-right: 5px;
+      }
+    }
     .references {
       grid-column: 1/-1;
     }
+    .feature,
     .metric {
       grid-column: span 3;
       text-align: left;
@@ -725,6 +770,12 @@
       color: var(--muted);
       font-size: 11px;
     }
+    .feature {
+      white-space: normal;
+      .metric-label {
+        max-width: 6.5em;
+      }
+    }
     .amount {
       font-size: 12px;
     }
@@ -732,6 +783,15 @@
       .metric-label,
       .metric small {
         font-size: 10px;
+      }
+      .feature-value {
+        gap: 2px;
+        font-size: 10px;
+        i,
+        svg {
+          width: 14px;
+          height: 14px;
+        }
       }
       .amount {
         font-size: 11px;

@@ -80,16 +80,43 @@ export const solvers = [
 
 // Citadel, Game, 128 lamps. See the reproducible benchmark in src/3d/README.md.
 export const citadelBenchmarks = {
-  sweep: { ms: 2.03, ram: 6.03, vram: 35.03 },
-  hybrid: { ms: 4.92, ram: 6.29, vram: 72.05 },
-  cones: { ms: 0.85, ram: 6.03, vram: 11.31 },
-  split: { ms: 2.36, ram: 6.29, vram: 44.4 },
+  sweep: { ms: 1.57, ram: 6.03, vram: 17.03 },
+  hybrid: { ms: 4.52, ram: 6.29, vram: 54.05 },
+  cones: { ms: 0.72, ram: 6.03, vram: 11.31 },
+  split: { ms: 2.49, ram: 6.29, vram: 44.4 },
   sh: { ms: 1.57, ram: 12.78, vram: 27.34 },
-  apv: { ms: 0.72, ram: 6.29, vram: 42.76, firstFrame: 25.23, download: 159276 },
+  apv: { ms: 0.52, ram: 6.29, vram: 42.76, firstFrame: 4.65, download: 159276 },
   links: { ms: 1.51, ram: 12.78, vram: 29.95 },
   image: { ms: 2.03, ram: 0.05, vram: 6.81 },
   rhrc: { ms: 5.37, ram: 6.03, vram: 39.89 },
 }
+// RGB SSIM × 100 against the path tracer. Stairs, terraces and arches
+// use the same fixed lamps for every solver. See tests/quality3d.js.
+const fidelity: Record<(typeof solvers)[number]['id'], [number, number, number]> = {
+  sweep: [72.26, 69.47, 69.77],
+  hybrid: [89.23, 87.68, 82.74],
+  cones: [70.28, 68.97, 66.52],
+  split: [87.73, 81.55, 79.74],
+  sh: [87.99, 87.54, 83.56],
+  apv: [89.79, 88.75, 83.26],
+  links: [87.95, 87.44, 84.27],
+  image: [67.57, 67.14, 65.91],
+  rhrc: [73.56, 71.76, 70.66],
+}
+
+function Fidelity({ solver }: { solver: (typeof solvers)[number]['id'] }) {
+  const views = fidelity[solver]
+  const score = Math.round(views.reduce((sum, x) => sum + x, 0) / views.length)
+  const [stairs, terraces, arches] = views.map(Math.round)
+  return (
+    <td className="fidelity" title={`Stairs ${stairs} · Terraces ${terraces} · Arches ${arches}`}>
+      <span className="metric-label">Fidelity</span>
+      <strong>{score}</strong>
+      <small>/100</small>
+    </td>
+  )
+}
+
 const limits = {
   frame: { name: 'GPU', low: 2, medium: 4, unit: 'ms' },
   ram: { name: 'RAM', low: 4, medium: 8, unit: 'MiB' },
@@ -117,6 +144,48 @@ function Metric({ topic, value, fixed = false }: { topic: Topic; value: number; 
   )
 }
 
+// Direct lamp visibility in the measured Citadel configuration.
+// Other methods still attenuate light as it travels through voxels.
+const shadowDescriptions = {
+  Mesh: 'Shadow maps for every lamp',
+  Grid: 'Each lamp is tested against a shared grid',
+  '64/128': 'Mesh shadow maps for 64 lamps, soft voxel shadows for the other 64',
+  Soft: 'Soft voxel shadows only for lamps',
+}
+const lampShadows: Record<(typeof solvers)[number]['id'], keyof typeof shadowDescriptions> = {
+  sweep: 'Soft',
+  cones: 'Soft',
+  rhrc: 'Soft',
+  image: 'Soft',
+  hybrid: 'Mesh',
+  split: '64/128',
+  sh: 'Grid',
+  apv: 'Mesh',
+  links: 'Grid',
+}
+
+function Feature({
+  label,
+  enabled,
+  detail,
+  description = label + (enabled ? ' supported' : ' unavailable'),
+}: {
+  label: string
+  enabled: boolean
+  detail?: string
+  description?: string
+}) {
+  return (
+    <td className="feature">
+      <span className="metric-label">{label}</span>
+      <span className="feature-value" role="img" aria-label={description} title={description}>
+        <i data-icon={enabled ? 'check' : 'close'} />
+        {detail}
+      </span>
+    </td>
+  )
+}
+
 export function SolverComparison() {
   return (
     <dialog className="guide comparison" id="comparison" aria-labelledby="comparison-title">
@@ -128,13 +197,20 @@ export function SolverComparison() {
       </form>
       <p className="conditions">
         <span>
-          <strong>Citadel</strong> · 128 lights · 1280 × 720 · Game · 32³ · Apple M3
+          <strong>Citadel</strong> · 128 lights · Game · 32³ · GPU timing at 1280 × 720 on Apple M3
         </span>
         <span className="cost-key">
           <span data-cost="low">Low cost</span>
           <span data-cost="medium">Medium</span>
           <span data-cost="high">High</span>
         </span>
+      </p>
+      <p className="feature-key">
+        <strong>Fidelity</strong> compares three still views with path tracing. Higher is closer. Treat a one-point
+        difference as a tie.
+        <br />
+        All methods cast sun shadows. A check under <strong>Direct shadows</strong> means the solver tests lamps
+        individually. An X means it relies on softer voxel shadows.
       </p>
       <table aria-labelledby="comparison-title">
         <caption>
@@ -144,6 +220,9 @@ export function SolverComparison() {
         <thead>
           <tr>
             <th scope="col">Solver</th>
+            <th scope="col" className="fidelity">
+              Fidelity ↑
+            </th>
             <th scope="col" className="metric">
               GPU frame
             </th>
@@ -156,6 +235,26 @@ export function SolverComparison() {
             <th scope="col" className="metric">
               GI file
             </th>
+            <th scope="col" className="feature">
+              Direct
+              <br />
+              shadows
+            </th>
+            <th scope="col" className="feature">
+              Moving
+              <br />
+              lamps
+            </th>
+            <th scope="col" className="feature">
+              Offscreen
+              <br />
+              bounce
+            </th>
+            <th scope="col" className="feature">
+              Sponza
+              <br />
+              &amp; Bistro
+            </th>
             <th scope="col">Strength</th>
             <th scope="col">Trade-off</th>
             <th scope="col">Related work</th>
@@ -164,19 +263,28 @@ export function SolverComparison() {
         <tbody>
           {solvers.map(solver => {
             const { ms, ram, vram } = citadelBenchmarks[solver.id]
+            const shadows = lampShadows[solver.id]
             return (
               <tr key={solver.id}>
                 <th scope="row">
                   <button type="button" data-solver={solver.id}>
                     {solver.name}
-                    <i data-icon="right" />
-                    <i data-icon="check" />
                   </button>
                 </th>
+                <Fidelity solver={solver.id} />
                 <Metric topic="frame" value={ms} fixed={solver.id === 'apv'} />
                 <Metric topic="ram" value={ram} />
                 <Metric topic="vram" value={vram} />
                 <Metric topic="file" value={solver.id === 'apv' ? citadelBenchmarks.apv.download / 1024 : 0} />
+                <Feature
+                  label="Direct shadows"
+                  enabled={shadows !== 'Soft'}
+                  detail={shadows === 'Soft' ? undefined : shadows}
+                  description={shadowDescriptions[shadows]}
+                />
+                <Feature label="Moving lamps" enabled={solver.id !== 'apv'} />
+                <Feature label="Offscreen bounce" enabled={solver.id !== 'image'} />
+                <Feature label="Sponza & Bistro" enabled={solver.id !== 'links' && solver.id !== 'image'} />
                 <td className="strength">{solver.strength}</td>
                 <td className="weakness">{solver.weakness}</td>
                 <td className="references">
@@ -197,7 +305,30 @@ export function SolverComparison() {
       </p>
       <details>
         <summary>How we measured and rated each method</summary>
-        <p>The colors show cost for this test. A slash means no download. Results will vary by device.</p>
+        <p>
+          <strong>Fidelity</strong> measures how closely lighting matches the path tracer in three Citadel views. We
+          fixed all 128 lamps so Baked APV could use the same lighting. Each reference used 2,048 samples per pixel at
+          192 × 144 with one diffuse bounce. Sunlight, ambient lighting, fog, bloom and extra AO were off.
+        </p>
+        <p>
+          We compare local brightness, contrast and detail in each color channel using{' '}
+          <a href="https://ece.uwaterloo.ca/~z70wang/publications/ssim.pdf" target="_blank" rel="noopener noreferrer">
+            structural similarity (SSIM)
+          </a>
+          . The score is the average across channels and views, multiplied by 100. A perfect match scores 100. Scores
+          can change with the scene and camera. This test does not measure flicker or motion.
+        </p>
+        <p>
+          A green check means supported, a red X means unsupported and a gray slash means the column does not apply.
+          Offscreen bounce means a surface can reflect light even when the camera cannot see it. Image sweep only
+          gathers bounce from visible surfaces. Baked APV stores bounce for fixed lamps.
+        </p>
+        <p>
+          Mesh uses a shadow map for each lamp. Grid tests the light path against a shared 3D grid. Live SH and Surface
+          links can also use mesh maps. Split uses mesh maps for 64 of 128 lamps here. You can change that budget in
+          Citadel. Only Split supports the moving ferry in Harbor.
+        </p>
+        <p>The number colors show cost for this test. Results will vary by device.</p>
         <ul className="cutoffs">
           {Object.values(limits).map(({ name, low, medium, unit }) => (
             <li key={name}>

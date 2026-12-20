@@ -244,6 +244,20 @@ async function checkGameInput(device, kernels, algorithm, check) {
   const open = await volume.read()
   const probe = (i + 25 * n * n) * 24 + 3
   check('3D same-frame response to moving geometry', closed[probe] === 0 && open[probe] > 0)
+  if (algorithm === 'sweep') {
+    // Every direction sees unit radiance. Losing or double-counting a
+    // scratch batch changes the integral even if the lobes stay symmetric.
+    const center = i + plane
+    cells.fill(1)
+    cells.fill(0, 4 * center, 4 * center + 4)
+    device.queue.writeBuffer(volume.cells, 0, cells)
+    const field = await solve(false, false, false)
+    check(
+      'Sweep integrates all Game batches',
+      field.slice(24 * center, 24 * (center + 1)).every((v, k) => Math.abs(v - Math.PI * (k % 4 === 3 ? 4 : 1)) < 0.02),
+    )
+    check('Sweep Game volume fits in 13 MiB', volume.bytes < 13 * 2 ** 20)
+  }
   emit.dispose()
   volume.dispose()
 }

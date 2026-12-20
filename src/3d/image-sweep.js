@@ -1,5 +1,5 @@
 import { solarFlux, sunColor } from './sun.js'
-import { directions } from './sweep.js'
+import { directions, receiverOffset } from './sweep.js'
 import { lightTypes, maxLights } from './lights.js'
 
 // The alpha channel of the position buffer holds a 10-bit octahedral
@@ -64,7 +64,7 @@ struct RGB { r:atomic<u32>, g:atomic<u32>, b:atomic<u32> }
 
 fn coords(id:u32)->vec2u {return vec2u(id%p.width,id/p.width);}
 fn receiver(s:vec4f)->vec3f {
-  return clamp(s.xyz*(f32(p.n)/lights.info.y)+.6*decodeNormal(s.w)-.5,vec3f(0),vec3f(f32(p.n-1)));
+  return clamp(s.xyz*(f32(p.n)/lights.info.y)+${receiverOffset}*decodeNormal(s.w)-.5,vec3f(0),vec3f(f32(p.n-1)));
 }
 fn lower(q:vec3f)->vec3u {return min(vec3u(q),vec3u(p.n-2));}
 

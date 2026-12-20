@@ -89,7 +89,7 @@ test('Both sweeps recover more of a distant lamp at the same ray count', () => {
   }
 })
 
-for (const order of [2, 4, 6]) {
+for (const order of [1, 2, 4, 6]) {
   test('3D sweep integrates a sphere at order ' + order, () => {
     const rows = directions(order)
     assert.equal(rows.length, 24 * order ** 2)
@@ -108,7 +108,7 @@ for (const order of [2, 4, 6]) {
     }
     assert.ok(Math.abs(total - 4 * Math.PI) < 1e-10)
     assert.ok(moment.every(x => Math.abs(x) < 1e-10))
-    assert.ok(face.every(x => Math.abs(x - Math.PI) < 0.02))
+    assert.ok(face.every(x => Math.abs(x - Math.PI) < (order === 1 ? 1e-10 : 0.02)))
   })
 }
 

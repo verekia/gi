@@ -27,7 +27,17 @@ const rules = {
 // over [0,1] unchanged. See compareDistance in tests/benchmark3d.js.
 const warp = { 2: 0.86, 4: 0.73, 6: 0.55 }
 
+// Normal offset in cells, shared by the volume and screen receivers.
+export const receiverOffset = 0.125
+
+// The scalar bounce only needs the integral over incident directions.
+// One ray per octant per major axis can also give the exact cosine
+// integral π for a constant sky on all six faces. By symmetry this
+// requires (1+2s)/sqrt(1+2s²) = 3/2. Take the root in [0,1].
+const cosineSlope = 4 - Math.sqrt(13.5)
+
 export function directions(order) {
+  if (order === 1) return cubeDirections([[cosineSlope, 1]])
   const angle = warp[order]
   const scale = 1 / Math.tan(angle)
   const nodes = rules[order].map(([t, w]) => {
@@ -155,7 +165,10 @@ fn gather(@builtin(global_invocation_id) id:vec3u) {
 export function scheduleSweep(volume, order, reflected, alloc, step) {
   const { device, n, cells, field } = volume
   const { STORAGE, UNIFORM, COPY_DST } = GPUBufferUsage
-  const batch = 96
+  // A 24-ray slab is 6 MiB at 32³. Gather accumulates in f32 across
+  // slabs and clamps only at the end, including for signed quadrature.
+  // Higher orders benefit from fewer dispatches and field reloads.
+  const batch = order === 2 && n === 32 ? 24 : 96
   const scratch = alloc('Sweep incident RGB', batch * n ** 3 * 8)
   const tables = new Map()
   function schedule(source, k, diffuse) {
@@ -177,6 +190,8 @@ export function scheduleSweep(volume, order, reflected, alloc, step) {
     return steps
   }
   volume.steps = schedule(cells, order, false)
-  volume.prepass = schedule(cells, Math.max(2, order - 2), true)
+  // Keep custom integration rules on their existing orders.
+  const firstOrder = order === 2 && volume.quadrature === directions ? 1 : Math.max(2, order - 2)
+  volume.prepass = schedule(cells, firstOrder, true)
   volume.indirect = schedule(reflected, order, false)
 }

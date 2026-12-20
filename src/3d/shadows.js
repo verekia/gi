@@ -160,7 +160,10 @@ fn visible(delta:vec3f,n:vec3f,index:u32,contact:vec3f)->f32{
     let x=mix(start,lamp,(f32(k)+.5)/8.);
     occlusion=max(occlusion,textureSampleLevel(density,filtering,x/sources.info.y,0.).r);
   }
-  return 1.-smoothstep(.1,.9,occlusion);
+  // Half coverage is the reconstructed face of an opaque wall. With
+  // only eight taps the ray can graze that face without ever sampling
+  // the interior. Fade across the outer half-cell and stop at the face.
+  return 1.-smoothstep(0.,.5,occlusion);
 }
 `
 const surfaceLighting = `

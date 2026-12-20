@@ -1,5 +1,6 @@
 import { expect, test } from 'bun:test'
 import { qualityMetrics } from './quality3d.js'
+import { rgbSSIM } from './ssim.js'
 import { buildScene } from '../src/3d/scene.js'
 import { adaptiveScore, shadowMask } from '../src/3d/lights.js'
 import { camera } from '../src/3d/render.js'
@@ -54,6 +55,26 @@ test('Reference error ignores alpha, distinguishes bias from flicker and checks 
   expect(qualityMetrics([[50, 50, 50, 0]], [gray(50)]).mae).toBe(0)
   expect(() => qualityMetrics([], [])).toThrow()
   expect(() => qualityMetrics([gray(1)], [[1, 2]])).toThrow()
+})
+
+test('RGB SSIM agrees with the constant-color formula and ignores alpha', () => {
+  const a = new Uint8ClampedArray(12 * 13 * 4).fill(80)
+  const b = a.slice()
+  for (let i = 3; i < b.length; i += 4) b[i] = 255
+  expect(rgbSSIM(a, b, 12)).toBeCloseTo(1, 10)
+  for (let i = 0; i < b.length; i += 4) b[i] = 160
+  const c1 = (255 * 0.01) ** 2
+  expect(rgbSSIM(a, b, 12)).toBeCloseTo((2 + (2 * 80 * 160 + c1) / (80 ** 2 + 160 ** 2 + c1)) / 3, 10)
+  expect(() => rgbSSIM(a, b.slice(1), 12)).toThrow()
+  expect(() => rgbSSIM(a, b, 10)).toThrow()
+})
+
+test('RGB SSIM distinguishes opposite patterns with the same mean and contrast', () => {
+  const a = Uint8ClampedArray.from({ length: 16 * 16 * 4 }, (_, i) => (Math.floor(i / 4) % 2 ? 220 : 20))
+  const b = a.map(x => 240 - x)
+  expect(rgbSSIM(a, a, 16)).toBeCloseTo(1, 10)
+  expect(rgbSSIM(a, b, 16)).toBeLessThan(0)
+  expect(rgbSSIM(a, b, 16)).toBeCloseTo(rgbSSIM(b, a, 16), 10)
 })
 
 test('Harbor animates a rigid suffix without altering the static ray geometry', () => {

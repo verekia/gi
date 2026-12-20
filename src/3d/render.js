@@ -5,6 +5,7 @@ import { probePipelines } from './probes.js'
 import { materialPipelines } from './pbr.js'
 import { linkPipelines } from './links.js'
 import { cachePipeline, cachedLighting, directLighting, shadowPipelines, Shadows } from './shadows.js'
+import { receiverOffset } from './sweep.js'
 import { imageLighting } from './image-sweep.js'
 import { sphere } from './scene.js'
 import { layout, coordinates, loadVisibility } from './mesh-ao.js'
@@ -15,8 +16,8 @@ const volumeLighting = `fn sampleFace(p:vec3f, face:i32) -> vec3f {
 }
 fn lighting(p:vec3f, n:vec3f) -> vec3f {
   if(textureDimensions(light).x==1u){return vec3f(0);}
-  let halfTexel = 0.5/v.params.x;
-  let uv = clamp(p/sources.info.y+n*halfTexel*1.2,vec3f(halfTexel),vec3f(1-halfTexel));
+  let halfTexel = 0.5/f32(textureDimensions(light).x);
+  let uv = clamp(p/sources.info.y+n*v.params.x,vec3f(halfTexel),vec3f(1-halfTexel));
   // Probe atlases pack one L1 vector per colour into three Z slabs.
   if(textureDimensions(light).z==3u*textureDimensions(light).x){
     let basis=vec4f(1.,n);
@@ -531,6 +532,12 @@ export class Renderer {
       this.scene = scene
       this.map = null
     }
+    // Sweep and RHRC store incoming light even inside solid cells.
+    // A large normal offset moves the lookup past nearby blockers.
+    // Cones have wider footprints. Probes and bounce-only fields still
+    // need the original clearance to avoid sampling inside walls.
+    this.receiverOffset = volume.hybrid ? 0.6 : receiverOffset
+    if (volume.cones) this.receiverOffset = volume.order === 2 ? 0.4 : 0.6
     this.image = scene.columns ? volume : null
     this.sources = sources
     if (this.image) this.image.setScene(scene, sources, this.options)
@@ -714,6 +721,7 @@ export class Renderer {
     ]
     uniforms[3] = Number(enableAO) // eye.w is unused by geometry
     uniforms[15] = Number(smoothBloom)
+    uniforms[16] = this.receiverOffset / settings[0]
     this.device.queue.writeBuffer(this.options, 0, new Float32Array(uniforms))
     if (this.image) {
       this.staticSun?.encode(encoder, this.mesh, this.scene.sun)

@@ -103,19 +103,23 @@ A fixed angular grid can miss small faraway sources or produce bands as lights m
 
 Sweep RC is the default. Try [Sweep RC at Quality](https://gi.verekia.com/?solver=sweep&mode=quality). Switching solvers keeps the camera, materials, emitters and display settings.
 
-[sweep.js](sweep.js) extends the straight/diagonal interpolation in [Jason’s Radiance Sweeping explainer](https://jason.today/src-explainer) to four upstream voxels per slice. The 3D extension splits each of six cube faces into four slope-sign regions. The 24 regions cover eight octants. Small, distant lamps near a grid axis can fall between rays. Both sweeps now place more directions near those axes. The ray counts, storage and shader passes stay the same.
+[sweep.js](sweep.js) extends the straight/diagonal interpolation in [Jason’s Radiance Sweeping explainer](https://jason.today/src-explainer) to four upstream voxels per slice. The 3D extension splits each of six cube faces into four slope-sign regions. The 24 regions cover eight octants. Small, distant lamps near a grid axis can fall between rays. Both sweeps place more directions near those axes.
 
 Each region starts with a product of Gauss–Legendre nodes on [0,1]². For each slope we map t to tan(at)/tan(a) and multiply its weight by the derivative a(1 + tan²(at))/tan(a). We chose a = 0.86, 0.73 and 0.55 radians for orders 2, 4 and 6 from the distance tests below. The cube projection adds a factor of (1 + u² + v²)⁻³ᐟ². The resulting weights are positive and normalized to 4π. We build the table once per order at setup.
 
-Each workgroup follows one direction through all slices. Its two alternating planes of packed RGB occupy 16 KiB of shared memory. Each cell records the arriving radiance before adding its own emission and attenuating the beam. The projection combines up to 96 directions at a time into the same six lobes and fluence used by RHRC. More directions require more dispatches while keeping scratch space fixed. Complexity is proportional to the number of directions times N³. A single workgroup covers a whole slice, so this implementation tops out at 32³.
+Each workgroup follows one direction through all slices. Its two alternating planes of packed RGB occupy 16 KiB of shared memory. Each cell records the arriving radiance before adding its own emission and attenuating the beam. The projection accumulates the six lobes and fluence in 32-bit floats. Game at 32³ processes 24 directions at a time, so its temporary buffer uses 6 MiB. Smaller grids and the higher presets use batches of 96 to limit dispatch overhead. Complexity is proportional to the number of directions times N³. A single workgroup covers a whole slice, so this implementation tops out at 32³.
+
+**Why 24 directions can be enough for a bounce.** A wall only needs the total incoming light before reflecting it equally in every direction. In Game we trace one ray per slope-sign region for that first pass. For a ray proportional to (1, s, s), symmetry gives an average absolute component of (1 + 2s) / (3√(1 + 2s²)). Setting this to ½ gives s = 4 − √13.5. With equal weights, all six faces then integrate a constant sky to π. This also sets the directions of the Game cones. A small, bright source can still fall between rays. Sweep keeps all 96 directions for its final pass.
+
+**Where to read the light.** Sweep RC, Image sweep and RHRC sample ⅛ of a cell outside the mesh. They store the light arriving at a cell before it absorbs anything, so the previous 0.6-cell offset could move a sample beyond a nearby blocker. Game cones use 0.4 cells for their wider beams. Hybrid sweep and probe lookups keep 0.6.
 
 | Sweep preset | Directions | Bounce prepass |  Direct | With bounce | Memory |
 | ------------ | ---------: | -------------: | ------: | ----------: | -----: |
-| Game         |         96 |             96 | 0.98 ms |     1.64 ms | 30 MiB |
+| Game         |         96 |             24 | 0.92 ms |     1.05 ms | 12 MiB |
 | Quality      |        384 |             96 | 3.60 ms |     4.00 ms | 30 MiB |
 | Full         |        864 |            384 | 7.54 ms |     9.44 ms | 30 MiB |
 
-These are medians of 18 warmed GPU solves at 32³ on the M3 in Chrome. In the same run RHRC took 5.18, 9.44 and 31.85 ms with bounce. The preset names describe different workloads. In separate four-second 1920 × 1080 runs with moving lights, camera motion, bounce, SSAO and bloom, all three sweep presets averaged 59.8–59.9 completed frames/s. The 95th percentile from queue submission to completion was 9.9, 14.8 and 16.2 ms respectively. These short runs measure this scene and display, without a game's other workloads.
+These are medians of 18 warmed GPU solves at 32³ on the M3 in Chrome. We retested Game after changing the prepass. In the earlier test RHRC took 5.18, 9.44 and 31.85 ms with bounce. The preset names describe different workloads. In separate four-second 1920 × 1080 runs with moving lights, camera motion, bounce, SSAO and bloom, all three sweep presets averaged 59.8–59.9 completed frames/s. The 95th percentile from queue submission to completion was 9.9, 14.8 and 16.2 ms respectively. These short runs measure this scene and display, without a game's other workloads.
 
 ### Citadel comparison
 
@@ -123,7 +127,7 @@ On an Apple M3 in Chrome, the 32³ Lantern citadel with its first 128 lamps gave
 
 | Preset  | Sweep RC direct | RHRC direct | Sweep RC with bounce | RHRC with bounce |
 | ------- | --------------: | ----------: | -------------------: | ---------------: |
-| Game    |         0.98 ms |     4.06 ms |              1.97 ms |          6.03 ms |
+| Game    |         0.98 ms |     4.06 ms |              1.31 ms |          6.03 ms |
 | Quality |         4.13 ms |     8.65 ms |              4.59 ms |         12.06 ms |
 | Full    |         9.63 ms |    19.46 ms |             12.19 ms |         37.95 ms |
 
@@ -180,7 +184,7 @@ For a stress test we placed a white 16 × 16 emitter 15 cells above a receiver i
 
 With voxel cones, [light injection](lights.js) writes all lamps to one grid and the remaining lamps to a second grid, reusing the existing bounce buffer. The bounce sees every lamp. The second grid keeps only the remaining direct light and reflections from solid cells. The two grids track opacity independently so overlapping lamps keep their own contributions. The same selection mask drives shadow draws and direct shading. Turning off bounce skips the cone work when every lamp has a shadow map.
 
-At 32³, the Game cone volume uses about 6.29 MiB against Sweep's 30 MiB. Directional cones use about 7.72 MiB. Split still allocates Hybrid's full Citadel depth atlas (about 24 MiB) and surface cache, and shares its [CPU cleanup pass](#hybrid-mesh-preparation). Lowering the budget saves draws and shading work. It leaves the atlas size unchanged.
+At 32³, the Game cone volume uses about 6.29 MiB against Game Sweep's 12 MiB. Directional cones use about 7.72 MiB. Split still allocates Hybrid's full Citadel depth atlas (about 24 MiB) and surface cache, and shares its [CPU cleanup pass](#hybrid-mesh-preparation). Lowering the budget saves draws and shading work. It leaves the atlas size unchanged.
 
 ### Short comparisons on Apple M3
 
@@ -227,9 +231,58 @@ Open `/harbor/` and change **Time of day**. This 96-unit scene uses Split with t
 
 Only the ferry's vertex range changes each frame. Lamp caster lists cover its entire path. Direct shadows track the current triangles. The bounce pass samples the current direct lighting and uses upward rays that escape the scene to estimate sky visibility. It conservatively refreshes the scheduled groups throughout the harbor. Bounce connections use the static mesh, so the ferry receives approximate bounce from its setup pose and cannot block or reflect indirect paths. **Trace frame** freezes the actual ferry geometry and traces its shadow and bounce. Harbor has no baked APV or mesh AO file.
 
+### Fidelity in Compare methods
+
+The dialog reports **still-image fidelity** for three Citadel views. We keep the 128 lamps at their original positions so the shipped Baked APV can take part. All nine methods use Game, 32³, one diffuse bounce and the same camera and exposure as the path tracer. Split uses 64 mesh shadows. Live SH and Surface links use shared grid visibility. We compare the lighting-only view with no ambient lighting, sun, bloom, fog, lamp markers or extra AO. Each view is 192 × 144, including the Image sweep light image. The separate GPU timing run uses 1280 × 720.
+
+| Method         | Stairs | Terraces | Arches | Fidelity |
+| -------------- | -----: | -------: | -----: | -------: |
+| Sweep RC       |  72.26 |    69.47 |  69.77 |       71 |
+| Hybrid sweep   |  89.23 |    87.68 |  82.74 |       87 |
+| Voxel cones    |  70.28 |    68.97 |  66.52 |       69 |
+| Split lighting |  87.73 |    81.55 |  79.74 |       83 |
+| Live SH probes |  87.99 |    87.54 |  83.56 |       86 |
+| Baked APV      |  89.79 |    88.75 |  83.26 |       87 |
+| Surface links  |  87.95 |    87.44 |  84.27 |       87 |
+| Image sweep    |  67.57 |    67.14 |  65.91 |       67 |
+| Reciprocal HRC |  73.56 |    71.76 |  70.66 |       72 |
+
+Each entry is 100 times the [structural similarity index](https://ece.uwaterloo.ca/~z70wang/publications/ssim.pdf) averaged over the three displayed RGB channels. [The implementation](../../tests/ssim.js) uses all complete 11 × 11 Gaussian windows with σ = 1.5, K1 = 0.01 and K2 = 0.03 after tone mapping. We average the three views equally and round to the nearest point. Identical images score 100. The score describes similarity, so 80 points does not mean that 80% of the light is physically correct.
+
+The [reference](reference.js) traces triangles at 2,048 samples per pixel. Raising the reference from 1,024 to 2,048 samples changed the three-view averages by 0.53 to 0.73 points. Treat one-point gaps cautiously. This benchmark includes direct shadows, indirect light and sampling differences at geometry edges. It says nothing about flicker, other levels or changing lights. The sequence test below measures changes between frames.
+
+To reproduce a single view, run `bun run test:gpu`, open `http://127.0.0.1:4173/tests/` and run the following in the console. Repeat with `terraces` and `arches`. The benchmark reuses one reference for all nine solvers in each view.
+
+```js
+const { fidelityView } = await import('./quality3d.js')
+console.table(await fidelityView('stairs'))
+```
+
+### Optimization results
+
+We ran the same Citadel comparison before and after the changes, reversing the solver order on the second of three runs. Timings cover the whole GPU frame with moving lights and camera. Fidelity uses the three fixed views above. Values below keep two decimals to show small differences. The reference still has sampling noise.
+
+| Game at 32³    | GPU ms before → after | Fidelity before → after |
+| -------------- | --------------------: | ----------------------: |
+| Sweep RC       |           1.97 → 1.57 |           67.79 → 70.50 |
+| Hybrid sweep   |           5.18 → 4.52 |           86.61 → 86.55 |
+| Voxel cones    |           0.72 → 0.72 |           66.82 → 68.59 |
+| Split lighting |           2.49 → 2.49 |           81.96 → 83.01 |
+| Live SH probes |           1.57 → 1.57 |           84.36 → 86.36 |
+| Baked APV      |           0.52 → 0.52 |           87.27 → 87.27 |
+| Surface links  |           1.57 → 1.51 |           84.73 → 86.55 |
+| Image sweep    |           2.03 → 2.03 |           63.13 → 66.87 |
+| Reciprocal HRC |           5.37 → 5.37 |           70.05 → 71.99 |
+
+Sweep and Hybrid each save 18 MiB. Using the smaller batches for Quality and Full slowed both down, so they keep their original batch size. The Surface links timing difference is one timer increment. Treat it as noise. Baked APV serves as an unchanged control.
+
+We also tested three cameras we had kept out of tuning. Run `fidelityView('side', 256)`, then repeat with `overhead` and `overview`. The average change was +2.64 for Image sweep, +1.59 for Sweep RC, +1.33 for Live SH, +1.21 for RHRC, +1.20 for Voxel cones, +1.18 for Surface links, +0.62 for Split and +0.07 for Hybrid. APV was unchanged. These shorter runs have noisier references. Compare the changes within this test only.
+
+For motion we ran `qualitySequence` for four moving-light frames per scene at 128 × 96 and 32 samples per pixel. In Citadel, mean absolute RGB error fell from 23.69 to 21.47 for Sweep, 12.98 to 11.89 for Live SH and 12.99 to 11.94 for Surface links. In the room, Sweep went from 8.93 to 8.03. Voxel cones were mixed there. Mean error rose from 11.69 to 11.88 while RMS fell from 27.82 to 27.51. The largest change in frame-to-frame error across the seven world-space methods was under 0.01 RGB levels. Image sweep and fixed APV were excluded from the motion check.
+
 ### Quality against triangle paths
 
-[Quality sequence](../../tests/quality3d.js) compares six 128 × 96 frames with moving lights from a fixed camera. Both sides use one bounce, the lighting-only view, identical exposure and no ambient, bloom, lamp meshes or extra AO. The reference uses 32 samples per pixel, reusing random sequences between frames to reduce noise in differences. Lower is better for all columns. Values are displayed RGB levels out of 255.
+The earlier [quality sequence](../../tests/quality3d.js) compares six 128 × 96 frames with moving lights from a fixed camera. Both sides use one bounce, the lighting-only view, identical exposure and no ambient, bloom, lamp meshes or extra AO. The reference uses 32 samples per pixel, reusing random sequences between frames to reduce noise in differences. Lower is better for all columns. Values are displayed RGB levels out of 255.
 
 | Scene and method                           | Mean absolute error |   RMS | Dark excess | Frame change error |
 | ------------------------------------------ | ------------------: | ----: | ----------: | -----------------: |
@@ -391,7 +444,7 @@ The question behind this experiment is how much work can be shared between lamps
 3. When a lamp moves, [update direct lighting](shadows.js) on the surfaces, including those outside the camera view. Each probe follows its saved addresses to collect reflected light in six directions. Eight interleaved ray patterns give adjacent probes different views. A filter weights the center twice and each unobstructed axial neighbor once. Six short rays at setup determine which neighbors can exchange light.
 4. For multiple bounces each link also stores the nearest probe outside the hit and the dominant direction of the surface normal. Starting from zero each frame, each pass computes `B_next = T(D + B_previous / π)`, where D is current direct light and T gathers reflected light over the saved paths. Each pass replaces the previous estimate. This allows all four bounces to respond immediately when a lamp turns off.
 
-**Shared grid** tests every locally relevant lamp against one 192³ occupancy texture made from the scene solids. It uses the maximum of eight trilinear samples along the segment to the lamp. This keeps the cost per test fixed and avoids a shadow atlas and temporal smoothing. Thin railings or stairs can fall between samples. **Mesh maps** uses Hybrid's depth maps and short history for direct light while keeping the same bounce algorithm. The **Voxels** view shows the coarse scene grid, separate from the 192³ shadow texture.
+**Shared grid** tests every locally relevant lamp against one 192³ occupancy texture made from the scene solids. It uses the maximum of eight trilinear samples along the segment to the lamp. At a flat wall the reconstructed occupancy reaches 50% at the face. We fade from clear to fully blocked by that point. This catches paths that reach the wall without sampling deep inside it. A thin wall can still fall entirely between taps. This keeps the cost per test fixed and avoids a shadow atlas and temporal smoothing. Thin railings or stairs can fall between samples. **Mesh maps** uses Hybrid's depth maps and short history for direct light while keeping the same bounce algorithm. The **Voxels** view shows the coarse scene grid, separate from the 192³ shadow texture.
 
 Both modes assume static diffuse surfaces. Changes to geometry, reflectance, ray count, grid resolution or shadow mode require new links. Camera motion and light edits do not. The neighbor filter respects walls, but the final interpolation between probes can still leak through them. Multiple bounces use a nearby probe and a single direction at each hit, so fine color detail can wash out.
 
@@ -526,7 +579,7 @@ In paired close-up runs, generalizing the filter added about 0.46 ms at 128 lamp
 
 [Try the Citadel with 256 lights](https://gi.verekia.com/?solver=image&count=256&ao=horizon) or choose **Solver → Image sweep**. Pause the lights, zoom in on the stairs, then switch **Occlusion** between Horizon and Solver only. Toggle **Screen bounce** separately to see the color reflected by nearby visible surfaces.
 
-[Image sweep](image-sweep.js) uses the same world-space directions and interpolation as Sweep RC. The change is where radiance is stored. The original sweep streams two planes but saves incident radiance for every voxel in batches of 96 directions. That scratch buffer alone uses 24 MiB at 32³. The new path has no dense 3D arrays, probe volume or 3D texture.
+[Image sweep](image-sweep.js) uses the same world-space directions and interpolation as Sweep RC. The change is where radiance is stored. Sweep RC saves incident radiance for every voxel in batches. At 32³ this takes 6 MiB of scratch space in Game and 24 MiB in Quality and Full. Image sweep has no dense 3D arrays, probe volume or 3D texture.
 
 1. The mesh draw records visible positions, octahedral normals, albedo and depth in a 2D light image. Three lists group pixel IDs by the adjacent pair of sweep planes needed along each axis.
 2. Each direction streams two planes through 16 KiB of workgroup memory. [Vertical solid intervals](columns.js) and lamp lists per XZ column provide opacity and emission on demand. Lamps and walls behind the camera still affect direct light. The demo supports up to eight solid intervals per column and 16 or 32 slices.
@@ -536,6 +589,8 @@ In paired close-up runs, generalizing the filter added about 0.46 ms at 128 lamp
 Direct lighting retains coarse-grid blur, missed thin barriers and angular sampling errors. Screen bounce is a short-range approximation to one reflection. Both it and Horizon can lose detail at silhouettes, behind objects and at screen edges. The volume solvers support a second world-space solve and camera-independent reuse. The Voxels debug draw is available only for those solvers.
 
 With P light-image pixels, N slices and D directions, persistent solver storage is O(P + N² + D) for the demo's bounded column lists. The estimate counts 48 bytes per pixel plus GPU tables, excludes shared display targets, mesh and lamp uniforms, and assumes four bytes per depth sample. Actual allocation can vary with driver padding. Work still includes D × N³ world steps and up to D × P receiver evaluations. The current workgroup layout caps N at 32. At 16³, the original Sweep RC uses about 3.8 MiB and can be smaller than Image sweep.
+
+These historical frame rates were measured before the smaller Sweep batches and the receiver offset change.
 
 | Citadel, 32 slices   | Light image | Solver storage | Completed FPS | Queue time, p95 |
 | -------------------- | ----------: | -------------: | ------------: | --------------: |
