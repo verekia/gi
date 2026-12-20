@@ -7,7 +7,8 @@ import { Volume, createKernels, sampling } from './volume.js'
 import { LightPass } from './lights.js'
 
 const $ = s => document.querySelector(s)
-const canvas = $('canvas')
+const canvas = $('#stage canvas')
+const preview = $('#lightPreview')
 const params = new URLSearchParams(location.search)
 const mode = $('#mode')
 const algorithm = $('#solver')
@@ -37,7 +38,7 @@ function imageControls(useDefault) {
   if (image && useDefault && $('#ao').value === 'solver') $('#ao').value = 'horizon'
   $('#view option[value="2"]').disabled = image
   if (image && $('#view').value === '2') $('#view').value = '0'
-  $('#imageRow').hidden = $('#memory').hidden = !image
+  $('#imageRow').hidden = preview.hidden = $('#memory').hidden = !image
   $('#bounceLabel').textContent = image ? 'Screen bounce' : 'Diffuse bounce'
   $('#gridLabel').textContent = image ? 'Sweep slices' : 'Light grid'
   for (const option of $('#grid').options)
@@ -566,6 +567,10 @@ function interaction() {
     icon($('#expand i'), document.fullscreenElement ? 'shrink' : 'expand'),
   )
   new ResizeObserver(() => redraw()).observe(canvas)
+  new IntersectionObserver(([entry]) => {
+    renderer.showPreview = entry.isIntersecting
+    if (entry.isIntersecting) redraw()
+  }).observe(preview)
 }
 
 async function init() {
@@ -579,7 +584,7 @@ async function init() {
   if (timing) timer = gpuTimer()
   kernels = await createKernels(device)
   sources = await LightPass.create(device)
-  renderer = await Renderer.create(device, canvas)
+  renderer = await Renderer.create(device, canvas, preview)
   if (algorithm.value === 'image') [imageReady] = await Promise.all([imageKernels(device), renderer.prepareImage()])
   build(true)
   interaction()
@@ -587,6 +592,5 @@ async function init() {
   $('main').inert = false
 }
 $('#info').addEventListener('click', () => dialog.showModal())
-$('#close').addEventListener('click', () => dialog.close())
 $('main').inert = true
 init().catch(fail)

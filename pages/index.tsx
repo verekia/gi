@@ -1,4 +1,5 @@
 import { useEffect } from 'react'
+import { Guide } from '../src/Guide'
 import { Header } from '../src/Header'
 
 export default function Lab() {
@@ -154,6 +155,7 @@ export default function Lab() {
                 <i data-icon="down" />
               </div>
             </div>
+            <canvas id="lightPreview" hidden aria-label="Live light image before surface colors and bloom" />
             <output id="memory" hidden></output>
             <label className="row">
               <span id="bounceLabel">Diffuse bounce</span>
@@ -192,70 +194,130 @@ export default function Lab() {
           </section>
         </aside>
       </main>
-      <dialog>
-        <div className="row">
-          <h2>3D lighting</h2>
-          <button id="close" aria-label="Close">
-            <i data-icon="close" />
-          </button>
-        </div>
+      <Guide>
         <p>
-          <strong>Sweep RC</strong> adapts{' '}
+          Look at the floor under an arch. Which lamps can reach it? How much light comes from the walls around it? The{' '}
+          <strong>Solver</strong> menu gives you three ways to work that out.
+        </p>
+        <h3>Sweep RC</h3>
+        <p>
+          Imagine cutting the scene into thin slices. For each direction, light passes from one slice to the next. Lamps
+          add light and walls block it. Repeating the sweep from many angles gives each spot a mix of light from all
+          around it.
+        </p>
+        <h3>Reciprocal HRC</h3>
+        <p>
+          Start with short rays between neighbors. Join them into longer paths, then follow the same paths back to share
+          the light with each spot. “Reciprocal” means a path lets the same fraction of light through in either
+          direction.
+        </p>
+        <h3>Image sweep</h3>
+        <p>
+          The first two methods save lighting throughout the scene. Image sweep still accounts for lamps and walls
+          behind you, but saves light only where the camera can see a surface. That can save memory. Moving the camera
+          means doing the work again.
+        </p>
+        <p className="try">
+          <strong>Try it</strong> Pause the lights, choose <strong>Lighting only</strong> and switch solvers. With the
+          surface colors and sky light gone, compare the shadows under the arches.
+        </p>
+        <details>
+          <summary>Light grid, sweep slices and views</summary>
+          <p>
+            A voxel is a tiny box in a 3D grid. Choose <strong>Voxels</strong> to see the boxes the solver uses for
+            walls and floors. A thin wall can fall between boxes and let light through. <strong>Fine</strong> uses
+            smaller boxes than <strong>Fast</strong> and takes more work.
+          </p>
+          <p>
+            In Image sweep, <strong>Sweep slices</strong> sets the grid detail. <strong>Light image</strong> sets the
+            longest side of the picture that stores the lighting. The preview shows the light reaching each surface
+            before the renderer adds the surface color, sky light and bloom. Lower the resolution to save memory at the
+            cost of softer edges.
+          </p>
+          <p>
+            <strong>Shaded</strong> shows the finished scene. <strong>Lighting only</strong> keeps light from lamps and
+            any bounce, and hides extra contact shadows.
+          </p>
+        </details>
+        <details>
+          <summary>Ray sampling and speed</summary>
+          <p>
+            A small lamp far away can slip between two rays. If it fades or leaves streaks, change <strong>Game</strong>{' '}
+            to <strong>Quality</strong> or <strong>Full</strong> to check more directions.
+          </p>
+          <p>
+            For both sweeps, the number beside the preset counts directions. Reciprocal HRC adds directions as paths
+            grow longer. Game and Quality stop adding them early. Full keeps going.
+          </p>
+          <p>
+            <strong>ms solve</strong> measures the lighting calculation, excluding drawing. <strong>FPS</strong> counts
+            how many frames the app sends to the GPU each second.
+          </p>
+        </details>
+        <details>
+          <summary>Diffuse bounce and screen bounce</summary>
+          <p>
+            Light hitting a red wall can give the floor a red tint. <strong>Diffuse bounce</strong> treats lit surfaces
+            as new light sources and runs the solver a second time.
+          </p>
+          <p>
+            In Image sweep, <strong>Screen bounce</strong> borrows color from nearby surfaces visible on screen. Turn
+            away from the wall and its reflection can fade. Try this in the <strong>Cornell room</strong>.
+          </p>
+        </details>
+        <details>
+          <summary>Occlusion and contact shadows</summary>
+          <p>
+            Look where a column meets the floor. Less light reaches that tight corner. Ambient occlusion (AO) helps show
+            the crease when the grid misses it.
+          </p>
+          <p>
+            <strong>Solver only</strong> keeps the shadows the lighting calculation already found.
+          </p>
+          <p>
+            <strong>Mesh AO</strong> uses a texture made in advance from the shapes of the buildings. The shadows stay
+            put as you move. Adjust <strong>AO strength</strong> if corners look too dark.
+          </p>
+          <p>
+            <strong>SSAO</strong> compares the depth of nearby pixels to spot creases. It can miss objects outside the
+            frame or darken a shadow twice.
+          </p>
+          <p>
+            <strong>Horizon</strong> is available in Image sweep. It looks outward in eight directions to see how much
+            of the view nearby surfaces block. Like SSAO, it only sees what’s on screen.
+          </p>
+        </details>
+        <details>
+          <summary>Bloom and lamp glow</summary>
+          <p>
+            Bloom spreads bright pixels into a soft halo. <strong>Fast</strong> blends smaller copies of the picture.{' '}
+            <strong>Smooth</strong> filters them once more to soften square edges. Switch it <strong>Off</strong> to see
+            how much of the glow comes from the effect.
+          </p>
+        </details>
+        <details>
+          <summary>Camera and light controls</summary>
+          <p>
+            Drag to orbit, Shift-drag to pan, and scroll or pinch to zoom. The arrow keys rotate the view. Press + or −
+            to zoom and Space to pause or resume the lights.
+          </p>
+          <p>
+            In <strong>Lantern citadel</strong>, choose a lamp under <strong>Edit light</strong> to change its color,
+            height or power. In the other scenes you can also drag a lamp directly.
+          </p>
+        </details>
+        <p className="source">
+          Explore the original ideas in{' '}
           <a href="https://jason.today/src-explainer" target="_blank" rel="noopener">
-            Jason’s 2D sweep
+            Jason McGhee’s 2D sweep
           </a>{' '}
-          to three dimensions. Each slice gets light from four neighbors on the previous slice. The number next to each
-          preset counts directions. Try Quality or Full when small, distant lights fade or form streaks.
+          and{' '}
+          <a href="https://orionreed.github.io/radiance/reciprocal-hrc/" target="_blank" rel="noopener">
+            Orion Reed’s Reciprocal HRC demo
+          </a>
+          .
         </p>
-        <p>
-          <strong>Reciprocal HRC</strong> lights a cube of voxels. For each of the three axes, it joins short rays into
-          longer paths with two independent slopes. It returns incoming light along the same paths with the same
-          weights.
-        </p>
-        <p>
-          In Reciprocal HRC, <strong>Game</strong> uses a fixed set of directions beyond four voxels and a cheaper first
-          pass for diffuse bounce. <strong>Quality</strong> uses more directions. <strong>Full</strong> refines them at
-          every level. Fewer directions can cause bands or miss small, distant lights. All modes update the entire grid
-          when lights move.
-        </p>
-        <p>
-          Both volume solvers store six directional measurements per voxel. <strong>Diffuse bounce</strong> runs a
-          second solve with lit solids acting as new sources. <strong>Voxels</strong> shows the solid grid. Moving the
-          camera reuses the solved field.
-        </p>
-        <p>
-          <strong>Image sweep</strong> traces through the world two slices at a time and stores lighting only for
-          visible surfaces. Off-screen lamps and walls still affect direct light. The solve runs again when you move the
-          camera. <strong>Light image</strong> sets the longest side in pixels. Smaller images save memory and soften
-          fine details.
-        </p>
-        <p>
-          In Image sweep, <strong>Horizon</strong> darkens contacts and <strong>Screen bounce</strong> reflects light
-          from nearby surfaces. Both use visible geometry and can fade at screen edges. Choose{' '}
-          <strong>Solver only</strong> to turn off contact shading. <strong>Lighting only</strong> removes material
-          color, contact shading and sky fill in every solver.
-        </p>
-        <p>
-          <strong>Solver only</strong> uses the shadows already present in the voxel lighting.{' '}
-          <strong>Solver + Mesh AO</strong> adds contact shading baked from the static triangles, including surfaces
-          outside the camera view. Use AO strength to adjust it in Shaded view. <strong>Solver + SSAO</strong> adds
-          screen-space contact shadows for visible details smaller than a voxel. This can darken edges twice. Lighting
-          only always skips SSAO.
-        </p>
-        <p>
-          <strong>Smooth bloom</strong> adds a quarter-resolution filtering pass to soften square halos around bright
-          lights. Fast uses the original filter. Off skips all bloom passes.
-        </p>
-        <p>
-          The grid is coarse, so thin features can disappear and light can bleed near edges. The timing shows the most
-          recent lighting solve, excluding drawing.
-        </p>
-        <p>
-          Lights start moving automatically. Press Space to pause or resume. In Lantern citadel, use Edit light in the
-          side panel to adjust a lamp. In the other scenes you can also drag an orb. Drag to orbit, Shift-drag to pan
-          and pinch or scroll to zoom. The arrow keys orbit and + and − zoom.
-        </p>
-      </dialog>
+      </Guide>
     </div>
   )
 }

@@ -441,44 +441,6 @@
   .switch input:checked::before {
     transform: translateX(14px);
   }
-  dialog {
-    width: min(90vw, 520px);
-    background: var(--panel);
-    border: 1px solid var(--edge);
-    border-radius: 16px;
-    padding: 28px;
-    line-height: 1.55;
-  }
-  dialog::backdrop {
-    background: #000a;
-  }
-  dialog form {
-    float: right;
-  }
-  dialog h2 {
-    font-size: 20px;
-  }
-  dialog h3 {
-    font-size: 15px;
-  }
-  dialog p {
-    color: #c2c3cb;
-  }
-  a {
-    color: var(--accent);
-  }
-  .keys {
-    font-size: 12px;
-    margin: 24px 0;
-  }
-  kbd {
-    background: #303136;
-    border-radius: 4px;
-    padding: 4px 6px;
-  }
-  kbd + kbd {
-    margin-left: 8px;
-  }
   @media (max-height: 800px) {
     & {
       --pad: 15px;
@@ -550,7 +512,7 @@
       height: 27px;
     }
   }
-  @media (max-width: 510px) {
+  @media (max-width: 560px) {
     #info {
       font-size: 0;
       gap: 0;

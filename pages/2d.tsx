@@ -1,4 +1,5 @@
 import { useEffect } from 'react'
+import { Guide } from '../src/Guide'
 import { Header } from '../src/Header'
 
 export default function Playground() {
@@ -155,42 +156,80 @@ export default function Playground() {
           </section>
         </aside>
       </main>
-      <dialog>
-        <form method="dialog">
-          <button className="quiet" aria-label="Close">
-            <i data-icon="close" />
-          </button>
-        </form>
-        <h2>How it works</h2>
+      <Guide>
         <p>
-          Drag to paint a light, a wall or glowing fog. Right-drag to erase. Set fog brightness to zero to absorb light
-          without emitting any. Pick <b>Empty</b> to start from scratch.
+          Choose <strong>Empty</strong> and paint a light. Draw a wall across its glow, then erase a small gap. The
+          bright shape on the far side shows which paths light can take through the opening.
         </p>
-        <h3>Reciprocal Holographic Radiance Cascades</h3>
+        <h3>Reciprocal HRC</h3>
         <p>
-          Each cell stores a color, brightness and opacity. Short rays merge into longer ones, keeping the light that
-          leaves each end and the fraction that passes through.
+          Each square in the picture can give off light, let it pass or block it. The solver starts with short rays
+          between neighboring squares. It joins those rays into longer paths, keeping track of the light that gets
+          through.
         </p>
         <p>
-          The solver weights the longest rays by the angles they cover. It then reverses the merges to gather incoming
-          light. With opacity held fixed, a unit of emission travels equally well from A to B and from B to A.
+          It then follows those paths back to work out how much light reaches each square. “Reciprocal” means that if
+          half the light gets through a patch of fog in one direction, half gets through on the way back too.
         </p>
-        <p>
-          Try <b>Pixel light</b> in <b>Banded</b> view. Switch the tent filter off and on to see how blending nearby
-          paths reduces spokes along particular slopes.
+        <p className="try">
+          <strong>Try it</strong> Choose <strong>Pixel light</strong> and switch the display to <strong>Banded</strong>.
+          Toggle <strong>Tent filter</strong> and watch the spokes around the light. The filter blends nearby ray paths
+          to smooth them out.
         </p>
-        <p>
-          At <b>1024 × 1024</b>, WebGPU offers two sampling modes. <b>Grouped</b> traces short paths at every pixel and
-          groups parallel rays over longer distances. This can soften shadows or change brightness near edges.{' '}
-          <b>Full</b> uses the original sampling at every level and needs more GPU time and memory.
+        <details>
+          <summary>Light, walls and fog</summary>
+          <p>
+            <strong>Light</strong> shines in the color you pick. A <strong>Wall</strong> blocks the rays that hit it.{' '}
+            <strong>Fog</strong> lets some light through and can glow on its own.
+          </p>
+          <p>
+            Set fog <strong>Brightness</strong> to zero and paint over a light’s glow. Raise <strong>Opacity</strong>{' '}
+            for the next stroke to absorb more light.
+          </p>
+        </details>
+        <details>
+          <summary>Resolution and ray sampling</summary>
+          <p>
+            Higher resolution divides the same scene into smaller squares, so it can capture finer gaps and shadows. It
+            also takes more time and memory.
+          </p>
+          <p>
+            At <strong>1024 × 1024</strong> on WebGPU, <strong>Grouped</strong> keeps nearby rays separate and combines
+            parallel rays over longer distances. It’s faster but can soften shadows. <strong>Full</strong> keeps the
+            rays separate for more detail.
+          </p>
+        </details>
+        <details>
+          <summary>Display and exposure</summary>
+          <p>
+            <strong>Tone mapped</strong> fits dim shadows and bright lights on the same screen. <strong>Banded</strong>{' '}
+            gives similar brightness levels the same color so small changes stand out.
+          </p>
+          <p>
+            <strong>Materials</strong> marks lights in red, walls in blue and fog with a blue tint.{' '}
+            <strong>Exposure</strong> changes how bright the picture looks. Raise it by 1 EV to double the brightness
+            before the display compresses it.
+          </p>
+        </details>
+        <details>
+          <summary>Painting, playback and export</summary>
+          <p>
+            Drag to paint. Right-drag or choose <strong>Erase</strong> to remove a stroke where you touch it. Press ⌘ Z
+            or Ctrl Z to undo the last stroke. Changing scenes clears your drawing.
+          </p>
+          <p>
+            Press Space to pause, R to restart and clear your drawing, or F for full screen. <strong>Export PNG</strong>{' '}
+            saves the current view at the selected resolution.
+          </p>
+        </details>
+        <p className="source">
+          See{' '}
+          <a href="https://orionreed.github.io/radiance/reciprocal-hrc/" target="_blank" rel="noopener">
+            Orion Reed’s original Reciprocal HRC demo
+          </a>
+          .
         </p>
-        <p className="keys">
-          <kbd>Space</kbd> Play / pause <kbd>R</kbd> Restart <kbd>F</kbd> Full screen
-        </p>
-        <a href="https://orionreed.github.io/radiance/reciprocal-hrc/" target="_blank" rel="noopener">
-          Orion Reed’s original demo ↗
-        </a>
-      </dialog>
+      </Guide>
     </div>
   )
 }

@@ -68,6 +68,16 @@ Each workgroup follows one direction through all slices. Its two alternating pla
 
 These are medians of 18 warmed GPU solves at 32³ on the M3 in Chrome. In the same run RHRC took 5.18, 9.44 and 31.85 ms with bounce. The preset names describe different workloads. In separate four-second 1920 × 1080 runs with moving lights, camera motion, bounce, SSAO and bloom, all three sweep presets averaged 59.8–59.9 completed frames/s. The 95th percentile from queue submission to completion was 9.9, 14.8 and 16.2 ms respectively. These short runs measure this scene and display, without a game's other workloads.
 
+### Citadel comparison
+
+On an Apple M3 in Chrome, the 32³ Lantern citadel with its first 128 lamps gave these median GPU solve times over 21 measurements per configuration after four warmups. The lamps were fixed so every solver received the same input. These times exclude lamp injection, drawing and post-processing. Preset names do not guarantee equivalent image quality.
+
+| Preset  | Sweep RC direct | RHRC direct | Sweep RC with bounce | RHRC with bounce |
+| ------- | --------------: | ----------: | -------------------: | ---------------: |
+| Game    |         0.98 ms |     4.06 ms |              1.97 ms |          6.03 ms |
+| Quality |         4.13 ms |     8.65 ms |              4.59 ms |         12.06 ms |
+| Full    |         9.63 ms |    19.46 ms |             12.19 ms |         37.95 ms |
+
 ### Where the sweep loses light
 
 The vacuum test uses a single unit emitter in one corner. At each slice a slope u advances one cell with weight u and stays put with weight 1 − u. After r slices the offset has binomial weights. The CPU reference integrates those weights over 128 × 128 samples per region. The table gives relative RMS error in fluence grouped by largest coordinate offset. It isolates directional sampling error. Spatial blur from repeated interpolation is present in both the solution and the reference.
@@ -152,4 +162,9 @@ for (const mode of ['game', 'quality', 'full']) {
 }
 console.table(await compare3d('sweep'))
 console.table(await compareDistance())
+for (const mode of ['game', 'quality', 'full']) {
+  for (const algorithm of ['sweep', 'rhrc']) {
+    for (const bounce of [false, true]) console.table(await benchmark3d(32, bounce, 21, mode, algorithm, 'citadel'))
+  }
+}
 ```

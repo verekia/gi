@@ -217,6 +217,12 @@ fn film(x:vec3f) -> vec3f {
   let a = x*(2.51*x+.03)/(x*(2.43*x+.59)+.14);
   return pow(clamp(a,vec3f(0),vec3f(1)),vec3f(1.0/2.2));
 }
+// Display the resolved RGB at its native resolution. Alpha stores
+// separate horizon visibility, not transparency.
+@fragment fn previewLight(i:Screen) -> @location(0) vec4f {
+  let light = textureLoad(tex,vec2i(i.clip.xy),0).rgb;
+  return vec4f(film(light*options[4].y),1);
+}
 @fragment fn compose(i:Screen) -> @location(0) vec4f {
   let settings = options[4];
   let pixel = textureLoad(tex,vec2i(i.clip.xy),0);
@@ -272,10 +278,11 @@ export function camera(yaw, pitch, distance, aspect, target = [16, 7.3, 16]) {
 }
 
 export class Renderer {
-  static async create(device, canvas) {
+  static async create(device, canvas, previewCanvas) {
     const renderer = new Renderer()
     renderer.device = device
     renderer.canvas = canvas
+    renderer.previewCanvas = previewCanvas
     const format = navigator.gpu.getPreferredCanvasFormat()
     renderer.context = canvas.getContext('webgpu')
     renderer.context.configure({ device, format, alphaMode: 'opaque' })
@@ -311,12 +318,14 @@ export class Renderer {
     renderer.prepareImage = async () => {
       if (renderer.imageDraw) return
       const image = device.createShaderModule({ code: geometry(true) })
-      const [draw, mapped] = await Promise.all([
+      const [draw, mapped, preview] = await Promise.all([
         pipeline('vertex', 'material', meshBuffers, image),
         pipeline('mapped', 'mappedMaterial', uvBuffers, image),
+        previewCanvas && fullscreen('previewLight', format),
       ])
       renderer.imageDraw = draw
       renderer.imageMapped = mapped
+      renderer.previewPipeline = preview
     }
     renderer.reduce = await fullscreen('reduce', hdr)
     renderer.smooth = await fullscreen('smoothBloom', hdr)
@@ -364,6 +373,23 @@ export class Renderer {
     this.resources = [{ buffer: this.options }, view, this.sampler, { buffer: this.sources.lights }]
     this.group = this.bind(this.image ? this.imageDraw : this.draw, ...this.resources, null, this.image?.surface)
     if (this.map) this.map.group = this.mapGroup(this.map.texture)
+    if (this.image && this.previewCanvas) {
+      const canvas = this.previewCanvas
+      canvas.width = this.image.width
+      canvas.height = this.image.height
+      if (!this.previewContext) {
+        this.previewContext = canvas.getContext('webgpu')
+        this.previewContext.configure({
+          device: this.device,
+          format: navigator.gpu.getPreferredCanvasFormat(),
+          alphaMode: 'opaque',
+        })
+      }
+      this.previewGroup = this.bind(this.previewPipeline, view, null, null, { buffer: this.options })
+    } else if (this.previewContext) {
+      this.previewContext.unconfigure()
+      this.previewContext = this.previewGroup = null
+    }
   }
 
   mapGroup(texture) {
@@ -489,6 +515,8 @@ export class Renderer {
       pass.draw(3)
       pass.end()
     }
+    if (this.showPreview && this.previewContext && !document.fullscreenElement)
+      post(this.previewContext.getCurrentTexture().createView(), this.previewPipeline, this.previewGroup)
     if (enableAO) post(this.occlusion, this.ao, this.aoGroup)
     if (settings[3] > 0) {
       this.blur.forEach((g, i) => post(this.mips[i + 1], this.reduce, g))

@@ -1,3 +1,4 @@
+import { lanterns } from '../src/3d/citadel.js'
 import { LightPass } from '../src/3d/lights.js'
 import { directions } from '../src/3d/sweep.js'
 import { buildScene } from '../src/3d/scene.js'
@@ -5,17 +6,34 @@ import { Volume, createKernels, sampling } from '../src/3d/volume.js'
 
 // Time the light field (including the optional bounce and texture write)
 // with no mesh drawing, display synchronization or CPU readback in the loop.
-export async function benchmark3d(n = 32, bounce = true, samples = 20, mode = 'full', algorithm = 'rhrc') {
+export async function benchmark3d(
+  n = 32,
+  bounce = true,
+  samples = 20,
+  mode = 'full',
+  algorithm = 'rhrc',
+  sceneName = 'arcade',
+) {
   const adapter = await navigator.gpu.requestAdapter({ powerPreference: 'high-performance' })
   if (!adapter?.features.has('timestamp-query')) throw Error('GPU timestamps unavailable')
   const device = await adapter.requestDevice({ requiredFeatures: ['timestamp-query'] })
   try {
     const volume = new Volume(device, await createKernels(device), n, sampling(mode, n, algorithm))
-    const scene = buildScene('arcade', n)
-    scene.update([
-      { position: [11.3, 6.1, 16], radius: 1.15, color: [32, 5, 0.35] },
-      { position: [23, 11.2, 17.7], radius: 1.05, color: [0.25, 9, 32] },
-    ])
+    if (sceneName !== 'arcade' && sceneName !== 'citadel') throw RangeError('Choose arcade or citadel')
+    const scene = buildScene(sceneName, n)
+    const lights =
+      sceneName === 'citadel'
+        ? lanterns()
+            .slice(0, 128)
+            .map(lamp => ({
+              ...lamp,
+              color: lamp.hex.match(/[0-9a-f]{2}/gi).map(c => (parseInt(c, 16) / 255) ** 2.2 * lamp.power),
+            }))
+        : [
+            { position: [11.3, 6.1, 16], radius: 1.15, color: [32, 5, 0.35] },
+            { position: [23, 11.2, 17.7], radius: 1.05, color: [0.25, 9, 32] },
+          ]
+    scene.update(lights)
     const warmup = device.createCommandEncoder()
     for (let i = 0; i < 4; i++) volume.encode(warmup, scene, bounce)
     device.queue.submit([warmup.finish()])
@@ -42,6 +60,7 @@ export async function benchmark3d(n = 32, bounce = true, samples = 20, mode = 'f
     )
     copy.unmap()
     return {
+      scene: sceneName,
       n,
       mode,
       algorithm,
