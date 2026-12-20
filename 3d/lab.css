@@ -71,6 +71,7 @@ dialog { background:#1c1e23; border:1px solid #41434b; border-radius:15px; paddi
 dialog::backdrop { background:#000a }
 dialog button { width:30px; height:30px }
 dialog p { color:#c9cbd1; margin:14px 0 0 }
+@media(max-width:1120px) { #panHint { display:none } }
 @media(max-width:960px) { #hint { display:none } }
 @media(max-width:760px) {
   header { height:58px; padding:0 14px; gap:8px }

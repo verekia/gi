@@ -82,6 +82,35 @@ struct Screen { @builtin(position) clip:vec4f, @location(0) uv:vec2f }
   return 0.25*(textureSampleLevel(tex,linearSampler,u+d,0)+textureSampleLevel(tex,linearSampler,u-d,0)+
     textureSampleLevel(tex,linearSampler,u+vec2f(d.x,-d.y),0)+textureSampleLevel(tex,linearSampler,u+vec2f(-d.x,d.y),0));
 }
+// A cubic B-spline has four weights on each axis. Pair neighboring
+// weights so hardware bilinear interpolation evaluates the 4x4 kernel
+// in four reads. Use actual mip dimensions for odd-sized viewports.
+fn softLevel(uv:vec2f, level:i32) -> vec3f {
+  let size = vec2f(textureDimensions(tex,level));
+  let p = uv*size-.5;
+  let f = fract(p);
+  let g = 1-f;
+  let w0 = g*g*g/6;
+  let w1 = (4-6*f*f+3*f*f*f)/6;
+  let w2 = (4-6*g*g+3*g*g*g)/6;
+  let w3 = f*f*f/6;
+  let a = w0+w1;
+  let b = w2+w3;
+  let lo = (floor(p)+.5-w0/a)/size;
+  let hi = (floor(p)+1.5+w3/b)/size;
+  let lod = f32(level);
+  let top = mix(textureSampleLevel(tex,linearSampler,lo,lod).rgb,
+                textureSampleLevel(tex,linearSampler,vec2f(hi.x,lo.y),lod).rgb,b.x);
+  let bottom = mix(textureSampleLevel(tex,linearSampler,vec2f(lo.x,hi.y),lod).rgb,
+                   textureSampleLevel(tex,linearSampler,hi,lod).rgb,b.x);
+  return mix(top,bottom,b.y);
+}
+
+// The view begins at mip 3. Mip 2 is free once downsampling finishes.
+@fragment fn smoothBloom(i:Screen) -> @location(0) vec4f {
+  return vec4f(.11*softLevel(i.uv,0)+.12*softLevel(i.uv,1)+
+               .15*softLevel(i.uv,2)+.16*softLevel(i.uv,3),1);
+}
 @group(0) @binding(4) var occlusion:texture_2d<f32>;
 fn zAt(p:vec2i) -> f32 {
   let size = vec2i(textureDimensions(depth));
@@ -164,7 +193,9 @@ fn film(x:vec3f) -> vec3f {
   var base = pixel.rgb;
   if (pixel.a>0 && options[0].w>0) { base *= contact(i.clip.xy); }
   var glow = vec3f(0);
-  if (settings.w>0) {
+  if (settings.w>0 && options[3].w>0) {
+    glow = textureSampleLevel(tex,linearSampler,u,2).rgb;
+  } else if (settings.w>0) {
     glow = .11*textureSampleLevel(tex,linearSampler,u,3).rgb+
              .12*textureSampleLevel(tex,linearSampler,u,4).rgb+
              .15*textureSampleLevel(tex,linearSampler,u,5).rgb+
@@ -232,6 +263,7 @@ export class Renderer {
       multisample:{count:4}
     })
     renderer.reduce=await fullscreen('reduce',hdr)
+    renderer.smooth=await fullscreen('smoothBloom',hdr)
     renderer.ao=await fullscreen('ssao','rg16float')
     renderer.compose=await fullscreen('compose',format)
     renderer.options=device.createBuffer({size:80,usage:GPUBufferUsage.UNIFORM|GPUBufferUsage.COPY_DST})
@@ -278,16 +310,18 @@ export class Renderer {
     const hdr=texture('rgba16float',1,7)
     this.mips=Array.from({length:7},(_,baseMipLevel)=>hdr.createView({baseMipLevel,mipLevelCount:1}))
     this.blur=this.mips.slice(0,-1).map(view=>this.bind(this.reduce,view,this.sampler))
+    this.smoothGroup=this.bind(this.smooth,hdr.createView({baseMipLevel:3,mipLevelCount:4}),this.sampler)
     this.occlusion=texture('rg16float',1,1,size.map(x=>Math.ceil(x/2))).createView()
     this.aoGroup=this.device.createBindGroup({layout:this.ao.getBindGroupLayout(0),entries:[
       {binding:2,resource:this.depth},{binding:3,resource:{buffer:this.options}}
     ]})
     this.final=this.bind(this.compose,hdr.createView(),this.sampler,this.depth,{buffer:this.options},this.occlusion)
   }
-  encode(encoder,view,lights,settings,ssao=true) {
+  encode(encoder,view,lights,settings,ssao=true,smoothBloom=false) {
     const enableAO=ssao && settings[2]!==1
     const uniforms=[...view.data,...settings]
     uniforms[3]=Number(enableAO) // eye.w is unused by geometry
+    uniforms[15]=Number(smoothBloom)
     this.device.queue.writeBuffer(this.options,0,new Float32Array(uniforms))
     const main=encoder.beginRenderPass({
       colorAttachments:[{view:this.msaa,resolveTarget:this.mips[0],clearValue:[0,0,0,0],loadOp:'clear',storeOp:'discard'}],
@@ -310,7 +344,10 @@ export class Renderer {
       pass.end()
     }
     if (enableAO) post(this.occlusion,this.ao,this.aoGroup)
-    if (settings[3]>0) this.blur.forEach((g,i)=>post(this.mips[i+1],this.reduce,g))
+    if (settings[3]>0) {
+      this.blur.forEach((g,i)=>post(this.mips[i+1],this.reduce,g))
+      if (smoothBloom) post(this.mips[2],this.smooth,this.smoothGroup)
+    }
     post(this.context.getCurrentTexture().createView(),this.compose,this.final)
   }
 }

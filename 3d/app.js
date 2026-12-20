@@ -10,7 +10,7 @@ const canvas = $('canvas')
 const params=new URLSearchParams(location.search)
 const mode=$('#mode')
 const algorithm=$('#solver')
-const presets=[mode,algorithm,$('#grid'),$('#scene')]
+const presets=[mode,algorithm,$('#grid'),$('#scene'),$('#bloom')]
 if(params.get('count')) $('#count').value=params.get('count')
 function updateURL() {
   const url=new URL(location.href)
@@ -116,7 +116,9 @@ function frame(time) {
     if(stamp) timer.end(encoder)
     dirty=false
   }
-  renderer.encode(encoder,view,lights,[solver.n,isCity() ? .44 : 1,+$('#view').value,$('#bloom').checked ? .34 : 0],$('#ssao').checked)
+  const bloom=$('#bloom').value
+  renderer.encode(encoder,view,lights,[solver.n,isCity() ? .44 : 1,+$('#view').value,
+    bloom==='off'?0:.34],$('#ssao').checked,bloom==='smooth')
   device.queue.submit([encoder.finish()])
   if(stamp) timer.read(solver).catch(fail)
   queued++
@@ -185,6 +187,7 @@ function build(reset) {
     selected=0
     elapsed=0
     $('#many').hidden=!isCity()
+    $('#panHint').hidden=!isCity()
     $('.tabs').hidden=isCity()
     $('#height').max=isCity()?64:23
     allLights=isCity()?lanterns():defaults[name].map((p,i)=>({
@@ -348,7 +351,8 @@ function interaction() {
     $('#ssao').disabled=$('#view').value==='1'
     redraw()
   }
-  $('#bloom').onchange=$('#ssao').onchange=()=>redraw()
+  $('#bloom').onchange=()=>{updateURL();redraw()}
+  $('#ssao').onchange=()=>redraw()
   $('#bounce').onchange=()=>redraw(true)
   $('#expand').hidden=!document.fullscreenEnabled
   $('#expand').onclick=()=>document.fullscreenElement?document.exitFullscreen():stage.requestFullscreen()
