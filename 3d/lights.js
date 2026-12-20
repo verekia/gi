@@ -1,5 +1,24 @@
 // The same array drives source injection and the instanced lamp draw.
 export const maxLights=256
+
+// The minimum footprint keeps a tiny moving lamp from blinking out between
+// cell centers. A cell face on the 16³ grid has four times the area of a
+// 32³ face. Match the average projected emission of the Fine footprint
+// without dimming the visible lamp or changing full-size emitters.
+function integratedCoverage(radiusInCells) {
+  const reach=Math.max(1.1,radiusInCells+.65)
+  // Integral of clamp(reach - distance, 0, 1) over 3D, omitting pi/3.
+  return reach**4-(reach-1)**4
+}
+
+export function coverageScale(radius,n,extent) {
+  const fine=32
+  if(n>=fine) return 1
+  const reference=integratedCoverage(radius*fine/extent)
+  const current=integratedCoverage(radius*n/extent)
+  return Math.min(1,(n/fine)**2*reference/current)
+}
+
 export const lightTypes=`
 struct Light { sphere:vec4f, color:vec4f }
 struct Sources { info:vec4f, items:array<Light,${maxLights}> }
@@ -39,7 +58,7 @@ fn emit(@builtin(global_invocation_id) id:vec3u, @builtin(num_workgroups) groups
         let l = lights.items[j*32+countTrailingZeros(bits)];
         bits &= bits-1;
         let d = distance(vec3f(id)+.5,l.sphere.xyz*scale);
-        let alpha = clamp(max(1.1,l.sphere.w*scale+.65)-d,0.0,1.0);
+        let alpha = l.color.w*clamp(max(1.1,l.sphere.w*scale+.65)-d,0.0,1.0);
         energy += l.color.rgb*alpha;
         opacity = max(opacity,alpha);
       }
@@ -75,6 +94,7 @@ export class LightPass {
     this.device.queue.writeBuffer(volume.albedo,0,scene.albedo)
     this.group=this.device.createBindGroup({layout:this.pipeline.getBindGroupLayout(0),
       entries:[this.lights,this.solids,volume.cells].map((buffer,binding)=>({binding,resource:{buffer}}))})
+    this.n=volume.n
     this.groups=volume.n/4
   }
 
@@ -87,6 +107,8 @@ export class LightPass {
       this.data.set(l.position,4+8*i)
       this.data[7+8*i]=l.radius
       this.data.set(l.color,8+8*i)
+      // The lamp draw uses RGB only. The fourth component scales grid coverage.
+      this.data[11+8*i]=coverageScale(l.radius,this.n,this.extent)
     }
     this.device.queue.writeBuffer(this.lights,0,this.data,0,4+8*lights.length)
     const pass=encoder.beginComputePass({label:'Inject moving lights'})

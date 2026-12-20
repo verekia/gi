@@ -1,3 +1,4 @@
+import { coverageScale } from './lights.js'
 import { citadel } from './citadel.js'
 
 // World coordinates use an upward Y axis. Build
@@ -165,13 +166,14 @@ export function buildScene(name,n) {
       const [a,b,c]=light.position.map(x=>x*scale)
       if (!light.color.some(x=>x>0)) continue
       const r=Math.max(.45,light.radius*scale)
+      const coverage=coverageScale(light.radius,n,extent)
       for(let z=Math.floor(c-r-1);z<=c+r+1;z++)
         for(let y=Math.floor(b-r-1);y<=b+r+1;y++)
           for(let x=Math.floor(a-r-1);x<=a+r+1;x++) {
             if(Math.min(x,y,z)<0 || Math.max(x,y,z)>=n) continue
             const i=id(x,y,z)
             if(base[i+3]) continue
-            const t=Math.min(1,Math.max(0,r+.65-Math.hypot(x+.5-a,y+.5-b,z+.5-c)))
+            const t=coverage*Math.min(1,Math.max(0,r+.65-Math.hypot(x+.5-a,y+.5-b,z+.5-c)))
             if(t<=0) continue
             const alpha=Math.max(cells[i+3],t)
             for(let j=0;j<3;j++) cells[i+j]=(cells[i+j]*cells[i+3]+t*light.color[j])/alpha

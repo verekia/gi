@@ -83,3 +83,25 @@ for(const n of [16,32]) {
     }
   })
 }
+
+test('Fast and Fine preserve mean emitting area for moving citadel lamps',()=>{
+  const grids=[16,32].map(n=>({n,scene:buildScene('citadel',n)}))
+  // Sample a whole voxel of positions in open space above the roofs.
+  // The integral of emitted RGB over voxel faces should stay the same.
+  function meanArea({n,scene},radius) {
+    const side=scene.extent/n
+    const steps=6
+    let sum=0
+    for(let k=0;k<steps**3;k++) {
+      const position=[48,72,48].map((x,i)=>x+side*(Math.floor(k/steps**i)%steps+.5)/steps)
+      scene.update([{position,radius,color:[1,0,0]}])
+      const cells=scene.cells
+      for(let i=0;i<cells.length;i+=4) sum+=cells[i]*cells[i+3]
+    }
+    return sum*side**2/steps**3
+  }
+  for(const radius of new Set(lanterns().map(l=>l.radius))) {
+    const [fast,fine]=grids.map(grid=>meanArea(grid,radius))
+    assert.ok(fine>0 && Math.abs(fast/fine-1)<.01,`radius ${radius}: ${fast} vs ${fine}`)
+  }
+})

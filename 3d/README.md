@@ -10,6 +10,8 @@ The 3D lab opens on Lantern citadel. Every scene starts animating on load and re
 
 The world spans 96 units on each axis. At 32³ each voxel covers three units per side. Each 4³ voxel block constructs a bitset of intersecting sources, then each empty cell accumulates local emission weighted by coverage. Overlaps add emitted energy with the greatest coverage used as opacity. The solver sees the same size input regardless of source count. The diagnostic solve timer excludes lamp injection and rendering, so use whole-frame timings to compare light counts. The larger grid spacing can soften shadows and miss thin walls.
 
+**[Fast (16³)](https://reciprocal-hrc.alive-lemur-6345.chatgpt.site/3d/?grid=16)** uses six-unit voxels in the citadel. A tiny lamp needs a minimum footprint to stay visible between cell centers. Without compensation that footprint covers four times as much world area as in **[Fine (32³)](https://reciprocal-hrc.alive-lemur-6345.chatgpt.site/3d/?grid=32)**. [Light injection](lights.js) scales each lamp’s coverage using the cell face area and the integral of its radial falloff. This matches average emission in open space while keeping the visible lamp, exposure and bloom unchanged. Fast can still lose thin barriers and blur nearby shadows.
+
 ## Transport
 
 [scene.js](scene.js) emits triangle geometry and a cubic array of source radiance and opacity from the same primitives. The two representations intentionally differ in detail. An arch is a smooth opening in the mesh and a stair-stepped one on the light grid.
