@@ -124,11 +124,13 @@ In a 32³ test with a single emitting cell, we placed a square blocker halfway t
 
 [Watch the projected shadows in the Cornell room](https://rc.verekia.com/?solver=hybrid&scene=room&view=1&bounce=off&bloom=off). Drag a lamp past the tall box and watch the far wall. Switch to Shaded and enable Diffuse bounce to see how reflected light fills the shadows. [Try 256 moving lamps in the Citadel](https://rc.verekia.com/?solver=hybrid&count=256).
 
-Each lamp casts shadows from its center. [The shadow pass](shadows.js) draws the mesh from six directions into a shared depth texture. The surface shader compares its distance to the nearest surface seen by each nearby lamp. We use linear depth comparison filtering, clamp samples inside each tile and offset the receiver along its normal to limit self-shadowing. The two-lamp scenes use 256 × 256 texels per face. The Citadel uses 64 × 64 for up to 256 lamps, about 24 MiB at four bytes per depth sample. Fine edges can shimmer, particularly at grazing angles. Lamp radius scales the light intensity. Shadows have hard edges even for large lamps.
+Each lamp casts shadows from its center. [The shadow pass](shadows.js) draws the mesh from six directions into a shared depth texture. The surface shader compares its distance to the nearest surface seen by each nearby lamp. We use linear depth comparison filtering, clamp samples inside each tile and offset the receiver along its normal to limit self-shadowing. The two-lamp scenes use 256 × 256 texels per face. The Citadel uses 64 × 64 for up to 256 lamps, about 24 MiB at four bytes per depth sample. Fine edges can shimmer, particularly at grazing angles. Lamp radius scales the light intensity. The filter softens the edges slightly, but increasing the lamp radius does not widen the penumbra.
 
 The Citadel's smallest lamps are much smaller than a single voxel. The volume solver gives them a minimum footprint to prevent flicker. Hybrid uses the same minimum emitting area for direct light, computed from the integral of the Fine grid's coverage kernel. This keeps a tiny lamp from losing nearly all of its energy when switching solvers. Its visible orb stays the same size. Direct light fades out from 20 to 24 world units. A 16³ grid of bit masks filters candidate lamps for each surface. CPU index lists skip mesh quads outside each lamp's range and cube face, with room for the lamp's orbit. The renderer redraws the depth maps when lights move. Camera motion alone can reuse them.
 
-In the Citadel we compute direct light on a texture attached to the mesh. Each quad gets a separate patch at roughly 1.5 samples per world unit. Zooming in increases the number of display pixels but leaves the number of shadow lookups fixed. A slope bias limits self-shadowing on flat surfaces. During animation, the texture blends with its previous values using a 48 ms time constant. Manual lamp edits reset this history. The tradeoffs are softer edges and a short delay in the response to moving lights. Smaller scenes evaluate shadows at each pixel.
+In the Citadel we compute direct light on a texture attached to the mesh. Each quad gets a separate patch at roughly 1.5 samples per world unit. Zooming in increases the number of display pixels but leaves the number of shadow lookups fixed. During animation, the texture blends with its previous values using a 40 ms time constant. Manual lamp edits reset this history. The tradeoffs are softer edges and a short delay in the response to moving lights. Smaller scenes evaluate shadows at each pixel.
+
+We redraw the Citadel's shadow maps every frame that the lamps move. With the map aligned to the buildings, an entire row of depth samples could switch from lit to shadow at once. This made a column's shadow appear to pause and jump as the lamp moved. We now rotate each face's sampling grid by about 22 degrees. For nearby lights we average a 3 × 3 pattern of depth comparisons before storing the result on the mesh. Each sample accounts for the slope of the receiving surface to avoid darkening it. The filter narrows with distance and returns to one bilinear lookup at a depth of 11 world units.
 
 With bounce enabled, a Sweep RC prepass estimates the light that hits the walls. The second sweep uses only the reflected light from those surfaces. This avoids counting direct light twice. Bounce rays and Bounce grid control these two passes. The shadow maps are independent of both settings. With bounce off the renderer skips the sweeps and clears the previous indirect light.
 
@@ -136,9 +138,11 @@ In the [one-cell blocker test](../../tests/shadows.js) a square one world unit a
 
 ### Citadel measurements
 
-For a frozen 128-lamp frame we measured mean linear luminance over fully covered surface pixels before tone mapping at 768 × 576. We used the overview camera, Game, a 32³ grid and bounce, with lamp meshes, ambient lighting, AO and bloom excluded. Sweep RC averaged 0.614. Hybrid went from 0.155 with the original small lights and short ranges to 0.603. Its central region (x from 245 to 523 and y from 181 to 417) averaged 0.801 versus 0.793 for Sweep RC. The rest averaged 0.415 versus 0.444. These are brightness comparisons, not absolute accuracy measurements.
+For a frozen 128-lamp frame we measured mean linear luminance over fully covered surface pixels before tone mapping at 768 × 576. We used the overview camera, Game, a 32³ grid and bounce, with lamp meshes, ambient lighting, AO and bloom excluded. Sweep RC averaged 0.614. Hybrid went from 0.155 with the original small lights and short ranges to 0.603. Its central region (x from 245 to 523 and y from 181 to 417) averaged 0.802 versus 0.793 for Sweep RC. The rest averaged 0.415 versus 0.444. These are brightness comparisons, not absolute accuracy measurements.
 
-In a stationary close-up at distance 49 we measured abrupt changes over 12 moving-light frames at 448 × 336, using direct light only and omitting lamp meshes. For each RGB component we measured the absolute difference between consecutive frame-to-frame changes. The mean fell from 1.38 to 0.33 levels on a 0–255 scale with the surface texture, temporal filter and slope bias. The fraction above five levels fell from 5.20% to 0.17%. Intentional lamp motion contributes to this measure.
+In a stationary close-up at distance 49 we measured abrupt changes over 12 moving-light frames at 448 × 336, using direct light only and omitting lamp meshes. For each RGB component we measured the absolute difference between consecutive frame-to-frame changes. The mean fell from 1.38 to 0.30 levels on a 0–255 scale with the surface texture, temporal filter and slope bias. The fraction above five levels fell from 5.20% to 0.03%. Intentional lamp motion contributes to this measure.
+
+We also moved a single lamp 1.1 world units horizontally over a front column in 60 equal steps. [The motion benchmark](../../tests/benchmark3d.js) tracks where the shadow reaches half the unblocked light on the floor at 448 × 336. With the previous grid and 48 ms filter the edge advanced less than 0.2 pixels on 20 steps and jumped up to 3.51 pixels. With the rotated grid, nearby filtering and 40 ms response it advanced on all 60 steps by at least 0.2 pixels, with a maximum step of 1.90 pixels. Total travel was 49 and 50 pixels respectively. Other angles, lamp speeds and obstacles can give different results.
 
 ### Whole-frame GPU time
 
@@ -146,10 +150,10 @@ Chrome on an Apple M3 at 1920 × 1080, 61 measured frames after six warmups. The
 
 | View     | Lamps | Sweep RC median | Hybrid median | Hybrid p95 |
 | -------- | ----: | --------------: | ------------: | ---------: |
-| Overview |   128 |         3.74 ms |       6.62 ms |    8.98 ms |
-| Close-up |   128 |         4.65 ms |       7.34 ms |    9.83 ms |
-| Overview |   256 |         3.80 ms |      11.73 ms |   14.29 ms |
-| Close-up |   256 |         4.92 ms |      11.73 ms |   14.29 ms |
+| Overview |   128 |         3.34 ms |       8.52 ms |   12.32 ms |
+| Close-up |   128 |         3.93 ms |       9.83 ms |   12.39 ms |
+| Overview |   256 |         3.34 ms |      14.88 ms |   16.32 ms |
+| Close-up |   256 |         3.87 ms |      15.34 ms |   16.58 ms |
 
 Both solvers were timed from lamp injection through tone mapping. The **ms frame** timer uses the same boundaries for Hybrid. These measurements exclude CPU work, startup and display synchronization. GPU load can significantly change these timings.
 
@@ -213,8 +217,15 @@ Run `bun run test` in the project root. Start `bun run test:gpu` and open [GPU c
 
 ```js
 const { linearDirections } = await import('../src/3d/sweep.js')
-const { benchmark3d, compare3d, compareDistance, compareSweepSampling, compareShadows, benchmarkHybrid } =
-  await import('./benchmark3d.js')
+const {
+  benchmark3d,
+  compare3d,
+  compareDistance,
+  compareSweepSampling,
+  compareShadows,
+  compareShadowMotion,
+  benchmarkHybrid,
+} = await import('./benchmark3d.js')
 for (const mode of ['game', 'quality', 'full']) {
   for (const bounce of [false, true]) console.table(await benchmark3d(32, bounce, 18, mode))
 }
@@ -227,6 +238,7 @@ console.table(await compareDistance(linearDirections))
 console.table(await compareDistance())
 console.table(await compareSweepSampling())
 console.table(await compareShadows())
+console.table(await compareShadowMotion())
 for (const lamps of [128, 256]) {
   for (const distance of [158, 49]) console.table(await benchmarkHybrid(lamps, 61, 1920, distance))
 }

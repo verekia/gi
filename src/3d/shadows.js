@@ -17,6 +17,17 @@ struct Block { masks:array<u32,words> }
 fn local(p:vec3f, axis:u32) -> vec3f {
   return select(select(p.yzx,p.zxy,axis==1),p,axis==2);
 }
+// Rotate the Citadel's sampling grid so a straight wall doesn't cross
+// a whole row of depth texels at once. The scale keeps all four corners
+// of the original cube face inside its tile. Use in both passes.
+const tilt=.4;
+fn tilted(p:vec2f) -> vec2f {
+  return p+tilt*vec2f(-p.y,p.x);
+}
+fn shadowProject(p:vec2f,extent:f32) -> vec2f {
+  if(extent<=32.){return p;}
+  return tilted(p)/(1.+tilt);
+}
 fn tile(face:u32) -> vec2u {
   return vec2u(face%${columns},face/${columns});
 }
@@ -34,7 +45,8 @@ const depth =
 @vertex fn shadow(@location(0) p:vec3f,@builtin(instance_index) face:u32) -> @builtin(position) vec4f {
   let d=local(p-lamps.items[face/6].sphere.xyz,(face%6)/2);
   let z=select(d.z,-d.z,(face&1)!=0);
-  return vec4f(d.x,-d.y,z-near,z);
+  let xy=shadowProject(d.xy,lamps.info.y);
+  return vec4f(xy.x,-xy.y,z-near,z);
 }
 
 // Build conservative lists for 16³ world regions. No fixed per-region
@@ -77,9 +89,34 @@ fn visible(delta:vec3f,n:vec3f,index:u32) -> f32 {
   let q=local(d,axis);
   let z=max(abs(q.z),near);
   let face=index*6+axis*2+u32(q.z<0);
-  let uv=clamp((q.xy/z*.5+.5)*width,vec2f(.5),vec2f(width-.5));
-  let st=(vec2f(tile(face))*width+uv)/dims;
-  return textureSampleCompareLevel(shadows,comparison,st,1.-near/z);
+  let uv=(shadowProject(q.xy,sources.info.y)/z*.5+.5)*width;
+  let origin=vec2f(tile(face))*width;
+  let lo=vec2f(.5);
+  let hi=vec2f(width-.5);
+  let receiverDepth=1.-near/z;
+  // Nearby lamps project much finer texels than the surface cache
+  // can resolve. Filter visibility before storing it, tapering to the
+  // single bilinear comparison as the projected footprint grows.
+  if(sources.info.y<=32. || major>=11.){
+    return textureSampleCompareLevel(shadows,comparison,(origin+clamp(uv,lo,hi))/dims,receiverDepth);
+  }
+  let spacing=1.6*(1.-smoothstep(6.,11.,major));
+  // On a slope, neighboring rays can hit the receiver itself closer
+  // to the lamp. Inverse depth is linear on a plane. Transform its
+  // gradient by the inverse transpose of the shadow projection and
+  // only bias toward the lamp, keeping the center comparison intact.
+  let normal=local(n,axis);
+  let scale=(1.+tilt)/(1.+tilt*tilt);
+  let grad=(2.*near/width)*scale*tilted(normal.xy)/min(-.01,dot(normal,q));
+  var sum=0.;
+  for(var y=-1;y<=1;y++){
+    for(var x=-1;x<=1;x++){
+      let tap=clamp(uv+spacing*vec2f(f32(x),f32(y)),lo,hi);
+      let bias=max(0.,dot(grad,tap-uv));
+      sum+=textureSampleCompareLevel(shadows,comparison,(origin+tap)/dims,receiverDepth-bias);
+    }
+  }
+  return sum/9.;
 }
 
 fn direct(p:vec3f,n:vec3f) -> vec3f {
@@ -182,7 +219,7 @@ class SurfaceCache {
         { view: this.view, loadOp: smooth ? 'load' : 'clear', clearValue: [0, 0, 0, 0], storeOp: 'store' },
       ],
     })
-    const t = smooth ? 1 - Math.exp(-dt / 48) : 1
+    const t = smooth ? 1 - Math.exp(-dt / 40) : 1
     pass.setBlendConstant([t, t, t, t])
     pass.setPipeline(this.pipeline)
     pass.setBindGroup(0, this.group)

@@ -1,5 +1,5 @@
 import { lanterns, orbitRadius } from '../src/3d/citadel.js'
-import { LightPass } from '../src/3d/lights.js'
+import { LightPass, minimumRadiusSquared } from '../src/3d/lights.js'
 import { cubeDirections, directions, linearDirections } from '../src/3d/sweep.js'
 import { buildScene } from '../src/3d/scene.js'
 import { Volume, createKernels, sampling } from '../src/3d/volume.js'
@@ -458,6 +458,69 @@ export async function benchmarkHybrid(count = 128, samples = 31, width = 1280, d
       volume.dispose()
     }
     return rows
+  } finally {
+    canvas.remove()
+    device.destroy()
+  }
+}
+
+// Track the right edge of a front column's shadow while its lamp moves
+// at constant speed. Use the displayed image, excluding indirect light,
+// lamp meshes, ambient, bloom and AO. Readback time is irrelevant here.
+export async function compareShadowMotion() {
+  const { Renderer, camera } = await import('../src/3d/render.js')
+  const device = await (await navigator.gpu.requestAdapter()).requestDevice()
+  const canvas = document.createElement('canvas')
+  canvas.style.cssText = 'position:absolute;left:-3000px;top:0;width:448px;height:336px'
+  document.body.append(canvas)
+  try {
+    const renderer = await Renderer.create(device, canvas)
+    renderer.resize(448)
+    await renderer.prepareHybrid()
+    const scene = buildScene('citadel', 32)
+    const emit = await LightPass.create(device)
+    const volume = new Volume(device, await createKernels(device), 32, sampling('game', 32, 'hybrid'))
+    emit.setScene(scene, volume)
+    renderer.setScene(scene, volume, emit)
+    const view = camera(0, Math.PI / 2, 16, 4 / 3, [12, 6.06, 84.6])
+    const ctx = new OffscreenCanvas(448, 1).getContext('2d', { willReadFrequently: true })
+    const edges = []
+    const exposure = 0.44
+    const area = minimumRadiusSquared(scene.extent)
+    for (let frame = 0; frame <= 60; frame++) {
+      const lampX = 9.55 - (1.1 * frame) / 60
+      const lights = [{ position: [lampX, 12, 84], radius: 0.82, color: [11, 0, 0] }]
+      const encoder = device.createCommandEncoder()
+      emit.encode(encoder, lights)
+      renderer.shadows.encode(encoder, renderer.mesh, lights, 1000 / 60)
+      volume.encodeGPU(encoder, false)
+      renderer.encode(encoder, view, [], [32, exposure, 1, 0])
+      device.queue.submit([encoder.finish()])
+      ctx.drawImage(canvas, 0, -168)
+      const pixels = ctx.getImageData(0, 0, 448, 1).data
+      // Find 50% visibility using the same falloff and film curve as the
+      // renderer. Interpolate between pixels to resolve subpixel motion.
+      let last
+      for (let i = 201; i < 288; i++) {
+        const x = 12 + ((i + 0.5 - 224) * 32) / (336 * 2.36)
+        const d2 = 5.94 ** 2 + 0.6 ** 2 + (x - lampX) ** 2
+        const l = (exposure * 0.5 * 11 * area * 5.94) / d2 ** 1.5
+        const half = (l * (2.51 * l + 0.03)) / (l * (2.43 * l + 0.59) + 0.14)
+        const value = pixels[i * 4] - 255 * half ** (1 / 2.2)
+        if (last <= 0 && value > 0) {
+          edges.push(i - 1 + last / (last - value))
+          break
+        }
+        last = value
+      }
+      if (edges.length !== frame + 1) throw Error('Lost shadow edge on frame ' + frame)
+    }
+    const steps = edges.slice(1).map((x, i) => x - edges[i])
+    return {
+      travelPx: edges.at(-1) - edges[0],
+      stalledFrames: steps.filter(dx => dx < 0.2).length,
+      maxStepPx: Math.max(...steps),
+    }
   } finally {
     canvas.remove()
     device.destroy()
