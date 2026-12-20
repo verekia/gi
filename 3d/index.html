@@ -31,13 +31,20 @@
       <section>
         <div class="row"><h2>Scene</h2><button id="reset" title="Reset scene"><i data-icon="undo"></i>Reset</button></div>
         <div class="picker"><i data-icon="layers"></i><select id="scene" aria-label="Scene">
-          <option value="arcade">Stone arcade</option>
+          <option value="citadel">Lantern citadel</option>
+          <option value="arcade" selected>Stone arcade</option>
           <option value="wells">Light wells</option>
           <option value="room">Cornell room</option>
         </select><i data-icon="down"></i></div>
       </section>
       <section>
-        <h2>Lights</h2>
+        <div class="row"><h2>Lights</h2><output id="countLabel" for="count"></output></div>
+        <div id="many" hidden>
+          <input type="range" id="count" aria-label="Active lights" min="1" max="256" value="128">
+          <div class="row"><label for="pick">Edit light</label>
+            <div class="picker small"><select id="pick"></select><i data-icon="down"></i></div>
+          </div>
+        </div>
         <div class="tabs" role="group" aria-label="Select light">
           <button data-light="0" aria-pressed="true"><b></b>Light 1</button>
           <button data-light="1" aria-pressed="false"><b></b>Light 2</button>
@@ -80,7 +87,7 @@
     <p>Six directional measurements at every voxel light the triangle mesh. <strong>Diffuse bounce</strong> runs a second solve with lit solids acting as new sources. <strong>Lighting only</strong> removes material color, contact shading and sky fill. <strong>Voxels</strong> shows the solid grid used by the solver.</p>
     <p><strong>SSAO</strong> adds soft contact shadows using nearby surfaces visible on screen. It is disabled in Lighting only view. Switching SSAO off leaves the voxel lighting unchanged.</p>
     <p>The grid is coarse, so thin features can disappear and light can bleed near edges. Moving the camera reuses the solved field. The timing shows the most recent lighting solve, excluding drawing.</p>
-    <p>Drag either orb across a horizontal plane. Adjust its height in the panel. Pinch or scroll to zoom. Use the arrow keys to orbit, + and − to zoom, and Space to animate.</p>
+    <p>In Lantern citadel, adjust the light count and select any lamp to edit it. Shift-drag to pan. Drag an orb across a horizontal plane. Adjust its height in the panel. Pinch or scroll to zoom. Use the arrow keys to orbit, + and − to zoom, and Space to animate.</p>
   </dialog>
 </body>
 </html>

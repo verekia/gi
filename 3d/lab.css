@@ -93,3 +93,6 @@ dialog a { display:inline; color:var(--accent); text-decoration:underline }
 @media(min-width:761px) and (max-height:900px) {
   aside section { padding-block:16px; gap:12px }
 }
+#countLabel { color:var(--accent); font-variant-numeric:tabular-nums }
+#many { display:grid; gap:12px }
+#count { margin:0 }

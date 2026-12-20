@@ -1,3 +1,4 @@
+import {LightPass} from '../3d/lights.js'
 import {directions} from '../3d/sweep.js'
 import {buildScene} from '../3d/scene.js'
 import {Volume,createKernels,sampling} from '../3d/volume.js'
@@ -57,6 +58,7 @@ export async function compare3d(algorithm='rhrc') {
     const kernels=await createKernels(device)
     const renderer=await Renderer.create(device,canvas)
     renderer.resize()
+    const emit=await LightPass.create(device)
     const positions={
       arcade:[[11.3,6.1,16],[23,11.2,17.7]],
       wells:[[10,6,15.5],[22,7.5,17]],
@@ -69,13 +71,14 @@ export async function compare3d(algorithm='rhrc') {
         {position:p[0],radius:1.15,color:[32,5,.35]},
         {position:p[1],radius:1.05,color:[.25,9,32]},
       ]
-      scene.update(lights)
       let ref
       for(const mode of ['full','quality','game']) {
         const volume=new Volume(device,kernels,32,sampling(mode,32,algorithm))
-        renderer.setScene(scene,volume)
+        emit.setScene(scene,volume)
+        renderer.setScene(scene,volume,emit)
         const encoder=device.createCommandEncoder()
-        volume.encode(encoder,scene,true)
+        emit.encode(encoder,lights)
+        volume.encodeGPU(encoder,true)
         renderer.encode(encoder,camera(.5,.5,49,4/3),lights,[32,1,0,.34])
         device.queue.submit([encoder.finish()])
         ctx.drawImage(canvas,0,0,800,600)

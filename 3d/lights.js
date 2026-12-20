@@ -1,25 +1,50 @@
-// The demo has static solid geometry and two moving spherical sources.
-// Upload their positions and radiance, then inject them into the solver's
-// input buffer. Games with a voxelizer can write the same buffer directly.
-const shader = `
+// The same array drives source injection and the instanced lamp draw.
+export const maxLights=256
+export const lightTypes=`
 struct Light { sphere:vec4f, color:vec4f }
-@group(0) @binding(0) var<uniform> lights:array<Light,2>;
+struct Sources { info:vec4f, items:array<Light,${maxLights}> }
+`
+const shader = lightTypes+`
+@group(0) @binding(0) var<uniform> lights:Sources;
 @group(0) @binding(1) var<storage,read> solids:array<vec4f>;
 @group(0) @binding(2) var<storage,read_write> cells:array<vec4f>;
 
+// Each 4³ block builds its own bitset. No per-voxel scan of all emitters,
+// fixed tile capacity equal to the entire source list, no truncation.
+var<workgroup> masks:array<atomic<u32>,${maxLights/32}>;
 @compute @workgroup_size(4,4,4)
-fn emit(@builtin(global_invocation_id) id:vec3u, @builtin(num_workgroups) groups:vec3u) {
+fn emit(@builtin(global_invocation_id) id:vec3u, @builtin(num_workgroups) groups:vec3u,
+        @builtin(workgroup_id) block:vec3u, @builtin(local_invocation_index) lane:u32) {
   let n = groups.x*4u;
+  let count = u32(lights.info.x);
+  let scale = f32(n)/lights.info.y;
+  let center = vec3f(block)*4+2;
+  for (var i=lane;i<count;i+=64u) {
+    let l = lights.items[i];
+    let delta = max(abs(l.sphere.xyz*scale-center)-1.5,vec3f(0));
+    let reach = max(1.1,l.sphere.w*scale+.65);
+    if (dot(delta,delta)<reach*reach && any(l.color.rgb>vec3f(0))) {
+      atomicOr(&masks[i/32],1u<<(i%32));
+    }
+  }
+  workgroupBarrier();
   let index = id.x+n*(id.y+n*id.z);
-  let scale = f32(n)/32;
   var value = solids[index];
   if (value.a==0) {
-    for (var i=0; i<2; i++) {
-      let l = lights[i];
-      let d = distance(vec3f(id)+.5,l.sphere.xyz*scale);
-      let alpha = clamp(l.sphere.w*scale+.65-d,0.0,1.0);
-      if (alpha>0 && any(l.color.rgb>vec3f(0))) { value = vec4f(l.color.rgb,alpha); }
+    var energy = vec3f(0);
+    var opacity = 0.0;
+    for (var j=0u;j<(count+31)/32;j++) {
+      var bits = atomicLoad(&masks[j]);
+      while (bits!=0) {
+        let l = lights.items[j*32+countTrailingZeros(bits)];
+        bits &= bits-1;
+        let d = distance(vec3f(id)+.5,l.sphere.xyz*scale);
+        let alpha = clamp(max(1.1,l.sphere.w*scale+.65)-d,0.0,1.0);
+        energy += l.color.rgb*alpha;
+        opacity = max(opacity,alpha);
+      }
     }
+    if (opacity>0) { value=vec4f(energy/opacity,opacity); }
   }
   cells[index] = value;
 }
@@ -36,11 +61,12 @@ export class LightPass {
   constructor(device,pipeline) {
     this.device=device
     this.pipeline=pipeline
-    this.data=new Float32Array(16)
-    this.lights=device.createBuffer({size:64,usage:GPUBufferUsage.UNIFORM|GPUBufferUsage.COPY_DST})
+    this.data=new Float32Array(4+8*maxLights)
+    this.lights=device.createBuffer({size:this.data.byteLength,usage:GPUBufferUsage.UNIFORM|GPUBufferUsage.COPY_DST})
   }
 
   setScene(scene,volume) {
+    this.extent=scene.extent
     this.solids?.destroy()
     this.solids=this.device.createBuffer({
       size:scene.cells.byteLength,usage:GPUBufferUsage.STORAGE|GPUBufferUsage.COPY_DST
@@ -53,12 +79,16 @@ export class LightPass {
   }
 
   encode(encoder,lights) {
-    for (let i=0;i<2;i++) {
-      this.data.set(lights[i].position,8*i)
-      this.data[8*i+3]=lights[i].radius
-      this.data.set(lights[i].color,8*i+4)
+    if(lights.length>maxLights) throw RangeError('Too many lights')
+    this.data[0]=lights.length
+    this.data[1]=this.extent
+    for (let i=0;i<lights.length;i++) {
+      const l=lights[i]
+      this.data.set(l.position,4+8*i)
+      this.data[7+8*i]=l.radius
+      this.data.set(l.color,8+8*i)
     }
-    this.device.queue.writeBuffer(this.lights,0,this.data)
+    this.device.queue.writeBuffer(this.lights,0,this.data,0,4+8*lights.length)
     const pass=encoder.beginComputePass({label:'Inject moving lights'})
     pass.setPipeline(this.pipeline)
     pass.setBindGroup(0,this.group)

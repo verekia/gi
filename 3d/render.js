@@ -1,38 +1,42 @@
-import { spheres } from './scene.js'
+import { sphere } from './scene.js'
 
-const geometry = `
+import { lightTypes } from './lights.js'
+
+const geometry = lightTypes+`
 struct View {
   eye:vec4f, right:vec4f, up:vec4f, forward:vec4f,
-  sun:vec4f, sunColor:vec4f, moon:vec4f, moonColor:vec4f,
   params:vec4f,
 }
 @group(0) @binding(0) var<uniform> v:View;
 @group(0) @binding(1) var light:texture_3d<f32>;
 @group(0) @binding(2) var linearSampler:sampler;
+@group(0) @binding(3) var<uniform> sources:Sources;
 struct Vertex {
   @builtin(position) clip:vec4f,
   @location(0) world:vec3f,
   @location(1) normal:vec3f,
   @location(2) material:vec3f,
 }
-@vertex fn vertex(@location(0) pos:vec3f, @location(1) normal:vec3f, @location(2) m:vec3f) -> Vertex {
+@vertex fn vertex(@location(0) pos:vec3f, @location(1) normal:vec3f, @location(2) m:vec3f, @builtin(instance_index) index:u32) -> Vertex {
   var p = pos;
+  var color = m;
   if (m.r<0) {
-    let l = select(v.sun,v.moon,m.r < -1.5);
+    let l = sources.items[index].sphere;
+    color = -sources.items[index].color.rgb-1;
     p = l.xyz + l.w*pos;
   }
-  let delta = p-v.eye.xyz;
+  let delta = (p-v.eye.xyz)*(32/sources.info.y);
   let z = dot(delta,v.forward.xyz);
   let clip = vec4f(dot(delta,v.right.xyz)*v.right.w,dot(delta,v.up.xyz)*v.up.w,
     (z-4.0)*160.0/156.0,z);
-  return Vertex(clip,p,normal,m);
+  return Vertex(clip,p,normal,color);
 }
 fn sampleFace(p:vec3f, face:i32) -> vec3f {
   return textureSampleLevel(light,linearSampler,vec3f(p.xy,(p.z+f32(face))/6),0).rgb;
 }
 fn lighting(p:vec3f, n:vec3f) -> vec3f {
   let halfTexel = 0.5/v.params.x;
-  let uv = clamp(p/32+n*halfTexel*1.2,vec3f(halfTexel),vec3f(1-halfTexel));
+  let uv = clamp(p/sources.info.y+n*halfTexel*1.2,vec3f(halfTexel),vec3f(1-halfTexel));
   let sq = n*n;
   return sq.x*sampleFace(uv,select(1,0,n.x>0)) +
          sq.y*sampleFace(uv,select(3,2,n.y>0)) +
@@ -46,7 +50,7 @@ fn hash(p:vec3f) -> f32 {
 @fragment fn material(i:Vertex) -> @location(0) vec4f {
   let n = normalize(i.normal);
   if (i.material.r < 0) {
-    let c = select(v.sunColor,v.moonColor,i.material.r < -1.5).rgb;
+    let c = -i.material-1;
     let facing = clamp(dot(n,normalize(v.eye.xyz-i.world)),0.0,1.0);
     if (all(c==vec3f(0))) { discard; }
     return vec4f(c*(0.6+0.4*facing)+vec3f(2.5*pow(facing,3)),1);
@@ -70,7 +74,7 @@ struct Screen { @builtin(position) clip:vec4f, @location(0) uv:vec2f }
 @group(0) @binding(0) var tex:texture_2d<f32>;
 @group(0) @binding(1) var linearSampler:sampler;
 @group(0) @binding(2) var depth:texture_depth_multisampled_2d;
-@group(0) @binding(3) var<uniform> options:array<vec4f,9>;
+@group(0) @binding(3) var<uniform> options:array<vec4f,5>;
 
 @fragment fn reduce(i:Screen) -> @location(0) vec4f {
   let d = 0.9/vec2f(textureDimensions(tex));
@@ -154,7 +158,7 @@ fn film(x:vec3f) -> vec3f {
   return pow(clamp(a,vec3f(0),vec3f(1)),vec3f(1.0/2.2));
 }
 @fragment fn compose(i:Screen) -> @location(0) vec4f {
-  let settings = options[8];
+  let settings = options[4];
   let pixel = textureLoad(tex,vec2i(i.clip.xy),0);
   let u = i.uv;
   var base = pixel.rgb;
@@ -180,11 +184,11 @@ const cross = ([x,y,z],[a,b,c])=>[y*c-z*b,z*a-x*c,x*b-y*a]
 const sub = (a,b)=>a.map((v,i)=>v-b[i])
 
 // The same camera basis drives the vertex shader and pointer picking.
-export function camera(yaw,pitch,distance,aspect) {
+export function camera(yaw,pitch,distance,aspect,target=[16,7.3,16]) {
   const forward = [-Math.sin(yaw)*Math.cos(pitch),-Math.sin(pitch),-Math.cos(yaw)*Math.cos(pitch)]
   const right = normalize(cross(forward,[0,1,0]))
   const up = cross(right,forward)
-  const eye = sub([16,7.3,16],forward.map(x=>x*distance))
+  const eye = sub(target,forward.map(x=>x*distance))
   const fy = 2.36*Math.min(1,aspect/1.17)
   const fx = fy/aspect
   return {
@@ -230,9 +234,10 @@ export class Renderer {
     renderer.reduce=await fullscreen('reduce',hdr)
     renderer.ao=await fullscreen('ssao','rg16float')
     renderer.compose=await fullscreen('compose',format)
-    renderer.options=device.createBuffer({size:144,usage:GPUBufferUsage.UNIFORM|GPUBufferUsage.COPY_DST})
+    renderer.options=device.createBuffer({size:80,usage:GPUBufferUsage.UNIFORM|GPUBufferUsage.COPY_DST})
     renderer.sampler=device.createSampler({magFilter:'linear',minFilter:'linear'})
-    renderer.balls=renderer.upload(spheres())
+    renderer.balls=renderer.upload(sphere())
+    renderer.detailed=renderer.upload(sphere(24))
     return renderer
   }
 
@@ -246,12 +251,12 @@ export class Renderer {
     buf.unmap()
     return buf
   }
-  setScene(scene,volume) {
+  setScene(scene,volume,sources) {
     this.mesh?.destroy()
     this.voxels?.destroy()
     this.mesh=this.upload(scene.mesh)
     this.voxels=this.upload(scene.voxels)
-    this.group=this.bind(this.draw,{buffer:this.options},volume.view,this.sampler)
+    this.group=this.bind(this.draw,{buffer:this.options},volume.view,this.sampler,{buffer:sources.lights})
   }
   resize() {
     const {device,canvas}=this
@@ -281,7 +286,7 @@ export class Renderer {
   }
   encode(encoder,view,lights,settings,ssao=true) {
     const enableAO=ssao && settings[2]!==1
-    const uniforms=[...view.data,...lights.flatMap(l=>[...l.position,l.radius,...l.color,0]),...settings]
+    const uniforms=[...view.data,...settings]
     uniforms[3]=Number(enableAO) // eye.w is unused by geometry
     this.device.queue.writeBuffer(this.options,0,new Float32Array(uniforms))
     const main=encoder.beginRenderPass({
@@ -290,10 +295,12 @@ export class Renderer {
     })
     main.setPipeline(this.draw)
     main.setBindGroup(0,this.group)
-    for (const buffer of [settings[2]===2?this.voxels:this.mesh,this.balls]) {
-      main.setVertexBuffer(0,buffer)
-      main.draw(buffer.size/36)
-    }
+    const buffer=settings[2]===2?this.voxels:this.mesh
+    main.setVertexBuffer(0,buffer)
+    main.draw(buffer.size/36)
+    const lamps=lights.length>32?this.balls:this.detailed
+    main.setVertexBuffer(0,lamps)
+    main.draw(lamps.size/36,lights.length)
     main.end()
     const post=(target,pipeline,group)=>{
       const pass=encoder.beginRenderPass({colorAttachments:[{view:target,clearValue:[0,0,0,0],loadOp:'clear',storeOp:'store'}]})

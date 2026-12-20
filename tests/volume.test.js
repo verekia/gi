@@ -1,3 +1,5 @@
+import {lanterns} from '../3d/citadel.js'
+import {maxLights} from '../3d/lights.js'
 import {directions} from '../3d/sweep.js'
 import {test} from 'node:test'
 import assert from 'node:assert/strict'
@@ -65,5 +67,19 @@ for(const order of [2,4,6]) {
     assert.ok(Math.abs(total-4*Math.PI)<1e-10)
     assert.ok(moment.every(x=>Math.abs(x)<1e-10))
     assert.ok(face.every(x=>Math.abs(x-Math.PI)<.02))
+  })
+}
+
+for(const n of [16,32]) {
+  test('Every citadel lamp contributes at '+n+'³',()=>{
+    const scene=buildScene('citadel',n)
+    const lights=lanterns()
+    assert.equal(lights.length,maxLights)
+    assert.equal(scene.extent,96)
+    assert.ok(scene.mesh.every(Number.isFinite))
+    for(const [i,l] of lights.entries()) {
+      scene.update([{...l,color:[1,1,1]}])
+      assert.ok(scene.cells.some((x,k)=>k%4===0 && x>0),'Occluded light '+(i+1))
+    }
   })
 }

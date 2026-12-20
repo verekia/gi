@@ -1,4 +1,6 @@
-// World coordinates use an upward Y axis and the cube [0,32]^3. Build
+import { citadel } from './citadel.js'
+
+// World coordinates use an upward Y axis. Build
 // the triangle mesh and voxelize the same solid primitives independently.
 const stone = [0.65,0.62,0.57]
 const marble = [0.82,0.79,0.73]
@@ -23,22 +25,23 @@ function mesh() {
   return {quad,box,vertices}
 }
 
-export function spheres() {
+export function sphere(steps=10) {
   const vertices = []
-  function vertex(light,i,j) {
-    const a=i*Math.PI/20, b=j*Math.PI/24
+  function vertex(i,j) {
+    const a=i*Math.PI/steps, b=j*Math.PI/steps
     const u=[Math.sin(a)*Math.cos(b),Math.cos(a),Math.sin(a)*Math.sin(b)]
-    vertices.push(...u,...u,-1-light,0,0)
+    vertices.push(...u,...u,-1,0,0)
   }
-  for (let l=0;l<2;l++) for(let i=0;i<20;i++) for(let j=0;j<48;j++) {
-    vertex(l,i,j); vertex(l,i+1,j); vertex(l,i+1,j+1)
-    vertex(l,i,j); vertex(l,i+1,j+1); vertex(l,i,j+1)
+  for(let i=0;i<steps;i++) for(let j=0;j<steps*2;j++) {
+    vertex(i,j); vertex(i+1,j); vertex(i+1,j+1)
+    vertex(i,j); vertex(i+1,j+1); vertex(i,j+1)
   }
   return new Float32Array(vertices)
 }
 
 export function buildScene(name,n) {
-  const scale = n/32
+  const extent=name==='citadel'?96:32
+  const scale = n/extent
   const model = mesh()
   const cells = new Float32Array(n**3*4)
   const albedo = new Float32Array(cells.length)
@@ -47,7 +50,7 @@ export function buildScene(name,n) {
     const lo = [x,y,z].map(v=>Math.max(0,Math.ceil(v*scale-.5)))
     const hi = [x+w,y+h,z+d].map(v=>Math.min(n,Math.ceil(v*scale-.5)))
     for(let k=lo[2];k<hi[2];k++) for(let j=lo[1];j<hi[1];j++) for(let i=lo[0];i<hi[0];i++) {
-      if (inside && !inside((i+.5)/scale,(j+.5)/scale)) continue
+      if (inside && !inside((i+.5)/scale,(j+.5)/scale,(k+.5)/scale)) continue
       const offset = id(i,j,k)
       cells[offset+3]=1
       albedo.set(color,offset)
@@ -105,8 +108,10 @@ export function buildScene(name,n) {
     }
     solid(cx-r,cy,z,2*r,r+1.8,d,stone,(x,y)=>Math.hypot(x-cx,y-cy)>=r)
   }
-  plinth()
-  if(name==='arcade') {
+  if(name!=='citadel') plinth()
+  if(name==='citadel') {
+    citadel({box,arch,quad:model.quad,solid})
+  } else if(name==='arcade') {
     for (const x of [5,16,27]) {
       box(x-1,3,9,2,12,3)
       box(x-1.5,3,8.5,3,1,4,marble)
@@ -158,7 +163,8 @@ export function buildScene(name,n) {
     cells.set(base)
     for (const light of lights) {
       const [a,b,c]=light.position.map(x=>x*scale)
-      const r=light.radius*scale
+      if (!light.color.some(x=>x>0)) continue
+      const r=Math.max(.45,light.radius*scale)
       for(let z=Math.floor(c-r-1);z<=c+r+1;z++)
         for(let y=Math.floor(b-r-1);y<=b+r+1;y++)
           for(let x=Math.floor(a-r-1);x<=a+r+1;x++) {
@@ -166,9 +172,12 @@ export function buildScene(name,n) {
             const i=id(x,y,z)
             if(base[i+3]) continue
             const t=Math.min(1,Math.max(0,r+.65-Math.hypot(x+.5-a,y+.5-b,z+.5-c)))
-            if(t>0 && light.power!==0) cells.set([...light.color,t],i)
+            if(t<=0) continue
+            const alpha=Math.max(cells[i+3],t)
+            for(let j=0;j<3;j++) cells[i+j]=(cells[i+j]*cells[i+3]+t*light.color[j])/alpha
+            cells[i+3]=alpha
           }
     }
   }
-  return {cells,albedo,update,mesh:new Float32Array(model.vertices),voxels:new Float32Array(voxels.vertices)}
+  return {extent,cells,albedo,update,mesh:new Float32Array(model.vertices),voxels:new Float32Array(voxels.vertices)}
 }

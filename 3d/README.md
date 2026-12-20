@@ -2,7 +2,13 @@
 
 Open [the 3D lab](http://127.0.0.1:4173/3d/) after running `bun run dev` from the project root. This experimental extension uses WebGPU and WGSL directly. The 2D playground retains its WebGL fallback.
 
-Drag the model to orbit, pinch or scroll to zoom and drag either orb to move it horizontally. Change its elevation in the side panel. **Animate lights** moves both emitters. The camera can move independently while illumination stays cached. **Voxels** displays the actual solid cells. Toggle **Diffuse bounce** to compare the direct and twice-solved fields.
+Drag the model to orbit, pinch or scroll to zoom and drag either orb to move it horizontally. Change its elevation in the side panel. **Animate lights** moves all active emitters. The camera can move independently while illumination stays cached. **Voxels** displays the actual solid cells. Toggle **Diffuse bounce** to compare the direct and twice-solved fields.
+
+## Lantern citadel
+
+[Open the large scene](https://reciprocal-hrc.alive-lemur-6345.chatgpt.site/3d/?scene=citadel&solver=sweep&mode=quality&count=128). The light count slider activates 1–256 sources. The first 64 light architectural features. The remaining 192 drift above the terraces. Choose a lamp in **Edit light** or drag it directly. Lowering the count preserves edits until you reset or leave the scene. Shift-drag pans the camera. The home button restores the overview.
+
+The world spans 96 units on each axis. At 32³ each voxel covers three units per side. Each 4³ voxel block constructs a bitset of intersecting sources, then each empty cell accumulates local emission weighted by coverage. Overlaps add emitted energy with the greatest coverage used as opacity. The solver sees the same size input regardless of source count. The diagnostic solve timer excludes lamp injection and rendering, so use whole-frame timings to compare light counts. The larger grid spacing can soften shadows and miss thin walls.
 
 ## Transport
 
@@ -85,7 +91,7 @@ function frame(worldChanged) {
 }
 ```
 
-Use `sampling('quality', n, 'sweep')` to select the alternative solver. The game supplies `voxelize` and `drawScene`. Solve on the first frame and when geometry, materials or lights change. Camera-only frames can reuse the view. Both input buffers are storage arrays of N³ `vec4f` values indexed by x + N(y + Nz). Cells store nonnegative linear source RGB and opacity. Albedo stores linear diffuse RGB, with the fourth component unused. Opaque black cells reflect when bounce is enabled. The solver writes secondary emission into a separate buffer and preserves the inputs. The demo's [LightPass](lights.js) uploads static solids and albedo once per scene, then sends 64 bytes of emitter data per lighting update.
+Use `sampling('quality', n, 'sweep')` to select the alternative solver. The game supplies `voxelize` and `drawScene`. Solve on the first frame and when geometry, materials or lights change. Camera-only frames can reuse the view. Both input buffers are storage arrays of N³ `vec4f` values indexed by x + N(y + Nz). Cells store nonnegative linear source RGB and opacity. Albedo stores linear diffuse RGB, with the fourth component unused. Opaque black cells reflect when bounce is enabled. The solver writes secondary emission into a separate buffer and preserves the inputs. The demo's [LightPass](lights.js) uploads static solids and albedo once per scene, then sends a 16-byte header and 32 bytes per active lamp on lighting updates. The renderer reads the same GPU buffer for an instanced draw.
 
 The output is a filterable rgba16float 3D texture shaped N × N × 6N. Its Z slabs contain +X, −X, +Y, −Y, +Z and −Z in that order. See the `lighting` function in [render.js](render.js) for filtering, edge clamping and normal weighting. Use `lighting.dispose()` when replacing the volume. The caller owns the device. The standalone constructor defaults to Full when the sampling argument is omitted.
 

@@ -1,3 +1,4 @@
+import {lanterns} from '../3d/citadel.js'
 import {LightPass} from '../3d/lights.js'
 import {createKernels,Volume,sampling} from '../3d/volume.js'
 import {buildScene} from '../3d/scene.js'
@@ -16,6 +17,7 @@ export async function checkVolume(check) {
     for(const algorithm of ['rhrc','sweep']) {
       await checkGameInput(device,kernels,algorithm,(name,ok)=>check(algorithm+' '+name,ok))
     }
+    await checkLanterns(device,kernels,check)
     check('3D GPU validation',!await device.popErrorScope())
   } finally {
     device.destroy()
@@ -119,4 +121,34 @@ async function checkGameInput(device,kernels,algorithm,check) {
   check('3D same-frame response to moving geometry',closed[probe]===0 && open[probe]>0)
   emit.dispose()
   volume.dispose()
+}
+
+async function checkLanterns(device,kernels,check) {
+  const emit=await LightPass.create(device)
+  const lamps=lanterns().map(l=>({...l,color:[1,.5,.125]}))
+  for(const n of [16,32]) {
+    const scene=buildScene('citadel',n)
+    const volume=new Volume(device,kernels,n,sampling('game',n,'sweep'))
+    emit.setScene(scene,volume)
+    const read=async lights=>{
+      const encoder=device.createCommandEncoder()
+      if(lights) {
+        emit.encode(encoder,lights)
+        volume.encodeGPU(encoder)
+      } else volume.encode(encoder,scene)
+      device.queue.submit([encoder.finish()])
+      return volume.read()
+    }
+    // Include the final slot and a coincident lamp with a different color.
+    lamps[255]={...lamps[0],color:[0,.25,2]}
+    for(const count of [256,33,1,0]) {
+      const lights=lamps.slice(0,count)
+      scene.update(lights)
+      const cpu=await read(),gpu=await read(lights)
+      check(n+'³ GPU emission matches CPU for '+count+' lights',
+        gpu.every((x,i)=>Math.abs(x-cpu[i])<.003))
+    }
+    volume.dispose()
+  }
+  emit.dispose()
 }

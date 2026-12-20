@@ -1,3 +1,4 @@
+import { lanterns } from './citadel.js'
 import { icon } from '../src/icons.js'
 import { Renderer, camera } from './render.js'
 import { buildScene } from './scene.js'
@@ -9,7 +10,17 @@ const canvas = $('canvas')
 const params=new URLSearchParams(location.search)
 const mode=$('#mode')
 const algorithm=$('#solver')
-for(const control of [mode,algorithm,$('#grid')]) {
+const presets=[mode,algorithm,$('#grid'),$('#scene')]
+if(params.get('count')) $('#count').value=params.get('count')
+function updateURL() {
+  const url=new URL(location.href)
+  for(const control of presets) url.searchParams.set(control.id,control.value)
+  if(isCity()) url.searchParams.set('count',$('#count').value)
+  else url.searchParams.delete('count')
+  history.replaceState(null,'',url)
+}
+const isCity=()=>$('#scene').value==='citadel'
+for(const control of presets) {
   const value=params.get(control.id)
   if([...control.options].some(o=>o.value===value)) control.value=value
 }
@@ -25,6 +36,7 @@ const defaults = {
 }
 
 let device, kernels, renderer, solver, scene, view, lights, timer, sources
+let target,allLights
 let frames=0, lastCount=0
 let selected=0, yaw=.5, pitch=.5, distance=49, dirty=true, running=false
 let pointer, requested=false, queued=0, previous=0, elapsed=0, stopped=false
@@ -82,15 +94,19 @@ function frame(time) {
   if(queued>=2) return redraw()
   if(running) {
     elapsed+=Math.min(.06,(time-previous)*.001)
+    const city=isCity()
     lights.forEach((l,i)=>{
-      const a=elapsed*(i?-.68:.79)
-      l.position=[l.origin[0]+1.9*Math.sin(a),l.origin[1],l.origin[2]+1.8*(Math.cos(a)-1)]
+      const a=(elapsed-l.start)*(city ? .5+.04*(i%17) : i?-.68:.79)
+      const phase=city?i*2.4:0
+      const r=city?(i<64 ? .65 : 2):1.9
+      l.position[0]=clamp(l.origin[0]+r*(Math.sin(phase+a)-Math.sin(phase)),1,scene.extent-1)
+      l.position[2]=clamp(l.origin[2]+(city?r:1.8)*(Math.cos(phase+a)-Math.cos(phase)),1,scene.extent-1)
     })
     dirty=true
   }
   previous=time
   renderer.resize()
-  view=camera(yaw,pitch,distance,canvas.width/canvas.height)
+  view=camera(yaw,pitch,distance,canvas.width/canvas.height,target)
   const encoder=device.createCommandEncoder()
   let stamp
   if(dirty) {
@@ -100,7 +116,7 @@ function frame(time) {
     if(stamp) timer.end(encoder)
     dirty=false
   }
-  renderer.encode(encoder,view,lights,[solver.n,1,+$('#view').value,$('#bloom').checked ? .34 : 0],$('#ssao').checked)
+  renderer.encode(encoder,view,lights,[solver.n,isCity() ? .44 : 1,+$('#view').value,$('#bloom').checked ? .34 : 0],$('#ssao').checked)
   device.queue.submit([encoder.finish()])
   if(stamp) timer.read(solver).catch(fail)
   queued++
@@ -122,8 +138,6 @@ function toggle(on) {
   lastCount=previous
   frames=0
   $('#rate').value=''
-  elapsed=0
-  for(const l of lights) l.origin=l.position.slice()
   icon($('#motion i'),running?'pause':'play')
   $('#motion span').textContent=running?'Pause lights':'Animate lights'
   $('#motion').setAttribute('aria-pressed',String(running))
@@ -135,7 +149,8 @@ function updateLight(l) {
 function controls(i) {
   selected=i
   const light=lights[i]
-  tabs.forEach((tab,j)=>{
+  if(isCity()) $('#pick').value=i
+  else tabs.forEach((tab,j)=>{
     tab.setAttribute('aria-pressed',String(i===j))
     tab.style.setProperty('--color',lights[j].hex)
   })
@@ -149,14 +164,38 @@ function controls(i) {
     el.previousElementSibling.value=(+el.value).toFixed(el.id==='height'?1:0)
   }
 }
+function setCount() {
+  const count=isCity()?+$('#count').value:2
+  lights=allLights.slice(0,count)
+  $('#countLabel').value=isCity()?count+' / '+allLights.length:''
+  if(isCity()) {
+    const picker=$('#pick')
+    while(picker.length>count) picker.remove(picker.length-1)
+    while(picker.length<count) picker.add(new Option('Light '+(picker.length+1),picker.length))
+    const input=$('#count')
+    input.style.setProperty('--fill',100*(count-1)/(input.max-1)+'%')
+  }
+  controls(Math.min(selected,count-1))
+  redraw(true)
+}
 function build(reset) {
   const name=$('#scene').value, n=+$('#grid').value
   if(reset) {
-    lights=defaults[name].map((p,i)=>({
+    home()
+    selected=0
+    elapsed=0
+    $('#many').hidden=!isCity()
+    $('.tabs').hidden=isCity()
+    $('#height').max=isCity()?64:23
+    allLights=isCity()?lanterns():defaults[name].map((p,i)=>({
       position:p.slice(),radius:i?1.05:1.15,power:32,hex:i?'#1d90ff':'#ff6c22'
     }))
-    lights.forEach(updateLight)
-    controls(0)
+    allLights.forEach(l=>{
+      updateLight(l)
+      l.origin=l.position.slice()
+      l.start=0
+    })
+    setCount()
     toggle(false)
   }
   const config=sampling(mode.value,n,algorithm.value)
@@ -174,17 +213,18 @@ function build(reset) {
   }
   if(reset || resize) scene=buildScene(name,n)
   sources.setScene(scene,solver)
-  renderer.setScene(scene,solver)
+  renderer.setScene(scene,solver,sources)
   redraw(true)
 }
 function home() {
-  yaw=.5
-  pitch=.5
-  distance=49
+  yaw=isCity() ? .32 : .5
+  pitch=isCity() ? .55 : .5
+  distance=isCity()?158:49
+  target=isCity()?[48,17,48]:[16,7.3,16]
   redraw()
 }
 function zoom(factor) {
-  distance=clamp(distance*factor,32,95)
+  distance=clamp(distance*factor,isCity()?27:32,isCity()?275:95)
   redraw()
 }
 function orbit(dx,dy) {
@@ -198,12 +238,16 @@ function coords(e) {
 }
 function hit(e) {
   const [x,y]=coords(e)
-  return lights.findIndex(l=>{
+  let best=-1, closest=Infinity
+  for(const [i,l] of lights.entries()) {
+    const depth=l.position.reduce((sum,v,k)=>sum+(v-view.data[k])*view.data[12+k],0)
+    if(depth<scene.extent/8) continue
     const [a,b]=view.project(l.position)
-    const [edge]=view.project(l.position.map((v,i)=>v+view.data[i+4]*l.radius))
-    const r=Math.max(15,Math.abs(edge-a)*canvas.clientWidth/2)
-    return Math.hypot((a-x)*canvas.clientWidth,(b-y)*canvas.clientHeight)<2*r
-  })
+    const r=Math.max(isCity()?7:15,view.data[7]*l.radius*canvas.clientWidth/(2*depth))
+    const d=Math.hypot((a-x)*canvas.clientWidth,(b-y)*canvas.clientHeight)*.5
+    if(d<r && d<closest) { best=i; closest=d }
+  }
+  return best
 }
 function interaction() {
   const fingers=new Map()
@@ -221,12 +265,14 @@ function interaction() {
       spread=separation()
       return
     }
-    const index=hit(e)
-    pointer={id:e.pointerId,index,x:e.clientX,y:e.clientY}
+    const index=e.shiftKey?-1:hit(e)
+    pointer={id:e.pointerId,index,pan:e.shiftKey,x:e.clientX,y:e.clientY}
     if(index!==-1) {
       toggle(false)
       controls(index)
       const p=lights[index].position
+      lights[index].origin=p.slice()
+      lights[index].start=elapsed
       const q=view.plane(...coords(e),p[1])
       pointer.offset=q?p.map((v,i)=>v-q[i]):[0,0,0]
     }
@@ -246,12 +292,17 @@ function interaction() {
     }
     if(pointer.id!==e.pointerId) return
     if(pointer.index===-1) {
-      orbit((pointer.x-e.clientX)*.009,(e.clientY-pointer.y)*.009)
+      if(pointer.pan) {
+        const k=2*distance/(canvas.clientHeight*view.data[11])
+        target=target.map((v,i)=>clamp(v+k*((pointer.x-e.clientX)*view.data[4+i]+
+          (e.clientY-pointer.y)*view.data[8+i]),0,scene.extent))
+        redraw()
+      } else orbit((pointer.x-e.clientX)*.009,(e.clientY-pointer.y)*.009)
     } else {
       const p=lights[pointer.index].position
       const q=view.plane(...coords(e),p[1])
       if(q) {
-        for (const i of [0,2]) p[i]=clamp(q[i]+pointer.offset[i],2,30)
+        for (const i of [0,2]) p[i]=lights[pointer.index].origin[i]=clamp(q[i]+pointer.offset[i],2,scene.extent-2)
         redraw(true)
       }
     }
@@ -277,18 +328,20 @@ function interaction() {
     l.hex=$('#color').value
     l.power=+$('#power').value
     l.position[1]=+$('#height').value
-    if(running) l.origin[1]=l.position[1]
+    l.origin[1]=l.position[1]
     updateLight(l)
     controls(selected)
     redraw(true)
   }
-  $('#scene').onchange=$('#reset').onclick=()=>{home();build(true)}
+  $('#pick').onchange=()=>controls(+$('#pick').value)
+  $('#count').oninput=setCount
+  $('#count').onchange=updateURL
+  $('#scene').onchange=()=>{updateURL();build(true)}
+  $('#reset').onclick=()=>{ $('#count').value=128;updateURL();build(true) }
   $('#motion').onclick=()=>toggle(!running)
   $('#home').onclick=home
   algorithm.onchange=mode.onchange=$('#grid').onchange=()=>{
-    const url=new URL(location.href)
-    for(const control of [mode,algorithm,$('#grid')]) url.searchParams.set(control.id,control.value)
-    history.replaceState(null,'',url)
+    updateURL()
     build(false)
   }
   $('#view').onchange=()=>{
