@@ -1,6 +1,6 @@
 import { test } from 'node:test'
 import assert from 'node:assert/strict'
-import { FrameTiming, queriesPerFrame } from '../src/3d/frame-timing.js'
+import { FrameTiming, queriesPerFrame, updateMedian } from '../src/3d/frame-timing.js'
 import { citadelBenchmarks, lampBenchmarks } from '../src/3d/SolverComparison'
 import { lampMethods } from './benchmark3d.js'
 
@@ -21,17 +21,17 @@ test('Independent timestamps count overlapping passes once within each category'
     stamps[pass.beginningOfPassWriteIndex] = BigInt(start * 1e6)
     stamps[pass.endOfPassWriteIndex] = BigInt(end * 1e6)
   }
-  assert.deepEqual(time.read(stamps), { gi: 3, lamps: 3, frame: 8 })
+  assert.deepEqual(time.read(stamps), { gi: 3, lamps: 3, sun: 1, draw: 7, frame: 8 })
 })
 
 test('Reused lighting differs from an update shorter than the timer resolution', () => {
   const time = new FrameTiming({})
   time.pass('draw')
-  assert.deepEqual(time.read([10n, 500010n]), { frame: 0.5, gi: null, lamps: null })
+  assert.deepEqual(time.read([10n, 500010n]), { frame: 0.5, draw: 0.5, sun: null, gi: null, lamps: null })
   const image = new FrameTiming({})
   image.pass('gi')
   image.pass('draw')
-  assert.deepEqual(image.read([10n, 10n, 10n, 500010n]), { frame: 0.5, gi: 0, lamps: null })
+  assert.deepEqual(image.read([10n, 10n, 10n, 500010n]), { frame: 0.5, draw: 0.5, sun: null, gi: 0, lamps: null })
 })
 
 test('Comparison includes each lamp method and reports update and frame times independently', () => {
@@ -50,4 +50,19 @@ test('Comparison includes each lamp method and reports update and frame times in
     if (key === 'apv') assert.equal(row.gi, null)
     else within(row.gi, row.giRange)
   }
+})
+
+test('Frame bounds cover out-of-order starts and finishes without counting idle time as updates', () => {
+  const time = new FrameTiming({})
+  for (const stage of ['gi', 'lamps', 'draw']) time.pass(stage)
+  const stamps = [3, 11, 1, 2, 6, 10].map(ms => BigInt(ms * 1e6))
+  assert.deepEqual(time.read(stamps), { frame: 10, gi: 8, lamps: 1, draw: 4, sun: null })
+  assert.throws(() => time.read(stamps.slice(0, -1)), RangeError)
+  assert.throws(() => time.pass('untracked'), RangeError)
+})
+
+test('Median update time excludes cache hits but keeps measured zeros', () => {
+  const frames = [null, null, null, 2, 0, 4].map(gi => ({ gi }))
+  assert.equal(updateMedian(frames, 'gi'), 2)
+  assert.equal(updateMedian(frames.slice(0, 2), 'gi'), null)
 })

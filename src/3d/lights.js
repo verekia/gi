@@ -261,15 +261,21 @@ export class LightPass {
     this.inject(encoder, timing)
   }
 
-  inject(encoder, timing) {
+  inject(encoder, timing, needIncident = true) {
     this.sunMap?.encode(encoder, this.sunMap.mesh, this.scene.sun, timing)
     if (!this.group) return
-    const timestampWrites = timing?.pass(this.injectGI ? 'gi' : 'lamps')
-    const pass = encoder.beginComputePass({ label: 'Inject moving lights', timestampWrites })
-    pass.setPipeline(this.pipeline)
-    pass.setBindGroup(0, this.group)
-    pass.dispatchWorkgroups(this.groups, this.groups, this.groups)
-    pass.end()
+    const gi = needIncident && this.injectGI
+    // The fill may still need its own injection with diffuse bounce off.
+    // Charge the shared dispatch exactly once, to the active consumer.
+    if (gi || this.fillTarget?.hasFill) {
+      const timestampWrites = timing?.pass(gi ? 'gi' : 'lamps')
+      const pass = encoder.beginComputePass({ label: 'Inject moving lights', timestampWrites })
+      pass.setPipeline(this.pipeline)
+      pass.setBindGroup(0, this.group)
+      pass.dispatchWorkgroups(this.groups, this.groups, this.groups)
+      pass.end()
+    }
+    // Publish zero once if the last unranked light just became mapped.
     this.fill?.encodeGPU(encoder, false, timing)
   }
 

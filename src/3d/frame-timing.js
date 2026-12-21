@@ -2,6 +2,17 @@
 // four filtered surface bounces and the final draw through tone mapping.
 // Only the pairs used by this frame are read. A cached stage stays null.
 export const queriesPerFrame = 32
+const stages = ['gi', 'lamps', 'sun', 'draw']
+
+// A cache hit has no update cost to sample. Keep a genuine zero when
+// both timestamps land on the same GPU clock tick.
+export function updateMedian(frames, stage) {
+  const values = frames
+    .map(f => f[stage])
+    .filter(ms => ms !== null)
+    .sort((a, b) => a - b)
+  return values[Math.floor(values.length / 2)] ?? null
+}
 
 export class FrameTiming {
   constructor(querySet, frame = 0) {
@@ -11,6 +22,7 @@ export class FrameTiming {
   }
 
   pass(stage) {
+    if (!stages.includes(stage)) throw RangeError('Unknown GPU stage ' + stage)
     if (this.stages.length >= queriesPerFrame / 2) throw RangeError('Too many timed GPU passes')
     const index = this.base + 2 * this.stages.length
     this.stages.push(stage)
@@ -21,13 +33,27 @@ export class FrameTiming {
     // Vertex work can start while an earlier compute pass is running.
     // Measure each pass against its own end. Merge overlapping intervals
     // within each stage, keeping the whole frame independent of the split.
-    const intervals = { gi: [], lamps: [] }
+    if (!this.stages.length) throw RangeError('No GPU passes recorded')
+    const intervals = { gi: [], lamps: [], sun: [], draw: [] }
+    let first = stamps[this.base],
+      last = first
     for (const [i, stage] of this.stages.entries()) {
       const index = this.base + 2 * i
-      intervals[stage]?.push([stamps[index], stamps[index + 1]])
+      const start = stamps[index],
+        end = stamps[index + 1]
+      if (start === undefined || end === undefined || end < start) throw RangeError('Invalid GPU timestamp pair')
+      intervals[stage].push([start, end])
+      if (start < first) first = start
+      if (end > last) last = end
     }
-    const frame = Number(stamps[this.base + this.stages.length * 2 - 1] - stamps[this.base]) / 1e6
-    return { frame, gi: elapsed(intervals.gi), lamps: elapsed(intervals.lamps) }
+    // Include gaps between passes and work finishing out of submission order.
+    return {
+      frame: Number(last - first) / 1e6,
+      gi: elapsed(intervals.gi),
+      lamps: elapsed(intervals.lamps),
+      sun: elapsed(intervals.sun),
+      draw: elapsed(intervals.draw),
+    }
   }
 }
 
@@ -42,3 +68,5 @@ function elapsed(intervals) {
   }
   return Number(ns) / 1e6
 }
+
+export const formatGpuTime = ms => (ms === null ? 'cached' : ms === 0 ? '≈0 ms' : ms.toFixed(2) + ' ms')

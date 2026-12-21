@@ -2,20 +2,13 @@ import { Renderer, camera } from '../src/3d/render.js'
 import { LightPass } from '../src/3d/lights.js'
 import { createKernels } from '../src/3d/volume.js'
 import { encodeLighting } from '../src/3d/lighting.js'
-import { imageKernels } from '../src/3d/image-sweep.js'
+import { giIds as allSolvers } from '../src/3d/methods.js'
 import { decodeAPV, lampKey } from '../src/3d/apv.js'
 import { assetStem } from '../src/3d/routes.js'
 import { rgbSSIM } from './ssim.js'
 import { createReference, referencePipelines } from '../src/3d/reference.js'
 import { sceneLamps, lampColor } from '../src/3d/lamps.js'
-import {
-  lampMethods,
-  prepareComparison,
-  comparisonLevel,
-  comparisonVolume,
-  comparisonImage,
-  moveLanterns,
-} from './benchmark3d.js'
+import { lampMethods, prepareComparison, comparisonLevel, comparisonVolume, moveLanterns } from './benchmark3d.js'
 
 // Compare displayed RGB with the same transfer function as the reference wipe.
 // The dark mask is based solely on the reference. A positive error here can
@@ -196,8 +189,6 @@ async function hdrReader(device, renderer) {
   }
 }
 
-const allSolvers = ['sweep', 'cones', 'sh', 'apv', 'links', 'image', 'surface', 'compact']
-
 export function lightingView(shot = 'stairs', samples = 256, solvers = allSolvers) {
   if (!Object.hasOwn(angles, shot)) throw Error('Unknown Citadel view')
   return measureSequence(
@@ -293,11 +284,7 @@ async function measureSequence(name, samples, frames, methods, width, yawStep, f
     const emit = await LightPass.create(device)
     const lamps = sceneLamps(name).slice(0, city ? 128 : 2)
     for (const l of lamps) l.color = lampColor(l)
-    let imageLevel, imagePipelines, preset, halfReference
-    if (methods.some(m => m.solver === 'image')) {
-      imageLevel = await comparisonImage(renderer, methods, name, 32)
-      imagePipelines = await imageKernels(device)
-    }
+    let preset, halfReference
     if (methods.some(m => m.solver === 'apv')) {
       const response = await fetch('/public/apv/' + assetStem(name) + '.bin')
       if (!response.ok) throw Error('Missing APV fixture')
@@ -346,8 +333,8 @@ async function measureSequence(name, samples, frames, methods, width, yawStep, f
       renderer.shadows?.dispose()
       renderer.shadows = null
       const image = method.solver === 'image'
-      const level = comparisonLevel(image ? imageLevel : scene, method, 32)
-      const volume = comparisonVolume(device, kernels, renderer, method, 32, level, emit, imagePipelines, preset)
+      const level = comparisonLevel(scene, method, 32)
+      const volume = comparisonVolume(device, kernels, renderer, method, 32, level, emit, preset)
       if (method.solver === 'apv' && volume.fileKey !== preset.key) throw Error('APV fixture was not used')
       let isolated
       const images = []
@@ -365,7 +352,7 @@ async function measureSequence(name, samples, frames, methods, width, yawStep, f
             false,
             false,
             0,
-            image ? { bounce, contacts: false, limit: 512 } : null,
+            image ? { bounce, contacts: false, limit: 512, margin: method.margin } : null,
           )
           device.queue.submit([enc.finish()])
         }

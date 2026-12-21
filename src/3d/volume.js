@@ -228,14 +228,16 @@ export class Volume {
       if (this.surfaceOnly) return
       // Cones carry only unranked lamps. Never double-count the cached bounce.
       bounce = false
-      if (!this.hasFill && this.noFill) return this.view
-      this.noFill = !this.hasFill
     }
+    // Clear once when bounce and ranked fill both stop. An empty atlas
+    // stays valid across lamp and camera changes until a solve writes it.
+    if (this.emptyField && !bounce && !this.hasFill) return this.view
     return this.solve(encoder, bounce, timing?.pass(this.surface || (this.includesFill && !bounce) ? 'lamps' : 'gi'))
   }
 
   solve(encoder, bounce, timestampWrites) {
     const solve = bounce || !this.indirectOnly || (this.includesFill && this.hasFill)
+    this.emptyField = !solve
     if (!solve) encoder.clearBuffer(this.field)
     const pass = encoder.beginComputePass({
       label: this.cones ? 'Voxel cones' : '3D Sweep',

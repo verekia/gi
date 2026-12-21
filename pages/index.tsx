@@ -1,8 +1,10 @@
 import { useEffect } from 'react'
 import { lightingDefaults } from '../src/3d/lamp-shadows'
 import { scenes } from '../src/3d/routes'
+import { Pipeline } from '../src/3d/Pipeline'
 import { Guide } from '../src/Guide'
-import { SolverComparison, giMethods } from '../src/3d/SolverComparison'
+import { giNames, lampNames } from '../src/3d/methods'
+import { SolverComparison } from '../src/3d/SolverComparison'
 import { Header } from '../src/Header'
 
 export default function Lab({ initialScene = 'citadel' }: { initialScene?: string }) {
@@ -114,7 +116,7 @@ export default function Lab({ initialScene = 'citadel' }: { initialScene?: strin
               <label htmlFor="solver">GI method</label>
               <div className="picker small">
                 <select id="solver" defaultValue={defaults.gi}>
-                  {giMethods.map(({ id, name }) => (
+                  {Object.entries(giNames).map(([id, name]) => (
                     <option key={id} value={id}>
                       {name}
                     </option>
@@ -199,11 +201,11 @@ export default function Lab({ initialScene = 'citadel' }: { initialScene?: strin
               <label htmlFor="visibility">Lamp shadows</label>
               <div className="picker small">
                 <select id="visibility" defaultValue={defaults.direct}>
-                  <option value="mesh">Mesh maps</option>
-                  <option value="budget">Ranked maps</option>
-                  <option value="grid">Shared grid</option>
-                  <option value="clearance">Clearance shadows</option>
-                  <option value="off">Unshadowed</option>
+                  {Object.entries(lampNames).map(([id, name]) => (
+                    <option key={id} value={id}>
+                      {name}
+                    </option>
+                  ))}
                 </select>
                 <i data-icon="down" />
               </div>
@@ -340,10 +342,11 @@ export default function Lab({ initialScene = 'citadel' }: { initialScene?: strin
       </main>
       <SolverComparison />
       <Guide>
+        <Pipeline />
         <p>
           Look at the floor under an arch. <strong>Direct lamp lighting</strong> determines which lamps reach it.
           <strong> GI method</strong> estimates how much light bounces onto it from nearby walls. Pause the lamps and
-          turn off Diffuse bounce to see the direct light alone.
+          turn off bounce and ambient lighting to isolate direct light.
         </p>
         <h3>Direct lamp lighting</h3>
         <p>

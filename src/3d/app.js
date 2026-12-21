@@ -1,17 +1,19 @@
-import { FrameTiming, queriesPerFrame } from './frame-timing.js'
+import { updatePipeline } from './guide.js'
+import { displayPlan } from './display.js'
+import { FrameTiming, queriesPerFrame, formatGpuTime } from './frame-timing.js'
 import { sunlight, daylightPresets, rayPresets } from './sun.js'
 import { sceneFromURL, sceneURL, scenes } from './routes.js'
 import { models, loadModel, moveModelLight } from './models.js'
-import { bindLighting, updateTransport, encodeLighting, transportSettings } from './lighting.js'
-import { lightingDefaults, lightingPlan } from './lamp-shadows.js'
+import { prepareLighting, bindLighting, updateTransport, encodeLighting, transportSettings } from './lighting.js'
+import { lightingDefaults, lightingPlan, shadowBudget, supportsGI } from './lamp-shadows.js'
 import { lampKey, loadAPV } from './apv.js'
 import { defaultCount, lampColor, sceneLamps } from './lamps.js'
 import { orbitRadius } from './citadel.js'
-import { ImageSweep, imageKernels } from './image-sweep.js'
+import { ImageSweep } from './image-sweep.js'
 import { icon } from '../icons.js'
 import { Renderer, camera } from './render.js'
 import { buildScene } from './scene.js'
-import { createKernels, sampling } from './volume.js'
+import { createKernels } from './volume.js'
 import { coneDirections } from './cones.js'
 import { LightPass } from './lights.js'
 
@@ -219,8 +221,8 @@ const guide = $('#guide-title').closest('dialog')
 const comparison = $('#comparison')
 const message = $('#message')
 let device, kernels, renderer, solver, scene, view, lights, timer, sources
-let imageReady,
-  buildId = 0
+let buildId = 0,
+  lastGpuSample
 let target,
   allLights,
   model,
@@ -248,8 +250,6 @@ function fail(error) {
   console.error(error)
 }
 
-const formatGpuTime = ms => (ms === null ? 'cached' : ms === 0 ? '≈0 ms' : ms.toFixed(2) + ' ms')
-
 // Query a single frame at a time. The CPU never waits for this readback.
 function gpuTimer() {
   const querySet = device.createQuerySet({ type: 'timestamp', count: queriesPerFrame })
@@ -258,6 +258,7 @@ function gpuTimer() {
   const copy = device.createBuffer({ size, usage: GPUBufferUsage.MAP_READ | GPUBufferUsage.COPY_DST })
   let pending = false,
     last = -Infinity,
+    revision,
     skipped = false
   return {
     start(time, relight) {
@@ -269,6 +270,7 @@ function gpuTimer() {
       skipped = false
       last = time
       pending = true
+      revision = buildId
       return new FrameTiming(querySet)
     },
     end(encoder) {
@@ -278,8 +280,10 @@ function gpuTimer() {
     async read(volume, timing) {
       try {
         await copy.mapAsync(GPUMapMode.READ)
-        if (solver !== volume) return
-        const { gi, lamps, frame: frameMs } = timing.read(new BigUint64Array(copy.getMappedRange()))
+        if (solver !== volume || revision !== buildId) return
+        const sample = timing.read(new BigUint64Array(copy.getMappedRange()))
+        const { gi, lamps, frame: frameMs } = sample
+        lastGpuSample = sample
         const grid =
           volume instanceof ImageSweep
             ? volume.width + '×' + volume.height
@@ -416,6 +420,22 @@ function redraw(relight = false) {
     }
   })
 }
+function displaySettings() {
+  return displayPlan({
+    view: +$('#view').value,
+    capture: !!capture,
+    sky: +$('#sky').value / 100,
+    ao: $('#ao').value,
+    strength: +$('#strength').value / 100,
+    meshReady: !!renderer?.map,
+    image: algorithm.value === 'image',
+    bloom: $('#bloom').value,
+    rays: rays.checked && +density.value > 0,
+    sun: +sun.value > 0,
+    lampRays: rayLamps.checked && !rayLamps.disabled,
+  })
+}
+
 function frame(time) {
   requested = false
   if ($('main').inert || loading || stopped || guide.open || comparison.open) return
@@ -446,7 +466,7 @@ function frame(time) {
   if (savedView && harbor()) view.clipNear = 0.1
   const encoder = device.createCommandEncoder()
   const image = solver instanceof ImageSweep
-  if (sources.direct.adaptive) dirty = true
+  if (sources.direct.adaptive && lights.length > sources.direct.budget) dirty = true
   if (scene.motion) {
     if (running && scene.motion.move(elapsed))
       device.queue.writeBuffer(renderer.mesh, scene.motion.start * 4, scene.motion.vertices)
@@ -462,28 +482,28 @@ function frame(time) {
     encodeLighting(renderer, encoder, solver, lights, view, $('#bounce').checked, historyMs, stamp)
     dirty = false
   }
-  const bloom = capture ? 'off' : $('#bloom').value
-  renderer.fog =
-    capture || !rays.checked
-      ? null
-      : {
-          density: +density.value / 100,
-          scattering: +scattering.value / 100,
-          lamps: rayLamps.checked && !rayLamps.disabled,
-          moving: running,
-        }
+  const display = displaySettings()
+  const { bloom } = display
+  renderer.fog = display.fog
+    ? {
+        density: +density.value / 100,
+        scattering: +scattering.value / 100,
+        lamps: rayLamps.checked && !rayLamps.disabled,
+        moving: running,
+      }
+    : null
   renderer.encode(
     encoder,
     view,
     capture || +$('#intensity').value === 0 || (model && !$('#markers').checked) ? [] : lights,
     [solver.n, large() ? 0.44 : 1, +$('#view').value, bloom === 'off' ? 0 : 0.34],
-    !capture && $('#ao').value === 'ssao',
+    display.ssao,
     bloom === 'smooth',
-    !capture && $('#ao').value === 'mesh' ? +$('#strength').value / 100 : 0,
+    display.meshStrength,
     image
       ? {
           bounce: $('#bounce').checked,
-          contacts: !capture && $('#ao').value === 'horizon' && $('#view').value === '0',
+          contacts: display.contacts,
           limit: +$('#size').value,
           margin: bounceMargin.checked ? 16 : 0,
         }
@@ -571,25 +591,6 @@ function setCount() {
 function isProbe() {
   return algorithm.value === 'sh' || algorithm.value === 'apv'
 }
-async function prepareSolver({ direct: { shared }, independentFill }) {
-  if (independentFill)
-    await renderer.prepareFill(algorithm.value === 'image', sampling(mode.value, +$('#grid').value, 'cones').order)
-  if (shared) await renderer.prepareGrid()
-  else await renderer.prepareDirect()
-  if (harbor()) return renderer.prepareHarbor(shared)
-  if (sparse()) return renderer.prepareSurface(algorithm.value === 'compact')
-  if (algorithm.value === 'image') {
-    ;[imageReady] = await Promise.all([
-      imageReady ?? imageKernels(device),
-      renderer.prepareImage(!!model, true, shared),
-    ])
-    return
-  }
-  if (model && shared) await renderer.materials.prepareGrid()
-  if (isProbe()) await renderer.prepareProbes()
-  else if (algorithm.value === 'links') await renderer.prepareLinks(!!model)
-}
-
 function samplingControls() {
   updateAtmosphere()
   const { budgeted, gridFallback } = planForControls().direct
@@ -620,26 +621,19 @@ function samplingControls() {
 }
 
 function restrictControls(imported) {
-  for (const option of algorithm.options) {
-    option.disabled =
-      option.value === 'compact'
-        ? !isCity()
-        : harbor()
-          ? option.value !== 'surface'
-          : imported && option.value === 'surface'
-    option.hidden = option.disabled
-  }
-  for (const choice of choices)
-    choice.disabled = ![...algorithm.options].some(o => o.value === choice.dataset.solver && !o.disabled)
   const name = $('#scene').value
+  for (const option of algorithm.options) {
+    option.disabled = option.hidden = !supportsGI(name, option.value)
+  }
+  for (const choice of choices) choice.disabled = !supportsGI(name, choice.dataset.solver)
   const capacity = sceneLamps(name).length
   for (const option of budget.options) {
     option.disabled = option.hidden = +option.value >= capacity && +option.value !== 256
   }
-  const selectedBudget = budgets.get(name) ?? (isCity() ? 64 : harbor() ? 8 : imported ? 4 : 1)
+  const selectedBudget = budgets.get(name) ?? shadowBudget(name)
   budget.value = String(+selectedBudget >= capacity ? 256 : selectedBudget)
   visibility.value = isCity() ? cityShadows : otherShadows
-  if (algorithm.selectedOptions[0].disabled) algorithm.value = harbor() ? 'surface' : 'cones'
+  if (algorithm.selectedOptions[0].disabled) algorithm.value = lightingDefaults(name, algorithm.value).gi
   selectDay($('#scene').value)
   const ao = $('#ao')
   ao.querySelector('[value="mesh"]').disabled = imported || harbor()
@@ -733,23 +727,13 @@ async function changeScene(initial = false, restoring = false) {
 async function build(reset) {
   const id = ++buildId
   const plan = planForControls()
-  const { shared, blockerSize } = plan.direct
+  const { blockerSize } = plan.direct
   const image = algorithm.value === 'image'
   const linked = algorithm.value === 'links'
-  if (
-    (plan.independentFill && !renderer.hasFill(image, sampling(mode.value, +$('#grid').value, 'cones').order)) ||
-    (shared && !renderer.shadowPipelines?.gridCache) ||
-    (shared && model && !image && !renderer.materials.grid) ||
-    (harbor() && (!renderer.shadowPipelines?.sun || (shared && !renderer.outdoorGridDraw))) ||
-    (sparse() && (!renderer.surfacePipelines || (plan.compact && !renderer.compactPipelines))) ||
-    (isProbe() && !renderer.probePipelines) ||
-    (linked && (!renderer.linkPipelines || (model && !renderer.linkPipelines.model))) ||
-    !renderer.directDraw ||
-    (image &&
-      (!imageReady?.trace ||
-        !renderer.imageMeshDraw ||
-        (model && !renderer.materials[shared ? 'imageGrid' : 'imageMesh'])))
-  ) {
+  const n = +$('#grid').value
+  const options = { mode: mode.value, period: +$('#period').value, reflections: +reflections.value }
+  const preparing = prepareLighting(renderer, plan, n, options)
+  if (preparing) {
     $('main').inert = true
     message.hidden = false
     message.textContent = isProbe()
@@ -759,15 +743,14 @@ async function build(reset) {
         : image
           ? 'Preparing image sweep…'
           : 'Preparing lamp shadows…'
-    await prepareSolver(plan)
+    await preparing
     if (id !== buildId) return
     message.hidden = true
     $('main').inert = false
   }
   samplingControls()
   const method = algorithm.value
-  const name = $('#scene').value,
-    n = +$('#grid').value
+  const name = plan.scene
   if (reset) {
     home()
     selected = 0
@@ -827,11 +810,7 @@ async function build(reset) {
       $('main').inert = false
     }
   }
-  const config = transportSettings(plan, n, {
-    mode: mode.value,
-    period: +$('#period').value,
-    reflections: +reflections.value,
-  })
+  const config = transportSettings(plan, n, options)
   for (const option of mode.options) {
     const level = option.value[0].toUpperCase() + option.value.slice(1)
     const { order, cones, links, probes, surfaceRays } = transportSettings(plan, n, { mode: option.value })
@@ -844,8 +823,9 @@ async function build(reset) {
     image !== solver instanceof ImageSweep ||
     (scene?.blockerSize ?? 0) !== blockerSize ||
     (image && !!scene?.cells !== plan.independentFill)
-  const next = updateTransport(solver, device, renderer, kernels, imageReady, n, config)
-  if (next !== solver) {
+  const next = updateTransport(solver, device, renderer, kernels, renderer.imageKernels, n, config)
+  lastGpuSample = undefined
+  if (timer || next !== solver) {
     $('#cost').value = n + (image ? ' slices' : '³ grid')
     $('#breakdown').value = ''
   }
@@ -1186,7 +1166,25 @@ for (const dialog of [guide, comparison]) {
     redraw()
   })
 }
-$('#info').addEventListener('click', () => guide.showModal())
+// Refresh the guide only on open. It reads an existing timestamp sample
+// and never queues a frame or a benchmark.
+function showPipeline() {
+  const plan = planForControls()
+  const intensity = +$('#intensity').value
+  updatePipeline(guide, plan, displaySettings(), lastGpuSample, {
+    sun: +sun.value,
+    intensity,
+    hasLamps: intensity > 0 && (lights?.some(l => l.power > 0) ?? true),
+    count: lights?.length ?? defaultCount(plan.scene),
+    bounce: $('#bounce').checked,
+    margin: bounceMargin.checked,
+    view: +$('#view').value,
+    viewName: $('#view').selectedOptions[0].text,
+  })
+  guide.showModal()
+  guide.scrollTop = 0
+}
+$('#info').addEventListener('click', showPipeline)
 const choices = comparison.querySelectorAll('[data-solver]')
 const shadowChoices = comparison.querySelectorAll('[data-visibility]')
 $('#compare').addEventListener('click', () => {

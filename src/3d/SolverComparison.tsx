@@ -1,3 +1,5 @@
+import { giNames, lampNames } from './methods'
+
 const sources = {
   'Radiance sweeping': 'https://jason.today/src-explainer',
   'Discrete ordinates': 'https://diglib.eg.org/bitstreams/ea50d01a-aee8-49f0-98ea-e3507eee38d6/download#page=2',
@@ -12,56 +14,56 @@ const sources = {
 export const giMethods = [
   {
     id: 'sweep',
-    name: 'Sweep RC',
+    name: giNames.sweep,
     strength: 'Reuses light as it crosses each slice.',
     weakness: 'Thin walls can leak bounce.',
     sources: ['Radiance sweeping', 'Discrete ordinates'],
   },
   {
     id: 'cones',
-    name: 'Voxel cones',
+    name: giNames.cones,
     strength: 'Gathers distant bounce cheaply.',
     weakness: 'Light can leak through thin walls.',
     sources: ['Voxel cone tracing (VCT)'],
   },
   {
     id: 'sh',
-    name: 'Live SH probes',
+    name: giNames.sh,
     strength: 'Reuses paths as lights move.',
     weakness: 'Soft bounce can miss fine details.',
     sources: ['Irradiance SH'],
   },
   {
     id: 'apv',
-    name: 'Baked APV',
+    name: giNames.apv,
     strength: 'Dense probes near walls.',
     weakness: 'Fixed lamps. Edits trigger a new bake.',
     sources: ['Adaptive Probe Volumes', 'Irradiance SH'],
   },
   {
     id: 'links',
-    name: 'Surface links',
+    name: giNames.links,
     strength: 'Up to four diffuse bounces.',
     weakness: 'Moving walls need new links.',
     sources: ['Illumination composition'],
   },
   {
     id: 'image',
-    name: 'Image sweep',
+    name: giNames.image,
     strength: 'Needs less CPU memory.',
     weakness: 'Recomputes as you move.',
     sources: ['Radiance sweeping'],
   },
   {
     id: 'surface',
-    name: 'Surface cache',
+    name: giNames.surface,
     strength: 'Reuses paths between surfaces.',
     weakness: 'Only for procedural scenes.',
     sources: ['Illumination composition'],
   },
   {
     id: 'compact',
-    name: 'Compact GI',
+    name: giNames.compact,
     strength: 'Less bounce error at Game memory cost.',
     weakness: 'Longer setup. Citadel only.',
     sources: ['Illumination composition', 'Stratified resampling'],
@@ -94,7 +96,7 @@ export const citadelBenchmarks = {
 export const lampBenchmarks = [
   {
     id: 'mesh',
-    name: 'Mesh maps',
+    name: lampNames.mesh,
     description: 'Each lamp gets a shadow map. Fine detail costs more as you add lamps.',
     views: [90.26, 89.02, 85.35],
     lamps: 4.13,
@@ -104,7 +106,7 @@ export const lampBenchmarks = [
   },
   {
     id: 'budget',
-    name: 'Ranked maps',
+    name: lampNames.budget,
     description: 'The top 64 lamps get maps in this test. The rest use cones in Citadel and grid shadows elsewhere.',
     views: [88.87, 83, 81.88],
     lamps: 2.42,
@@ -114,7 +116,7 @@ export const lampBenchmarks = [
   },
   {
     id: 'grid',
-    name: 'Shared grid',
+    name: lampNames.grid,
     description: 'All lamps check the same 192³ grid. Thin walls can leak light.',
     views: [88.67, 87.86, 85.18],
     lamps: 0.92,
@@ -124,7 +126,7 @@ export const lampBenchmarks = [
   },
   {
     id: 'clearance',
-    name: 'Clearance shadows',
+    name: lampNames.clearance,
     description: 'Stores distance to surfaces in a grid. Catches thinner blockers but can shimmer as the camera moves.',
     views: [90.51, 89.37, 85.83],
     lamps: 0.85,
@@ -134,7 +136,7 @@ export const lampBenchmarks = [
   },
   {
     id: 'off',
-    name: 'Unshadowed',
+    name: lampNames.off,
     description: 'Lamps light surfaces through walls. Useful for checking how much shadows cost.',
     views: [72.1, 72.08, 71.17],
     lamps: 0.39,
@@ -486,7 +488,9 @@ export function SolverComparison() {
           GI time includes building the light field or rasterizing Image sweep receivers. Lamp time includes any
           separate pass for lamps outside the shadow budget. Ranked maps with Voxel cones can share a pass with GI, so
           the live timer counts that pass under GI once. On some scenes the final draw also evaluates lamps per pixel.
-          The GPU can run passes in parallel, so adding times won’t give the frame time.
+          The GPU can run passes in parallel, so adding times won’t give the frame time. Update medians skip cached
+          frames. Frame time spans the earliest GPU start through the last finish, including sun shadows and
+          post-processing when enabled.
         </p>
         <p>The number colors show cost for this test. Results will vary by device.</p>
         <ul className="cutoffs">

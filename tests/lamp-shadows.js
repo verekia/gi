@@ -40,7 +40,15 @@ export async function checkLampShadows(device, kernels, check) {
         bindLighting(renderer, emit, scene, solver, plan, kernels)
         const frame = (bounce, lamps = lights) => {
           const encoder = device.createCommandEncoder()
-          encodeLighting(renderer, encoder, solver, lamps, view, bounce, 0)
+          const stages = []
+          const timing = {
+            pass(stage) {
+              stages.push(stage)
+            },
+          }
+          encodeLighting(renderer, encoder, solver, lamps, view, bounce, 0, timing)
+          if (!bounce && method === 'sweep')
+            check(choice + ' skips GI injection without bounce', stages.filter(s => s === 'gi').length <= 1)
           renderer.encode(encoder, view, [], [n, 1, 1, 0], false, false, 0, { bounce, contacts: false })
           device.queue.submit([encoder.finish()])
           ctx.drawImage(canvas, 0, 0)
@@ -88,6 +96,9 @@ export async function checkLampShadows(device, kernels, check) {
         }
         if (choice === 'mesh') {
           const bounced = frame(true)
+          const cleared = frame(false)
+          check(method + ' clears previous GI after disabling bounce', delta(cleared, direct) < tolerance)
+          check(method + ' keeps direct lighting on the next frame', delta(frame(false), cleared) < tolerance)
           check(
             method + ' still reflects lamp light',
             bounced.some((x, i) => x > direct[i] + 2),
@@ -114,7 +125,14 @@ export async function checkLampShadows(device, kernels, check) {
       const solver = createTransport(device, renderer, kernels, imageK, n, transportSettings(plan, n))
       bindLighting(renderer, emit, city, solver, plan, kernels)
       const encoder = device.createCommandEncoder()
-      encodeLighting(renderer, encoder, solver, pair, cityView, false, 0)
+      const stages = []
+      encodeLighting(renderer, encoder, solver, pair, cityView, false, 0, {
+        pass(stage) {
+          stages.push(stage)
+        },
+      })
+      if (method === 'cones' || method === 'sweep')
+        check(method + ' counts active ranked fill under lamps', stages[0] === 'lamps')
       renderer.encode(encoder, cityView, [], [n, 1, 1, 0], false, false, 0, { bounce: false, contacts: false })
       device.queue.submit([encoder.finish()])
       ctx.drawImage(canvas, 0, 0)

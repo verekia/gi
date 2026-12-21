@@ -1,5 +1,5 @@
 import { SurfaceBounce } from './surface-bounce.js'
-import { ImageSweep } from './image-sweep.js'
+import { ImageSweep, imageKernels as compileImage } from './image-sweep.js'
 import { SurfaceLinks } from './links.js'
 import { ProbeVolume } from './probes.js'
 import { Volume, sampling } from './volume.js'
@@ -21,12 +21,57 @@ export function transportSettings(
     output,
     image: gi === 'image',
     surfaceOnly: gi === 'surface' && output !== 'fill',
-    compact: (plan.compact || compact) && gi === 'surface' && count === 16,
+    compact: plan.scene === 'citadel' && (plan.compact || compact) && gi === 'surface' && count === 16,
     surfaceRays: gi === 'surface' ? count : 0,
     period,
     filtered,
     reflections,
   }
+}
+
+// The interactive lab and comparison runs must compile the same variants.
+// Return synchronously on a warm switch so the controls keep focus. Run
+// dependent preparation in order because several variants share pipelines.
+export function prepareLighting(renderer, plan, n, options = {}) {
+  const { scene, direct, independentFill } = plan
+  const { image, compact, probes, links, surfaceRays } = transportSettings(plan, n, options)
+  const imported = plan.imported
+  const steps = []
+  if (independentFill) {
+    const { order } = sampling(options.mode ?? 'game', n, 'cones')
+    if (!renderer.hasFill(image, order)) steps.push(() => renderer.prepareFill(image, order))
+  }
+  if (direct.shared && !renderer.shadowPipelines?.gridCache) steps.push(() => renderer.prepareGrid())
+  else if (!renderer.directDraw) steps.push(() => renderer.prepareDirect())
+
+  if (imported && direct.shared && !image && !renderer.materials.grid)
+    steps.push(() => renderer.materials.prepareGrid())
+  if (scene === 'harbor') {
+    if (!renderer.shadowPipelines?.sun || (direct.shared && !renderer.outdoorGridDraw))
+      steps.push(() => renderer.prepareHarbor(direct.shared))
+  } else if (surfaceRays && (!renderer.surfacePipelines || (compact && !renderer.compactPipelines))) {
+    steps.push(() => renderer.prepareSurface(compact))
+  } else if (image) {
+    const material = direct.shared ? 'imageGrid' : 'imageMesh'
+    if (!renderer.imageKernels || !renderer.imageMeshDraw || (imported && !renderer.materials[material])) {
+      steps.push(async () => {
+        const [kernels] = await Promise.all([
+          renderer.imageKernels ?? compileImage(renderer.device),
+          renderer.prepareImage(imported, true, direct.shared),
+        ])
+        renderer.imageKernels = kernels
+      })
+    }
+  } else if (probes && !renderer.probePipelines) {
+    steps.push(() => renderer.prepareProbes())
+  } else if (links && (!renderer.linkPipelines || (imported && !renderer.linkPipelines.model))) {
+    steps.push(() => renderer.prepareLinks(imported))
+  }
+  if (steps.length) return runSteps(steps)
+}
+
+async function runSteps(steps) {
+  for (const prepare of steps) await prepare()
 }
 
 // Shader inputs determine reuse. A new shadow source only needs a rebind
@@ -40,7 +85,7 @@ export function updateTransport(current, device, renderer, kernels, imageKernels
     previous.order === config.order &&
     (!current.cells || previous.output === config.output) &&
     previous.surfaceOnly === config.surfaceOnly &&
-    (!config.links || current.canRecycle || config.reflections === 1)
+    (!config.links || (previous.filtered === config.filtered && (current.canRecycle || config.reflections === 1)))
   if (!reusable) {
     current?.dispose()
     current = createTransport(device, renderer, kernels, imageKernels, n, config)
@@ -118,10 +163,11 @@ export function bindLighting(renderer, sources, scene, transport, plan, kernels,
 // Every path still uploads and ranks the lights exactly once per update.
 export function encodeLighting(renderer, encoder, transport, lights, view, bounce, dt, timing) {
   const sources = renderer.sources
-  if (renderer.image) {
-    transport.upload(lights, view)
-    if (renderer.shadows) sources.inject(encoder, timing)
-  } else sources.encode(encoder, lights, timing, view)
+  const needIncident = bounce || !transport.indirectOnly
+  // No receiver rays need per-column lists with screen bounce disabled.
+  if (renderer.image && needIncident) transport.upload(lights, view)
+  else sources.upload(lights, view)
+  sources.inject(encoder, timing, needIncident)
   renderer.shadows?.encode(encoder, renderer.mesh, lights, dt, timing)
   if (transport.surface) {
     transport.surface.frame = {
