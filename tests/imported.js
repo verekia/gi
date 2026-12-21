@@ -2,7 +2,7 @@ import { bindLighting, createTransport, encodeLighting, transportSettings } from
 import { directLighting, lightingPlan } from '../src/3d/lamp-shadows.js'
 import { Renderer, camera } from '../src/3d/render.js'
 import { LightPass } from '../src/3d/lights.js'
-import { models, loadModel, uploadMaterialAO } from '../src/3d/models.js'
+import { models, loadModel, moveModelLight, uploadMaterialAO } from '../src/3d/models.js'
 import { lampColor, sceneLamps, defaultCount } from '../src/3d/lamps.js'
 import { sampling, createKernels } from '../src/3d/volume.js'
 import { sunlight, daylightPresets } from '../src/3d/sun.js'
@@ -115,10 +115,61 @@ export async function checkImported(name, n = 32, quality = 'game') {
   }
 }
 
-// Lit pixels on the imported PBR path. Keep one red lamp mapped and a
-// blue lamp outside its budget. The two channels must reproduce the
-// corresponding all-mesh and all-grid references in the same frame.
-export async function checkImportedShadows(name) {
+// The camera is fixed. Count peaks and dips across three consecutive
+// frames, ignoring monotonic changes as a shadow moves across a pixel.
+// Include both sides of the aisle and a later phase of each lamp path.
+const shadowShots = {
+  sponza: [
+    [0, 0, 0.05, 3.7, [16, 6.45, 12.1]],
+    [0, 3.1, -0.1, 3.5, [16, 6.5, 17.9]],
+    [0, 0.62, -0.12, 3.4, [14, 6.4, 12.2]],
+    [2.8, 0.62, -0.12, 3.4, [14, 6.4, 12.2]],
+  ],
+  bistro: [
+    [0, -0.4, 1.07, 3.7, [14, 2.25, 21.5]],
+    [0, 0.7, 1.05, 4, [12, 2.25, 22.8]],
+    [0, -0.5, 1.3, 5, [15, 2.25, 22.6]],
+    [2.8, -0.8, 1.04, 3.6, [13.7, 2.25, 22.55]],
+  ],
+}
+
+function shadowMotion(name, lights, draw) {
+  return shadowShots[name].map(([start, yaw, pitch, distance, target]) => {
+    const view = camera(yaw, pitch, distance, 4 / 3, target)
+    let older,
+      previous,
+      spikes = 0,
+      reversal = 0,
+      brightness = 0,
+      count = 0
+    for (let frame = 0; frame < 12; frame++) {
+      for (const l of lights) moveModelLight(l, start + frame / 30)
+      const pixels = draw(view)
+      if (older)
+        for (let i = 0; i < pixels.length; i += 4) {
+          let peak = 0
+          for (let j = i; j < i + 3; j++) {
+            const a = older[j],
+              b = previous[j],
+              c = pixels[j]
+            peak = Math.max(peak, b - Math.max(a, c), Math.min(a, c) - b)
+            brightness += c
+          }
+          if (peak >= 8) spikes++
+          reversal += peak
+          count++
+        }
+      older = previous
+      previous = pixels
+    }
+    if (!brightness || !reversal) throw Error('Expected moving lamp shadows in ' + name)
+    return { spikes: spikes / count, reversal: reversal / count, brightness: brightness / (3 * count) }
+  })
+}
+
+// For the static test keep one red lamp mapped and a blue lamp outside
+// its budget. Check both channels against their individual references.
+export async function checkImportedShadows(name, motionMethod) {
   const device = await (await navigator.gpu.requestAdapter()).requestDevice()
   const canvas = document.createElement('canvas')
   canvas.style.cssText = 'position:absolute;left:-3000px;top:0;width:320px;height:240px'
@@ -137,6 +188,10 @@ export async function checkImportedShadows(name) {
     const lights = sceneLamps(name).slice(0, 2)
     for (const [j, l] of lights.entries()) {
       l.origin = l.position.slice()
+      if (motionMethod) {
+        l.color = lampColor(l)
+        continue
+      }
       l.color = j ? [0, 0, 32] : [48, 0, 0]
       l.radius = 0.45
     }
@@ -144,21 +199,26 @@ export async function checkImportedShadows(name) {
     const view = camera(yaw, pitch, distance, 4 / 3, target)
     const ctx = new OffscreenCanvas(320, 240).getContext('2d', { willReadFrequently: true })
     const frames = {}
-    for (const visibility of ['off', 'clearance', 'mesh', 'grid', 'budget']) {
+    if (motionMethod && !['mesh', 'budget'].includes(motionMethod)) throw Error('Choose mesh or budget')
+    for (const visibility of motionMethod ? [motionMethod] : ['off', 'clearance', 'mesh', 'grid', 'budget']) {
       const plan = lightingPlan(name, { solver: 'cones', visibility, budget: 1 })
       const scene = model.scene(16, false, plan.direct.blockerSize)
       const volume = createTransport(device, renderer, kernels, null, 16, transportSettings(plan, 16))
       bindLighting(renderer, emit, scene, volume, plan, kernels)
-      const enc = device.createCommandEncoder()
-      encodeLighting(renderer, enc, volume, lights, view, false, 0)
-      renderer.encode(enc, view, [], [16, 1, 0, 0], false, false, 0)
-      device.queue.submit([enc.finish()])
-      ctx.drawImage(canvas, 0, 0, 320, 240)
-      frames[visibility] = ctx.getImageData(0, 0, 320, 240).data
+      const draw = cameraView => {
+        const enc = device.createCommandEncoder()
+        encodeLighting(renderer, enc, volume, lights, cameraView, false, 0)
+        renderer.encode(enc, cameraView, [], [16, 1, 0, 0], false, false, 0)
+        device.queue.submit([enc.finish()])
+        ctx.drawImage(canvas, 0, 0, 320, 240)
+        return ctx.getImageData(0, 0, 320, 240).data
+      }
+      frames[visibility] = motionMethod ? shadowMotion(name, lights, draw) : draw(view)
       volume.dispose()
     }
     const error = await device.popErrorScope()
     if (error) throw Error(error.message)
+    if (motionMethod) return frames[motionMethod]
     const result = { blocked: change(frames.off, frames.clearance), lit: 0, red: 0, blue: 0, wrong: 0 }
     for (let i = 0; i < frames.mesh.length; i += 4) {
       if (frames.clearance[i] > 8 || frames.clearance[i + 2] > 8) result.lit++

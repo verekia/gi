@@ -72,7 +72,7 @@ fn lampVisible(d:vec3f,index:u32)->bool {
     let f=face-12u;
     tile=vec2u(f%24u,2u+f/24u);
   }
-  let uv=(shadowProject(q.xy)/z*.5+.5)*width;
+  let uv=(shadowProject(q.xy,lampTilt(true,index))/z*.5+.5)*width;
   let pixel=vec2i(vec2f(tile)*width+clamp(uv,vec2f(.5),vec2f(width-.5)));
   return 1.-near/z<=textureLoad(lampDepth,pixel,0);
 }

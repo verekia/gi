@@ -118,7 +118,7 @@ const depthPass = `
  var o=vertex(i);
  let d=local(o.world-sources.items[face/6].sphere.xyz,(face%6)/2);
  let z=select(d.z,-d.z,(face&1)!=0);
- let xy=shadowProject(d.xy);
+ let xy=shadowProject(d.xy,lampTilt(true,face/6u));
  o.clip=vec4f(xy.x,-xy.y,z-near,z);
  return o;
 }

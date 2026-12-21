@@ -26,11 +26,16 @@ fn local(p:vec3f, axis:u32) -> vec3f {
 // a whole row of depth texels at once. The scale keeps all four corners
 // of the original cube face inside its tile. Use in both passes.
 const tilt=.4;
-fn tilted(p:vec2f) -> vec2f {
-  return p+tilt*vec2f(-p.y,p.x);
+// A shallower rotation keeps more texels on the moving model lamps.
+// Static lamps and the coarser procedural atlases retain their spacing.
+fn lampTilt(model:bool,index:u32) -> f32 {
+  return select(tilt,-.28,model && index<${movingLights}u);
 }
-fn shadowProject(p:vec2f) -> vec2f {
-  return tilted(p)/(1.+tilt);
+fn tilted(p:vec2f,t:f32) -> vec2f {
+  return p+t*vec2f(-p.y,p.x);
+}
+fn shadowProject(p:vec2f,t:f32) -> vec2f {
+  return tilted(p,t)/(1.+abs(t));
 }
 
 fn reach(extent:f32) -> f32 {
@@ -52,7 +57,7 @@ const depth =
 @vertex fn shadow(@location(0) p:vec3f,@builtin(instance_index) face:u32) -> @builtin(position) vec4f {
   let d=local(p-lamps.items[face/6].sphere.xyz,(face%6)/2);
   let z=select(d.z,-d.z,(face&1)!=0);
-  let xy=shadowProject(d.xy);
+  let xy=shadowProject(d.xy,tilt);
   return vec4f(xy.x,-xy.y,z-near,z);
 }
 
@@ -197,7 +202,10 @@ fn visible(delta:vec3f,n:vec3f,index:u32,contact:vec3f,unclustered:bool) -> f32 
   let q=local(d,axis);
   let z=max(abs(q.z),near);
   let face=index*6+axis*2+u32(q.z<0);
-  let uv=(shadowProject(q.xy)/z*.5+.5)*width;
+  // Only imported scenes put half-size tiles below the two full-size maps.
+  let model=sources.info.y<=32. && dims.y>width;
+  let t=lampTilt(model,index);
+  let uv=(shadowProject(q.xy,t)/z*.5+.5)*width;
   var origin=vec2f(vec2u(face%cols,face/cols))*width;
   if(smaller){
     let f=face-12u;
@@ -224,8 +232,28 @@ fn visible(delta:vec3f,n:vec3f,index:u32,contact:vec3f,unclustered:bool) -> f32 
   // gradient by the inverse transpose of the shadow projection and
   // only bias toward the lamp, keeping the center comparison intact.
   let normal=local(n,axis);
-  let scale=(1.+tilt)/(1.+tilt*tilt);
-  let grad=(2.*near/width)*scale*tilted(normal.xy)/min(-.01,dot(normal,q));
+  let scale=(1.+abs(t))/(1.+t*t);
+  let grad=(2.*near/width)*scale*tilted(normal.xy,t)/min(-.01,dot(normal,q));
+  if(model && index<${movingLights}u){
+    // Integrate a five-texel box as it slides across the depth grid.
+    // Per axis the six covered texels weigh [1-f,1,1,1,1,f]. Pair
+    // adjacent texels in hardware so this still costs nine PCF reads.
+    let base=floor(uv);
+    let f=uv-base;
+    let left=2.-f;
+    let right=1.+f;
+    let offsets=array<vec2f,3>(1./left-2.5,vec2f(0.),f/right+1.5);
+    let weights=array<vec2f,3>(left,vec2f(2.),right);
+    var filtered=0.;
+    for(var y=0;y<3;y++){
+      for(var x=0;x<3;x++){
+        let tap=clamp(base+vec2f(offsets[x].x,offsets[y].y),lo,hi);
+        let bias=max(0.,dot(grad,tap-uv));
+        filtered+=weights[x].x*weights[y].y*textureSampleCompareLevel(shadows,comparison,(origin+tap)/dims,receiverDepth-bias);
+      }
+    }
+    return filtered/25.;
+  }
   var sum=0.;
   for(var y=-1;y<=1;y++){
     for(var x=-1;x<=1;x++){

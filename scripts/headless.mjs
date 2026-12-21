@@ -73,8 +73,9 @@ try {
   } else {
     const result = await page.evaluate(
       async ({ job, arg, offset }) => {
-        if (job === 'imported' && ['sponza', 'bistro'].includes(arg)) {
+        if (['imported', 'imported-shadows'].includes(job) && ['sponza', 'bistro'].includes(arg)) {
           const tests = await import('./imported.js')
+          if (job === 'imported-shadows') return tests.checkImportedShadows(arg, offset === '0' ? undefined : offset)
           return tests.checkImported(arg)
         }
         const b = await import('./benchmark3d.js')
@@ -116,7 +117,9 @@ try {
         if (job === 'fidelity') return q.fidelityView(arg)
         if (job === 'lighting') return q.lightingView(arg)
         if (job === 'motion') return q.motionView(arg)
-        throw Error('Choose smoke, imported, timing, gi, lamps, shadows, shadow-timing, fidelity, lighting or motion')
+        throw Error(
+          'Choose smoke, imported, imported-shadows, timing, gi, lamps, shadows, shadow-timing, fidelity, lighting or motion',
+        )
       },
       { job: command, arg: option, offset: rotation },
     )
