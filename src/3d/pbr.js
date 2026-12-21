@@ -146,7 +146,7 @@ const direct = clustered => `
   // and walk only lamps whose range overlaps this cell.
   let id=vec3u(clamp(i.world*(f32(side)/sources.info.y),vec3f(0),vec3f(f32(side-1))));
   let block=id.x+side*(id.y+side*id.z);
-  var mask=select(0u,blocks[block].masks[0],sources.info.x>0.);
+  var mask=select(0u,blocks[block].masks[0],sources.info.x>0.)&lampMask;
   while(mask!=0u){
     let j=countTrailingZeros(mask);
     mask&=mask-1u;`
@@ -197,9 +197,9 @@ fn shade(i:V)->vec4f{
 ${readMaterial(opaque)}
  var ao=1.;
  if(v.effects.w>0.){ao=textureSampleGrad(materialAO,repeatSampler,i.uv,i.layer,uvX,uvY).r;}
- return illuminate(i,s,normal,eye,ao);
+ return illuminate(i,s,normal,eye,ao,0xffffffffu,true);
 }
-fn illuminate(i:V,inputSurface:Surface,normal:vec3f,eye:vec3f,ao:f32)->vec4f{
+fn illuminate(i:V,inputSurface:Surface,normal:vec3f,eye:vec3f,ao:f32,lampMask:u32,includeSun:bool)->vec4f{
  var s=inputSurface;
  let leaf=i.kind>.5;
  if(v.params.z==1.){s=Surface(vec3f(1),normal,0.,1.);}
@@ -214,7 +214,17 @@ fn illuminate(i:V,inputSurface:Surface,normal:vec3f,eye:vec3f,ao:f32)->vec4f{
  }
  color*=ao;
  if(v.effects.x>0.){color*=contact*indirectContact(i.clip);}
+ color=directLight(i,s,normal,eye,color,lampMask,includeSun);
+ // Preserve fractional water coverage through MSAA resolve for the river pass.
+ let coverage=select(1.,2.,i.kind< -.5 && v.effects.z>=0.);
+ return vec4f(color*v.params.y*select(mix(1.,contact,.8),1.,v.effects.x>0.),coverage);
+}
+fn directLight(i:V,s:Surface,normal:vec3f,eye:vec3f,base:vec3f,lampMask:u32,includeSun:bool)->vec3f{
+ var color=base;
+ let n=s.normal;
+ let leaf=i.kind>.5;
 ${separate ? direct(clustered) : ''}
+ if(!includeSun){return color;}
  let sun=sources.sun;
  if(leaf && sun.w>0.){
    color+=sunlightColor(sun.y)*daylight(i.world,sun.xyz)*leafDiffuse(dot(n,sun.xyz))*diffuse(s);
@@ -226,14 +236,13 @@ ${separate ? direct(clustered) : ''}
      color+=sunlightColor(sun.y)*(visibility*dot(n,sun.xyz))*brdf(s,eye,sun.xyz);
    }
  }
- // Preserve fractional water coverage through MSAA resolve for the river pass.
- let coverage=select(1.,2.,i.kind< -.5 && v.effects.z>=0.);
- return vec4f(color*v.params.y*select(mix(1.,contact,.8),1.,v.effects.x>0.),coverage);
+ return color;
 }
 @fragment fn material(i:V)->@location(0) vec4f{return shade(i);}
 `
   const make = async (source, depth = '', terrain = '', solidDepth = false) => {
-    const fullscreen = terrain === 'lightTerrain'
+    const store = terrain === 'storeTerrain'
+    const fullscreen = terrain === 'lightTerrain' || store
     const record = source === imageSurface
     const module = device.createShaderModule({ code: source })
     const errors = (await module.getCompilationInfo()).messages.filter(m => m.type === 'error')
@@ -246,8 +255,9 @@ ${separate ? direct(clustered) : ''}
         : {
             module,
             entryPoint: terrain || (depth ? 'depthFragment' : record ? 'record' : 'material'),
-            targets:
-              terrain === 'recordTerrain'
+            targets: store
+              ? [{ format: 'rgba32uint' }]
+              : terrain === 'recordTerrain'
                 ? [{ format: 'rgba16uint' }, { format: 'r32float' }]
                 : depth
                   ? []
@@ -255,13 +265,15 @@ ${separate ? direct(clustered) : ''}
                     ? [{ format: 'rgba16float' }, { format: 'rgba8unorm' }]
                     : [{ format: 'rgba16float' }],
           },
-      depthStencil: {
-        format: 'depth24plus',
-        depthWriteEnabled: true,
-        depthCompare: 'less',
-        depthBiasSlopeScale: depth && depth !== 'draw' ? 1.2 : 0,
-      },
-      multisample: { count: (depth && depth !== 'draw') || record ? 1 : 4 },
+      depthStencil: store
+        ? undefined
+        : {
+            format: 'depth24plus',
+            depthWriteEnabled: true,
+            depthCompare: 'less',
+            depthBiasSlopeScale: depth && depth !== 'draw' ? 1.2 : 0,
+          },
+      multisample: { count: (depth && depth !== 'draw') || record || store ? 1 : 4 },
     })
   }
   const opaque = new Map()
@@ -290,12 +302,16 @@ ${separate ? direct(clustered) : ''}
     sun,
     cameraDepth,
     async prepareTerrain(key, shared, lighting) {
-      this.terrain ??= await make(cameraView + surfaces + terrainRecord, '', 'recordTerrain')
-      this[key] ??= await make(
-        code(true, lighting, shared, true) + (lighting ? '' : surfaces) + terrainLighting,
-        '',
-        'lightTerrain',
-      )
+      const baked = shared ? 'staticGrid' : 'staticMesh'
+      const shader = code(true, lighting, shared, true) + (lighting ? '' : surfaces)
+      const [record, relight, cache] = await Promise.all([
+        this.terrain ?? make(cameraView + surfaces + terrainRecord, '', 'recordTerrain'),
+        this[key] ?? make(shader + terrainLighting(false), '', 'lightTerrain'),
+        this[baked] ?? make(shader + terrainLighting(true), '', 'storeTerrain'),
+      ])
+      this.terrain = record
+      this[key] = relight
+      this[baked] = cache
     },
     async prepareGrid() {
       this.grid ??= await material(true, null, true)

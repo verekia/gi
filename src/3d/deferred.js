@@ -1,4 +1,6 @@
-import { upload } from './models.js'
+import { upload, models } from './models.js'
+import { MarkerDepth } from './occlusion.js'
+
 // Keep triangles crossing cell boundaries in a single batch, extending
 // its bounds to include every vertex. Use a separate index order for the
 // camera so the original mesh and lamp shadow lists remain unchanged.
@@ -82,7 +84,7 @@ struct Terrain { @location(0) data:vec4u, @location(1) distance:f32 }
 }
 `
 
-export const terrainLighting = `
+const terrainInputs = `
 @group(0) @binding(19) var terrain:texture_multisampled_2d<u32>;
 @group(0) @binding(20) var distanceMap:texture_multisampled_2d<f32>;
 @vertex fn triangle(@builtin(vertex_index) id:u32)->@builtin(position) vec4f {
@@ -93,20 +95,56 @@ fn unprojectOct(uv:vec2f)->vec3f {
   let z=1.-abs(p.x)-abs(p.y);
   return normalize(vec3f(select(p,fold(p),z<0.),z));
 }
-struct Lit { @location(0) color:vec4f, @builtin(frag_depth) depth:f32 }
-@fragment fn lightTerrain(@builtin(position) clip:vec4f)->Lit {
-  let pixel=vec2i(clip.xy);
+fn terrainRay(clip:vec4f)->vec3f {
   let ndc=clip.xy/v.contact.zw*2.-1.;
-  let ray=v.forward.xyz+v.right.xyz*(ndc.x/v.right.w)-v.up.xyz*(ndc.y/v.up.w);
+  return v.forward.xyz+v.right.xyz*(ndc.x/v.right.w)-v.up.xyz*(ndc.y/v.up.w);
+}
+fn distances(pixel:vec2i)->vec4f {
+  return vec4f(textureLoad(distanceMap,pixel,0).r,textureLoad(distanceMap,pixel,1).r,
+               textureLoad(distanceMap,pixel,2).r,textureLoad(distanceMap,pixel,3).r);
+}
+fn lastSurface(z:vec4f)->u32 {
+  return firstLeadingBit(dot(select(vec4u(0),vec4u(1,2,4,8),z>vec4f(0)),vec4u(1)));
+}
+`
+
+// Only orbiting lamps need to run in the per-frame shader. Static lights
+// keep their original indices in the cluster and shadow atlas.
+const movingMask = models['alpine-river'].lamps.reduce((mask, l, i) => (l.drift ? mask | (1 << i) : mask), 0) >>> 0
+
+// Preserve the exact GPU inputs, including edits to an otherwise fixed
+// lamp and changes to ranked shadow selection. Exclude the orbits.
+export function staticLightingKey({ data, header, mask }, gain) {
+  const count = data[0]
+  const key = [gain, count, mask[0], ...data.subarray(header - 4, header)]
+  for (let j = 0; j < count; j++) {
+    if (movingMask & (1 << j)) continue
+    const start = header + 8 * j
+    for (let k = 0; k < 7; k++) key.push(data[start + k])
+  }
+  return key
+}
+
+// Keep four-sample coverage in both passes. The cached sum holds only
+// direct RGB, leaving the water mask and depth to the live shader.
+// Bitcasting preserves f32 precision without float32 texture filtering.
+export const terrainLighting = bake =>
+  terrainInputs +
+  `
+const movingMask=${movingMask}u;
+@group(0) @binding(21) var staticLight:texture_2d<u32>;
+struct Lit { @location(0) color:vec4f, @builtin(frag_depth) depth:f32 }
+fn terrainPass(clip:vec4f,cached:bool)->Lit {
+  let pixel=vec2i(clip.xy);
+  let ray=terrainRay(clip);
   let eye=normalize(-ray);
   // Fragments covering several samples write the same center distance.
   // Shade them once and retain MSAA coverage along silhouettes.
-  var z=vec4f(textureLoad(distanceMap,pixel,0).r,textureLoad(distanceMap,pixel,1).r,
-              textureLoad(distanceMap,pixel,2).r,textureLoad(distanceMap,pixel,3).r);
+  var z=distances(pixel);
   var nearZ=160.;
   var color=vec4f(0);
   while(any(z>vec4f(0))){
-    let k=firstLeadingBit(dot(select(vec4u(0),vec4u(1,2,4,8),z>vec4f(0)),vec4u(1)));
+    let k=lastSurface(z);
     let d=z[k];
     let mask=z==vec4f(d);
     let weight=dot(select(vec4f(0),vec4f(.25),mask),vec4f(1));
@@ -121,10 +159,33 @@ struct Lit { @location(0) color:vec4f, @builtin(frag_depth) depth:f32 }
     i.kind=select(select(0.,-1.,base.w==1.),1.,base.w==0.);
     let rough=select(base.w,select(.824,.557,i.kind<0.),i.kind!=0.);
     let s=Surface(base.rgb*base.rgb,unprojectOct(packed.xy),0.,rough);
-    color+=weight*illuminate(i,s,normal,eye,1.);
+    ${
+      bake
+        ? `
+      color+=weight*vec4f(directLight(i,s,normal,eye,vec3f(0),~movingMask,true)*v.params.y,0.);
+    `
+        : `
+      color+=weight*illuminate(i,s,normal,eye,1.,select(0xffffffffu,movingMask,cached),!cached);
+    `
+    }
     nearZ=min(nearZ,d);
   }
   return Lit(color,saturate((nearZ-v.clipNear)*160./((160.-v.clipNear)*nearZ)));
+}
+${
+  bake
+    ? `@fragment fn storeTerrain(@builtin(position) clip:vec4f)->@location(0) vec4u {
+  return bitcast<vec4u>(terrainPass(clip,false).color);
+}
+`
+    : `@fragment fn lightTerrain(@builtin(position) clip:vec4f)->Lit {
+  let cached=textureDimensions(staticLight).x>1u;
+  var lit=terrainPass(clip,cached);
+  if(cached){
+    lit.color+=bitcast<vec4f>(textureLoad(staticLight,vec2i(clip.xy),0));
+  }
+  return lit;
+}`
 }
 `
 
@@ -133,9 +194,9 @@ export function terrainKey(image, shared) {
   return shared ? 'terrainGrid' : 'terrainMesh'
 }
 
-// Store only the static model here. Lamps, the hiker, reflections and fog
-// remain live. Resize and model switches discard these attachments.
+// Resize and model switches discard both the material and lighting targets.
 export class TerrainBuffer {
+  markerDepth = new MarkerDepth()
   constructor(renderer, model) {
     const { device, materials, options, canvas } = renderer
     if (!model.batches) {
@@ -168,10 +229,16 @@ export class TerrainBuffer {
       ...model.maps,
     )
   }
-  record(encoder, depth, camera, clipNear, timestampWrites, force) {
+  record(encoder, depth, camera, clipNear, timestampWrites, earlyAO) {
     const key = [...camera.data, clipNear]
-    if (!force && this.camera && key.every((v, i) => v === this.camera[i])) return false
+    // Indirect-only SSAO reads the original terrain depth. The main
+    // pass overwrites that depth, but the resulting AO can be reused.
+    const needDepth = earlyAO && !this.earlyAO
+    this.earlyAO = earlyAO
+    if (!needDepth && this.camera && key.every((v, i) => v === this.camera[i])) return false
     this.camera = key
+    this.staticKey = null
+    this.markerDepth.reset()
     const pass = encoder.beginRenderPass({
       label: 'Terrain materials',
       timestampWrites,
@@ -180,7 +247,7 @@ export class TerrainBuffer {
         view: depth,
         depthLoadOp: 'clear',
         depthClearValue: 1,
-        depthStoreOp: force ? 'store' : 'discard',
+        depthStoreOp: earlyAO ? 'store' : 'discard',
       },
     })
     pass.setPipeline(this.pipeline)
@@ -191,7 +258,46 @@ export class TerrainBuffer {
     pass.end()
     return true
   }
+  // Build only on a second frame at the same viewpoint. A continuous
+  // camera pan uses the existing single lighting pass instead.
+  prepareStatic(renderer, encoder, timestampWrites, gain) {
+    const { device, canvas, sources, options, sunSampler, materials } = renderer
+    const key = staticLightingKey(sources, gain)
+    if (this.staticKey?.every((v, i) => v === key[i])) return false
+    if (!this.direct) {
+      this.direct = device.createTexture({
+        label: 'Static terrain lighting',
+        size: [canvas.width, canvas.height],
+        format: 'rgba32uint',
+        usage: GPUTextureUsage.RENDER_ATTACHMENT | GPUTextureUsage.TEXTURE_BINDING,
+      })
+      this.directView = this.direct.createView()
+    }
+    const inputs = [{ buffer: options }]
+    inputs[3] = { buffer: sources.lights }
+    const shadows = renderer.shadows
+    const pipeline = shadows.shared ? materials.staticGrid : materials.staticMesh
+    shadows.resources.forEach((r, i) => (inputs[5 + i] = r))
+    if (!shadows.shared) Object.assign(inputs, shadows.fallback)
+    inputs[11] = sources.sunView
+    inputs[12] = sunSampler
+    inputs[19] = this.views[0]
+    inputs[20] = this.views[1]
+    const group = renderer.bind(pipeline, ...inputs)
+    const pass = encoder.beginRenderPass({
+      label: 'Cache static terrain lighting',
+      timestampWrites,
+      colorAttachments: [{ view: this.directView, loadOp: 'clear', clearValue: [0, 0, 0, 0], storeOp: 'store' }],
+    })
+    pass.setPipeline(pipeline)
+    pass.setBindGroup(0, group)
+    pass.draw(3)
+    pass.end()
+    this.staticKey = key
+    return true
+  }
   destroy() {
+    this.direct?.destroy()
     this.data.destroy()
     this.depth.destroy()
   }

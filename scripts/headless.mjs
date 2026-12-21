@@ -78,6 +78,7 @@ try {
           if (job === 'imported-shadows') return tests.checkImportedShadows(arg, offset === '0' ? undefined : offset)
           return tests.checkImported(arg)
         }
+        if (job === 'terrain') return (await import('./terrain.js')).checkTerrain()
         const b = await import('./benchmark3d.js')
         if (job === 'profile')
           return (await import('./profile.js')).profile(arg, offset === '0' ? ['fixed', 'pan'] : offset.split(','))
@@ -120,7 +121,7 @@ try {
         if (job === 'lighting') return q.lightingView(arg)
         if (job === 'motion') return q.motionView(arg)
         throw Error(
-          'Choose smoke, profile, imported, imported-shadows, timing, gi, lamps, shadows, shadow-timing, fidelity, lighting or motion',
+          'Choose smoke, terrain, profile, imported, imported-shadows, timing, gi, lamps, shadows, shadow-timing, fidelity, lighting or motion',
         )
       },
       { job: command, arg: option, offset: rotation },

@@ -1,4 +1,4 @@
-import { filteredAO, surfaceView } from './occlusion.js'
+import { filteredAO, surfaceView, aoTiles } from './occlusion.js'
 import { landscape } from './alpine-river.js'
 import { HikerDraw, hikerShadow } from './hiker.js'
 import { LightShafts, rayShader } from './rays.js'
@@ -228,7 +228,20 @@ fn tangent(a:vec3f,b:vec3f) -> vec3f {
 
 // Half resolution, with a fixed world-space radius. Only samples in
 // front of the surface plane and inside the sphere can occlude it.
-@fragment fn ssao(i:Screen) -> @location(0) vec2f {
+const aoRadius=1.05;
+@group(0) @binding(11) var<uniform> safeDistance:array<vec4f,${(aoTiles * aoTiles) / 4}>;
+@fragment fn refreshAO(i:Screen) -> @location(0) vec2f {
+  let size = vec2i(textureDimensions(depth));
+  let p = min(2*vec2i(i.clip.xy)+1,size-1);
+  let tile = p*${aoTiles}/size;
+  let k = tile.y*${aoTiles}+tile.x;
+  // Include one texel for rounding the spiral taps and the normal stencil.
+  let reach=max(1.,aoRadius*options[2].w*f32(size.y)*.5/zAt(p))+1.;
+  if(reach*reach<safeDistance[k/4][k%4]){discard;}
+  return occlusionAt(i);
+}
+@fragment fn ssao(i:Screen) -> @location(0) vec2f {return occlusionAt(i);}
+fn occlusionAt(i:Screen)->vec2f{
   let size = vec2i(textureDimensions(depth));
   let p = min(2*vec2i(i.clip.xy)+1,size-1);
   let pos = positionAt(p,vec2f(size));
@@ -238,7 +251,7 @@ fn tangent(a:vec3f,b:vec3f) -> vec3f {
   let dx = tangent(pos-positionAt(p-ex,vec2f(size)),positionAt(p+ex,vec2f(size))-pos);
   let dy = tangent(pos-positionAt(p-ey,vec2f(size)),positionAt(p+ey,vec2f(size))-pos);
   let normal = normalize(cross(dy,dx));
-  const radius = 1.05;
+  const radius = aoRadius;
   const taps = 20;
   let pixels = radius*options[2].w*f32(size.y)*.5/pos.z;
   // A stable per-pixel rotation breaks up the old fixed radial bands.
@@ -516,7 +529,14 @@ export class Renderer {
     }
     renderer.reduce = await fullscreen('reduce', hdr)
     renderer.smooth = await fullscreen('smoothBloom', hdr)
-    renderer.ao = await fullscreen('ssao', 'rg16float')
+    ;[renderer.ao, renderer.refreshAO] = await Promise.all([
+      fullscreen('ssao', 'rg16float'),
+      fullscreen('refreshAO', 'rg16float'),
+    ])
+    renderer.safeDistance = device.createBuffer({
+      size: aoTiles * aoTiles * 4,
+      usage: GPUBufferUsage.UNIFORM | GPUBufferUsage.COPY_DST,
+    })
     renderer.compose = await fullscreen('compose', format)
     renderer.shafts = new LightShafts(
       device,
@@ -553,6 +573,14 @@ export class Renderer {
     if (pipeline === this.modelDraw && this.terrain) {
       resources[19] = this.terrain.views[0]
       resources[20] = this.terrain.views[1]
+      this.emptyStatic ??= this.device
+        .createTexture({
+          size: [1, 1],
+          format: 'rgba32uint',
+          usage: GPUTextureUsage.TEXTURE_BINDING,
+        })
+        .createView()
+      resources[21] ??= this.emptyStatic
     } else if ((pipeline === this.modelDraw || pipeline === this.solidDraw) && this.scene.model)
       resources[18] = this.scene.model.ao ?? this.scene.model.maps[1]
     return this.bind(pipeline, ...resources)
@@ -653,6 +681,7 @@ export class Renderer {
 
   bindLighting(view) {
     this.staticFrame = null
+    this.relightGroup = null
     this.resources = [{ buffer: this.options }, view, this.sampler, { buffer: this.sources.lights }]
     const shared = this.shadows?.shared
     this.activeDraw = shared
@@ -703,6 +732,7 @@ export class Renderer {
           ...(this.terrain ? [] : maps),
         )
       this.modelGroup = materialGroup(this.modelDraw)
+      if (this.terrain) this.terrain.staticKey = null
       this.solidDraw = this.scene.model.runs && this.materials.opaque.get(this.modelDraw)
       this.solidGroup = this.solidDraw && materialGroup(this.solidDraw)
     } else this.solidDraw = this.solidGroup = this.modelDraw = this.modelGroup = null
@@ -816,13 +846,10 @@ export class Renderer {
       1,
       size.map(x => Math.ceil(x / 2)),
     ).createView()
-    this.aoGroup = this.device.createBindGroup({
-      layout: this.ao.getBindGroupLayout(0),
-      entries: [
-        { binding: 2, resource: this.depth },
-        { binding: 3, resource: { buffer: this.options } },
-      ],
-    })
+    const aoInputs = [null, null, this.depth, { buffer: this.options }]
+    this.aoGroup = this.bind(this.ao, ...aoInputs)
+    aoInputs[11] = { buffer: this.safeDistance }
+    this.refreshGroup = this.bind(this.refreshAO, ...aoInputs)
     this.compositeInputs = [hdr.createView(), this.sampler, this.depth, { buffer: this.options }, this.occlusion]
     this.final = this.bind(this.compose, ...this.compositeInputs, null, null, null, null, null, this.hiker.view)
     if (this.resources && !this.image) this.bindLighting(this.resources[1])
@@ -923,10 +950,10 @@ export class Renderer {
     }
     const draw = this.activeDraw
     const drawTime = timing?.pass('draw')
-    const post = (target, pipeline, group, timestampWrites) => {
+    const post = (target, pipeline, group, timestampWrites, loadOp = 'clear') => {
       const pass = encoder.beginRenderPass({
         timestampWrites,
-        colorAttachments: [{ view: target, clearValue: [0, 0, 0, 0], loadOp: 'clear', storeOp: 'store' }],
+        colorAttachments: [{ view: target, clearValue: [0, 0, 0, 0], loadOp, storeOp: 'store' }],
       })
       pass.setPipeline(pipeline)
       pass.setBindGroup(0, group)
@@ -954,12 +981,27 @@ export class Renderer {
     this.staticPose = pose
     const deferred = this.terrain && settings[2] !== 2
     const recorded = deferred && this.terrain.record(encoder, this.depth, view, uniforms[25], start, earlyAO)
-    if (earlyAO) {
+    const runEarlyAO = earlyAO && (!deferred || recorded)
+    // Image-space Horizon AO may attenuate direct light differently
+    // at each sample. Leave that combination on the fused shader.
+    const cachedDirect =
+      deferred &&
+      !recorded &&
+      landscapeView &&
+      this.sources.data[0] > 0 &&
+      !(this.image && imageOptions.contacts && !indirectAO)
+    const builtDirect = cachedDirect && this.terrain.prepareStatic(this, encoder, start, settings[1])
+    if (cachedDirect && !this.relightGroup) {
+      const inputs = [...this.resources, null, ...this.shadows.resources]
+      inputs[21] = this.terrain.directView
+      this.relightGroup = this.bindScene(this.modelDraw, ...inputs)
+    }
+    if (runEarlyAO) {
       if (!deferred) this.depthPrepass(encoder, settings[2] !== 2 && this.scene.model, settings[2] === 2, start)
       post(this.occlusion, this.ao, this.aoGroup)
     }
     const main = encoder.beginRenderPass({
-      timestampWrites: earlyAO || recorded ? undefined : start,
+      timestampWrites: runEarlyAO || recorded || builtDirect ? undefined : start,
       colorAttachments: [
         { view: this.msaa, resolveTarget: this.mips[0], clearValue: [0, 0, 0, 0], loadOp: 'clear', storeOp: 'discard' },
       ],
@@ -969,7 +1011,7 @@ export class Renderer {
     const model = settings[2] !== 2 && this.scene.model
     if (model) {
       main.setPipeline(this.modelDraw)
-      main.setBindGroup(0, this.modelGroup)
+      main.setBindGroup(0, cachedDirect ? this.relightGroup : this.modelGroup)
       if (deferred) main.draw(3)
       else {
         main.setVertexBuffer(0, model.vertex)
@@ -1001,7 +1043,16 @@ export class Renderer {
     main.end()
     if (this.showPreview && this.previewContext && !document.fullscreenElement)
       post(this.previewContext.getCurrentTexture().createView(), this.previewPipeline, this.previewGroup)
-    if (enableAO && !earlyAO) post(this.occlusion, this.ao, this.aoGroup)
+    if (this.terrain && !deferred) this.terrain.earlyAO = false
+    if (this.terrain && (!deferred || earlyAO || !enableAO)) this.terrain.markerDepth.reset()
+    if (enableAO && !earlyAO) {
+      const marks = deferred && this.terrain.markerDepth
+      const update = marks ? marks.update(view.data, this.canvas.width, this.canvas.height, lights, pose) : 'full'
+      if (update === 'partial') {
+        this.device.queue.writeBuffer(this.safeDistance, 0, marks.distances)
+        post(this.occlusion, this.refreshAO, this.refreshGroup, undefined, 'load')
+      } else if (update === 'full') post(this.occlusion, this.ao, this.aoGroup)
+    }
     if (settings[3] > 0) {
       this.blur.forEach((g, i) => post(this.mips[i + 1], this.reduce, g))
       if (smoothBloom) post(this.mips[2], this.smooth, this.smoothGroup)

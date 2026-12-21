@@ -56,10 +56,14 @@ export async function profile(name, cases) {
     const copy = device.createBuffer({ size, usage: GPUBufferUsage.COPY_DST | GPUBufferUsage.MAP_READ })
     const rows = []
     for (const label of cases) {
-      const [motion, visibility = 'auto', solver, extra] = label.split(':')
+      const [motion, visibility = 'auto', solver, lampCount, extra] = label.split(':')
+      const day = motion.startsWith('day')
+      const lamps = sceneLamps(name)
+      const lightCount = day ? 0 : Number(lampCount ?? defaultCount(name))
       if (
         !['fixed', 'pan', 'idle', 'walk', 'day', 'day-pan', 'day-idle'].includes(motion) ||
         extra !== undefined ||
+        (lampCount !== undefined && (day || !/^\d+$/.test(lampCount) || lightCount > lamps.length)) ||
         (solver !== undefined && !supportsGI(name, solver))
       )
         throw RangeError('Invalid profile ' + label + ' for ' + name)
@@ -71,8 +75,9 @@ export async function profile(name, cases) {
       const start = performance.now()
       const scene = model ? model.scene(32, image, n) : buildScene(name, 32, image, n, plan.independentFill)
       scene.name = name
-      const lights = sceneLamps(name).slice(0, motion.startsWith('day') ? 0 : defaultCount(name))
-      const dusk = river && lights.length > 0
+      const lights = lamps.slice(0, lightCount)
+      // Keep the sky and sun identical across the zero-to-one lamp transition.
+      const dusk = river && !day
       for (const l of lights) {
         l.color = lampColor(l, dusk ? 200 : 100)
         l.origin = l.position.slice()

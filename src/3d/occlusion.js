@@ -39,3 +39,65 @@ fn indirectContact(clip:vec4f) -> f32 {
   return 1.;
 }
 `
+
+// A lower bound on the distance to any changed depth in each tile.
+// Only the visible marker spheres can change depth at a fixed terrain
+// view and pose. Include their previous positions when they move or vanish.
+export const aoTiles = 32
+export class MarkerDepth {
+  distances = new Float32Array(aoTiles * aoTiles)
+
+  reset() {
+    this.markers = null
+  }
+
+  update(camera, width, height, lights, pose) {
+    const last = this.markers
+    const samePose = this.pose === pose
+    this.pose = pose
+    const markers = lights.map(l => (l.color.some(c => c > 0) ? [...l.position, l.radius] : null))
+    this.markers = markers
+    if (!last || !samePose) return 'full'
+    let changed = false
+    for (let i = 0; i < Math.max(last.length, markers.length); i++) {
+      const a = last[i],
+        b = markers[i]
+      if ((!a && !b) || (a && b && a.every((v, k) => v === b[k]))) continue
+      if (!changed) this.distances.fill(Infinity)
+      changed = true
+      if (a) this.include(camera, width, height, a)
+      if (b) this.include(camera, width, height, b)
+    }
+    return changed ? 'partial' : 'reuse'
+  }
+
+  include(view, width, height, [x, y, z, radius]) {
+    const along = i => (x - view[0]) * view[i] + (y - view[1]) * view[i + 1] + (z - view[2]) * view[i + 2]
+    const depth = along(12)
+    if (depth + radius < 0) return
+    if (depth <= radius) {
+      this.distances.fill(0)
+      return
+    }
+    // Bound the sphere by a camera-aligned box. Divide by the nearest
+    // possible depth and pad for raster rounding and the normal stencil.
+    const u = along(4) / depth,
+      v = along(8) / depth
+    const cx = ((1 + u * view[7]) * width) / 2,
+      cy = ((1 - v * view[11]) * height) / 2
+    const extent = radius / (depth - radius)
+    const rx = ((1 + Math.abs(u)) * extent * view[7] * width) / 2 + 2
+    const ry = ((1 + Math.abs(v)) * extent * view[11] * height) / 2 + 2
+    if (cx + rx < 0 || cx - rx > width || cy + ry < 0 || cy - ry > height) return
+    const w = width / aoTiles,
+      h = height / aoTiles
+    for (let j = 0; j < aoTiles; j++) {
+      const dy = Math.max(0, Math.abs((j + 0.5) * h - cy) - ry - h / 2)
+      for (let i = 0; i < aoTiles; i++) {
+        const dx = Math.max(0, Math.abs((i + 0.5) * w - cx) - rx - w / 2)
+        const k = j * aoTiles + i
+        this.distances[k] = Math.min(this.distances[k], dx * dx + dy * dy)
+      }
+    }
+  }
+}
