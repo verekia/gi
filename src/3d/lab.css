@@ -128,6 +128,30 @@
   #stage canvas:active {
     cursor: grabbing;
   }
+  #stick {
+    position: absolute;
+    pointer-events: none;
+    top: -50px;
+    left: -50px;
+    width: 100px;
+    height: 100px;
+    border-radius: 50%;
+    background: #10111355;
+    box-shadow:
+      inset 0 0 0 2px #fffc,
+      0 2px 12px #0003;
+    div {
+      position: absolute;
+      inset: 28px;
+      border-radius: 50%;
+      background: #ffb16fe6;
+      border: 2px solid #ffebd9;
+      box-shadow: 0 2px 8px #0005;
+    }
+  }
+  #jump {
+    display: none;
+  }
   #stats,
   #bar,
   #message {
@@ -417,6 +441,62 @@
       min-width: 0;
       span {
         display: none;
+      }
+    }
+  }
+  #stage.touch-walk {
+    position: fixed;
+    inset: 0;
+    height: 100dvh;
+    z-index: 3;
+    touch-action: none;
+    user-select: none;
+    -webkit-touch-callout: none;
+    #stats {
+      left: 12px;
+      top: 12px;
+      max-width: calc(100% - 84px);
+    }
+    #walk {
+      right: 12px;
+      top: 12px;
+      width: 44px;
+      padding: 0;
+      span {
+        position: absolute;
+        clip-path: inset(50%);
+      }
+    }
+    #bar {
+      left: 50%;
+      transform: translateX(-50%);
+      bottom: max(12px, env(safe-area-inset-bottom));
+    }
+    #motion {
+      min-width: 0;
+      span {
+        display: none;
+      }
+    }
+    #jump {
+      position: absolute;
+      display: flex;
+      right: max(22px, env(safe-area-inset-right));
+      bottom: max(24px, env(safe-area-inset-bottom));
+      width: 58px;
+      height: 58px;
+      border-radius: 50%;
+      border: 1px solid #ffffff85;
+      background: #18191cbf;
+      box-shadow: 0 2px 10px #0003;
+      i,
+      svg {
+        width: 25px;
+        height: 25px;
+      }
+      &:active {
+        background: var(--accent);
+        color: #261d17;
       }
     }
   }

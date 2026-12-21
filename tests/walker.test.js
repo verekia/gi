@@ -37,6 +37,57 @@ for (const name of Object.keys(scenes)) {
     assert.ok(Math.hypot(w.x - x, w.z - z) > walk * 1.6)
   })
 }
+test('The floating stick ignores jitter, varies speed and follows long swipes', () => {
+  const w = spawn('room')
+  const { x, z } = w
+  w.touchStart(1, 80, 200, 400)
+  w.touchMove(1, 83, 195)
+  advance(w, 4)
+  assert.equal(w.x, x)
+  assert.equal(w.z, z)
+  w.touchMove(1, 80, 175)
+  advance(w, 4)
+  const walk = z - w.z
+  assert.ok(walk > 0)
+  w.touchMove(1, 80, 100)
+  assert.equal(w.stick.y, 150)
+  advance(w, 4)
+  assert.ok(z - w.z - walk > 2 * walk)
+  w.touchMove(1, 80, 150)
+  const stop = w.z
+  advance(w, 4)
+  assert.equal(w.z, stop)
+})
+
+test('Two thumbs can move and turn independently across the midpoint', () => {
+  const w = spawn('room')
+  const { x, z } = w
+  w.touchStart(2, 310, 100, 400)
+  w.touchStart(1, 80, 200, 400)
+  w.touchStart(3, 40, 130, 400)
+  w.touchMove(1, 80, 150)
+  w.touchMove(2, 160, 135)
+  assert.ok(w.yaw > 1 && w.pitch > 0.15)
+  advance(w, 4)
+  assert.ok(w.x < x && w.z < z)
+  w.touchEnd(2)
+  w.touchEnd(3)
+  const lastX = w.x
+  advance(w, 4)
+  assert.ok(w.x < lastX)
+  w.touchStart(4, 350, 200, 400)
+  w.touchEnd(1)
+  const stop = w.x
+  w.touchMove(4, 390, 140)
+  assert.ok(w.yaw < 1 && w.pitch < 0.15)
+  advance(w, 4)
+  assert.equal(w.x, stop)
+  w.touchStart(5, 60, 90, 400)
+  w.clear()
+  assert.equal(w.stick, null)
+  assert.equal(w.look, null)
+})
+
 test('Walking climbs steps, stops at walls and pulls the camera in', () => {
   const w = spawn('citadel')
   w.press('KeyW')

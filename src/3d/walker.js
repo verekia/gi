@@ -90,6 +90,10 @@ const entrances = {
 }
 
 const clamp = (x, a, b) => Math.min(b, Math.max(a, x))
+const stickRadius = 50
+const deadZone = 7
+const walkSpeed = 6.4
+const runSpeed = 10.8
 export const walkKeys = new Set([
   'KeyW',
   'KeyA',
@@ -130,6 +134,40 @@ export class Walker {
   clear() {
     this.keys.clear()
     this.jump = false
+    this.stick = this.look = null
+  }
+  turn(dx, dy) {
+    this.yaw += dx
+    this.pitch = clamp(this.pitch + dy, -0.36, 1.3)
+  }
+  // Assign thumbs on contact. Crossing the middle never swaps their roles.
+  touchStart(id, x, y, width) {
+    if (x < width / 2) {
+      this.stick ??= { id, x, y, dx: 0, dy: 0 }
+    } else {
+      this.look ??= { id, x, y }
+    }
+  }
+  touchMove(id, x, y) {
+    const { stick, look } = this
+    if (id === look?.id) {
+      this.turn((look.x - x) * 0.008, (y - look.y) * 0.008)
+      look.x = x
+      look.y = y
+    } else if (id === stick?.id) {
+      // Let the base follow a long swipe so reversing only takes one thumb stroke.
+      const dx = x - stick.x,
+        dy = y - stick.y
+      const scale = stickRadius / Math.max(stickRadius, Math.hypot(dx, dy))
+      stick.dx = dx * scale
+      stick.dy = dy * scale
+      stick.x = x - stick.dx
+      stick.y = y - stick.dy
+    }
+  }
+  touchEnd(id) {
+    if (id === this.stick?.id) this.stick = null
+    if (id === this.look?.id) this.look = null
   }
   press(code) {
     if (code === 'Space' && !this.keys.has(code) && this.grounded) this.jump = true
@@ -161,10 +199,19 @@ export class Walker {
     // Substeps avoid tunnelling through a stair or a thin wall on slow frames.
     const dt = Math.min(0.12, seconds)
     const key = (a, b) => Number(this.keys.has(a) || this.keys.has(b))
-    const f = key('KeyW', 'ArrowUp') - key('KeyS', 'ArrowDown')
-    const r = key('KeyD', 'ArrowRight') - key('KeyA', 'ArrowLeft')
-    const sprint = key('ShiftLeft', 'ShiftRight')
-    const speed = sprint ? 10.8 : 6.4
+    let f = key('KeyW', 'ArrowUp') - key('KeyS', 'ArrowDown')
+    let r = key('KeyD', 'ArrowRight') - key('KeyA', 'ArrowLeft')
+    let speed = key('ShiftLeft', 'ShiftRight') ? runSpeed : walkSpeed
+    if (this.stick) {
+      const { dx, dy } = this.stick
+      const distance = Math.hypot(dx, dy)
+      if (distance > deadZone) {
+        f = -dy
+        r = dx
+        speed = (runSpeed * (distance - deadZone)) / (stickRadius - deadZone)
+      }
+    }
+    const sprint = speed > walkSpeed
     const a = this.yaw + Math.atan2(-r, f)
     const s = this.scale
     const x = this.x,

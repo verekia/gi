@@ -4,6 +4,8 @@ Open [the 3D lab](https://gi.verekia.com/) or follow the [local setup](../../REA
 
 The 3D lab opens on [Alpine river](https://gi.verekia.com/alpine-river/) with Voxel cones, Clearance shadows and Solver + SSAO. Daytime leaves the lamps off. Dusk enables 18 lamps, including six that drift along the trail and river. Every scene supports zero lamps. Shared links set the starting controls. Choosing a scene updates the path and adds a history entry. Back and Forward switch scenes on the same canvas. Other controls leave the URL alone. Every scene starts animating on load and reset except when using Baked APV. Press Space or use **Pause lights** to freeze the scene. Drag to orbit. Pan with the middle or right mouse button, Shift-drag or slide two fingers. Pinch or scroll to zoom. With the lights paused, camera-aware Ranked maps still update their ranking. Other volume solvers reuse the cached illumination as you move the camera. [Image sweep](#image-sweep) recomputes visible lighting. In the three smaller scenes, drag either orb to move it horizontally. **Voxels** displays the actual solid cells. Toggle **Diffuse bounce** to compare lighting with and without reflections.
 
+Use **Enter scene** to explore on foot. On touchscreens, drag anywhere on the left half to move. Push farther to run. Drag on the right half to turn the camera while moving. Tap the up arrow to jump and the top-right × to exit. With a keyboard, move with W/A/S/D or the arrow keys, hold Shift to run, and press Space to jump.
+
 ## How a frame is built
 
 Open **Info** for a diagram of the current scene. The diagram reads the selected settings and the most recent completed GPU sample. Opening it pauses animation. It does not schedule a benchmark.

@@ -57,6 +57,12 @@ export default function Lab({ initialScene = defaultScene }: { initialScene?: st
             <i data-icon="walk" />
             <span>Enter scene</span>
           </button>
+          <div id="stick" aria-hidden="true" hidden>
+            <div />
+          </div>
+          <button id="jump" aria-label="Jump">
+            <i data-icon="jump" />
+          </button>
         </section>
         <aside>
           <Header />

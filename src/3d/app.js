@@ -261,15 +261,31 @@ const clamp = (v, a, b) => Math.max(a, Math.min(b, v))
 const tabs = [...document.querySelectorAll('[data-light]')]
 const stage = $('#stage')
 const walkButton = $('#walk')
+const stick = $('#stick')
 let walker = null
+function showStick() {
+  const pad = walker?.stick
+  stick.hidden = !pad
+  if (!pad) return
+  stick.style.transform = `translate(${pad.x}px, ${pad.y}px)`
+  stick.firstElementChild.style.transform = `translate(${pad.dx}px, ${pad.dy}px)`
+}
+function clearInput() {
+  walker?.clear()
+  showStick()
+}
 function lockCamera() {
   // Dragging still works when a browser blocks pointer lock.
   if (!document.pointerLockElement) canvas.requestPointerLock?.()?.catch(() => {})
 }
-function setWalking(on) {
+function setWalking(on, touch = stage.classList.contains('touch-walk')) {
   if (capture) leaveReference()
   pointer = null
   walker = on ? new Walker(scene) : null
+  showStick()
+  stage.classList.toggle('touch-walk', on && touch)
+  $('aside').inert = on && touch
+  icon($('#walk i'), on && touch ? 'close' : 'walk')
   walkButton.setAttribute('aria-pressed', String(on))
   $('#walk span').textContent = on ? 'Exit scene' : 'Enter scene'
   if (on) canvas.focus({ preventScroll: true })
@@ -395,7 +411,7 @@ $('#splitView').addEventListener('input', wipe)
 const nextFrame = () => new Promise(resolve => requestAnimationFrame(resolve))
 async function traceFrame() {
   if (capture) return leaveReference()
-  walker?.clear()
+  clearInput()
   toggle(false)
   const current = (capture = {})
   traceStatus.hidden = false
@@ -477,6 +493,7 @@ for (const btn of [$('#home'), $('#motion'), $('#expand')])
     if (capture) leaveReference()
   })
 window.addEventListener('resize', () => {
+  if (walker?.stick || walker?.look) clearInput()
   if (capture) leaveReference()
 })
 
@@ -768,6 +785,7 @@ function restoreScene() {
 async function changeScene(initial = false, restoring = false) {
   const walking = !!walker
   walker = null
+  showStick()
   endRayPreset()
   const select = $('#scene'),
     name = select.value,
@@ -1012,6 +1030,7 @@ async function syncOcclusion() {
 function home() {
   if (walker) {
     walker.reset()
+    showStick()
     redraw()
     return
   }
@@ -1048,8 +1067,7 @@ function zoom(factor) {
 }
 function orbit(dx, dy) {
   if (walker) {
-    walker.yaw += dx
-    walker.pitch = clamp(walker.pitch + dy, -0.36, 1.3)
+    walker.turn(dx, dy)
     return redraw()
   }
   yaw += dx
@@ -1135,6 +1153,13 @@ function interaction() {
       if (error.name === 'InvalidStateError' || error.name === 'NotFoundError') return
       throw error
     }
+    if (walker && e.pointerType === 'touch') {
+      e.preventDefault()
+      const rect = canvas.getBoundingClientRect()
+      walker.touchStart(e.pointerId, e.clientX - rect.left, e.clientY - rect.top, rect.width)
+      showStick()
+      return
+    }
     if (walker && e.pointerType === 'mouse' && !e.button) lockCamera()
     fingers.set(e.pointerId, e)
     if (fingers.size === 2) {
@@ -1149,6 +1174,12 @@ function interaction() {
   })
   canvas.addEventListener('pointermove', e => {
     if (!view || document.pointerLockElement === canvas) return
+    if (walker && e.pointerType === 'touch') {
+      const rect = canvas.getBoundingClientRect()
+      walker.touchMove(e.pointerId, e.clientX - rect.left, e.clientY - rect.top)
+      if (walker.stick?.id === e.pointerId) showStick()
+      return
+    }
     if (!fingers.has(e.pointerId)) {
       if (!pointer && e.pointerType !== 'touch') canvas.style.cursor = hit(e) === -1 ? 'grab' : 'move'
       return
@@ -1180,6 +1211,10 @@ function interaction() {
     pointer.y = e.clientY
   })
   function release(e) {
+    if (walker && e.pointerType === 'touch') {
+      walker.touchEnd(e.pointerId)
+      showStick()
+    }
     if (!fingers.delete(e.pointerId)) return
     if (e.type === 'pointerup' && pointer?.id === e.pointerId && pointer.index >= 0 && !pointer.offset) grabLight()
     pointer = null
@@ -1189,22 +1224,34 @@ function interaction() {
     e.preventDefault()
     zoom(Math.exp(0.001 * e.deltaY))
   })
-  canvas.addEventListener('dblclick', home)
-  walkButton.addEventListener('click', () => {
-    if (!walker) lockCamera()
-    setWalking(!walker)
+  canvas.addEventListener('dblclick', () => {
+    if (!stage.classList.contains('touch-walk')) home()
+  })
+  walkButton.addEventListener('click', e => {
+    const touch = e.pointerType === 'touch' || (!e.pointerType && matchMedia('(pointer: coarse)').matches)
+    if (!walker && !touch) lockCamera()
+    fingers.clear()
+    setWalking(!walker, touch)
+  })
+  $('#jump').addEventListener('pointerdown', e => {
+    e.preventDefault()
+    if (walker?.grounded) walker.jump = true
+  })
+  $('#jump').addEventListener('click', e => {
+    if (!e.detail && walker?.grounded) walker.jump = true
   })
   document.addEventListener('pointerlockchange', () => {
     fingers.clear()
     pointer = null
-    walker?.clear()
+    clearInput()
   })
   document.addEventListener('mousemove', e => {
     if (walker && document.pointerLockElement === canvas) orbit(-e.movementX * 0.003, e.movementY * 0.003)
   })
   document.addEventListener('keyup', e => walker?.keys.delete(e.code))
-  window.addEventListener('blur', () => walker?.clear())
-  document.addEventListener('focusin', () => walker?.clear())
+  window.addEventListener('blur', clearInput)
+  document.addEventListener('visibilitychange', clearInput)
+  document.addEventListener('focusin', clearInput)
   document.addEventListener('keydown', e => {
     if (loading || guide.open || comparison.open || e.ctrlKey || e.metaKey || e.altKey) return
     if (walker && e.key === 'Escape') return setWalking(false)
