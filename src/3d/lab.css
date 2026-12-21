@@ -566,6 +566,22 @@
       color: var(--accent);
     }
   }
+  .shadow-controls {
+    display: flex;
+    flex-wrap: wrap;
+    align-items: center;
+    gap: 8px;
+    margin: 10px 0;
+    .picker {
+      width: min(224px, 100%);
+    }
+    .tabs button {
+      width: auto;
+      flex: auto;
+      padding-inline: 12px;
+      white-space: nowrap;
+    }
+  }
   .conditions {
     display: flex;
     align-items: center;

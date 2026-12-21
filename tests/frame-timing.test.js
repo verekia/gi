@@ -4,6 +4,8 @@ import { FrameTiming, queriesPerFrame, updateMedian } from '../src/3d/frame-timi
 import { createElement } from 'react'
 import { renderToStaticMarkup } from 'react-dom/server'
 import { SolverComparison, citadelBenchmarks, lampBenchmarks } from '../src/3d/SolverComparison'
+import { shadowScores } from '../src/3d/shadow-scores'
+import { shadowViews, lampFidelityView } from './quality3d.js'
 import { lampMethods } from './benchmark3d.js'
 
 test('Independent timestamps count overlapping passes once within each category', () => {
@@ -45,13 +47,25 @@ test('Comparison includes each lamp method and reports update and frame times in
   for (const row of lampBenchmarks) {
     within(row.lamps, row.lampRange)
     within(row.ms, row.range)
-    assert.ok(row.views.length === 3 && row.views.every(x => x > 0 && x <= 100))
+    for (const shot of shadowScores) {
+      const pair = shot[row.id]
+      assert.ok(pair.length === 2 && pair.every(x => Number.isFinite(x) && x >= 0 && x <= 100))
+    }
   }
   for (const [key, row] of Object.entries(citadelBenchmarks)) {
     within(row.ms, row.range)
     if (key === 'apv') assert.equal(row.gi, null)
     else within(row.gi, row.giRange)
   }
+})
+
+test('Shadow scores cover all three camera positions in each benchmark scene', () => {
+  const expected = Object.entries(shadowViews).flatMap(([scene, views]) => {
+    assert.equal(Object.keys(views).length, 3)
+    return Object.keys(views).map(view => scene + '/' + view)
+  })
+  assert.deepEqual(shadowScores.map(({ scene, view }) => scene + '/' + view).toSorted(), expected.toSorted())
+  assert.throws(() => lampFidelityView('pillar', 64, 'citadel'), /Unknown shadow view/)
 })
 
 test('Frame bounds cover out-of-order starts and finishes without counting idle time as updates', () => {

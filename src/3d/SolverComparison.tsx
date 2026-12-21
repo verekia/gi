@@ -1,3 +1,6 @@
+import { useState } from 'react'
+import { scenes } from './routes'
+import { shadowScores } from './shadow-scores'
 import { giNames, lampNames } from './methods'
 
 const sources = {
@@ -98,7 +101,6 @@ export const lampBenchmarks = [
     id: 'mesh',
     name: lampNames.mesh,
     description: 'Each lamp gets a shadow map. Fine detail costs more as you add lamps.',
-    views: [90.26, 89.02, 85.35],
     lamps: 3.93,
     lampRange: [3.87, 4.65],
     ms: 4.33,
@@ -107,8 +109,8 @@ export const lampBenchmarks = [
   {
     id: 'budget',
     name: lampNames.budget,
-    description: 'The top 64 lamps get maps in this test. The rest use cones in Citadel and grid shadows elsewhere.',
-    views: [88.87, 83, 81.88],
+    description:
+      'Maps cover 64 of 128 lamps in Citadel and one of two elsewhere. The rest use cones in Citadel and grid shadows elsewhere.',
     lamps: 2.29,
     lampRange: [2.29, 2.36],
     ms: 3.08,
@@ -118,7 +120,6 @@ export const lampBenchmarks = [
     id: 'grid',
     name: lampNames.grid,
     description: 'All lamps check the same 192³ grid. Thin walls can leak light.',
-    views: [88.67, 87.86, 85.18],
     lamps: 0.85,
     lampRange: [0.85, 0.85],
     ms: 2.42,
@@ -128,7 +129,6 @@ export const lampBenchmarks = [
     id: 'clearance',
     name: lampNames.clearance,
     description: 'Stores distance to surfaces in a grid. Catches thinner blockers but can shimmer as the camera moves.',
-    views: [90.51, 89.37, 85.83],
     lamps: 0.79,
     lampRange: [0.79, 0.85],
     ms: 2.36,
@@ -138,7 +138,6 @@ export const lampBenchmarks = [
     id: 'off',
     name: lampNames.off,
     description: 'Lamps light surfaces through walls. Useful for checking how much shadows cost.',
-    views: [72.1, 72.08, 71.17],
     lamps: 0.33,
     lampRange: [0.33, 0.33],
     ms: 1.9,
@@ -159,11 +158,17 @@ const fidelity: Record<(typeof giMethods)[number]['id'], [number, number, number
   compact: [88.25, 87.72, 85.36],
 }
 
-function Fidelity({ views }: { views: readonly [number, number, number] }) {
+function Fidelity({
+  views,
+  labels = ['Stairs', 'Terraces', 'Arches'],
+}: {
+  views: readonly number[]
+  labels?: readonly string[]
+}) {
   const score = Math.round(views.reduce((sum, x) => sum + x, 0) / views.length)
-  const [stairs, terraces, arches] = views.map(view => view.toFixed(2))
+  const title = views.map((v, i) => labels[i] + ' ' + v.toFixed(2)).join(' · ')
   return (
-    <td className="fidelity" title={`Stairs ${stairs} · Terraces ${terraces} · Arches ${arches}`}>
+    <td className="fidelity" title={title}>
       <span className="metric-label">Fidelity</span>
       <strong>{score}</strong>
       <small>/100</small>
@@ -332,14 +337,57 @@ function LightingErrors() {
   )
 }
 
+const lampScenes = [...new Set(shadowScores.map(row => row.scene))]
+const viewLabel = (view: string) => view.charAt(0).toUpperCase() + view.slice(1)
+
 function LampComparison() {
+  const [scope, setScope] = useState('all')
+  const [edges, setEdges] = useState(true)
+  const selected = shadowScores.filter(
+    row => scope === 'all' || scope === row.scene || scope === row.scene + '/' + row.view,
+  )
+  const labels = selected.map(({ scene, view }) => scenes[scene] + ' · ' + viewLabel(view))
+
   return (
     <section aria-labelledby="lamp-comparison">
       <h3 id="lamp-comparison">Direct lamp lighting</h3>
       <p>
-        <strong>Lamp time</strong> covers finding nearby lamps, testing shadows and lighting surfaces. The full frame
-        includes Sweep RC. Fidelity compares direct light alone with path tracing.
+        <strong>Fidelity</strong> compares direct shadows with path tracing. Choose shadow edges to see how well each
+        method preserves outlines, or the whole view for the overall match. <strong>Lamp time</strong> always uses
+        Citadel with Sweep RC.
       </p>
+      <div className="shadow-controls">
+        <div className="picker small">
+          <select aria-label="Shadow benchmark view" value={scope} onChange={event => setScope(event.target.value)}>
+            <option value="all">All scenes · {shadowScores.length} views</option>
+            {lampScenes.map(scene => (
+              <option key={scene} value={scene}>
+                {scenes[scene]}
+              </option>
+            ))}
+            {lampScenes.map(scene => (
+              <optgroup key={scene} label={scenes[scene]}>
+                {shadowScores
+                  .filter(row => row.scene === scene)
+                  .map(({ view }) => (
+                    <option key={view} value={scene + '/' + view}>
+                      {scenes[scene]} · {viewLabel(view)}
+                    </option>
+                  ))}
+              </optgroup>
+            ))}
+          </select>
+          <i data-icon="down" />
+        </div>
+        <div className="tabs" role="group" aria-label="Shadow fidelity region">
+          <button type="button" aria-pressed={edges} onClick={() => setEdges(true)}>
+            Shadow edges
+          </button>
+          <button type="button" aria-pressed={!edges} onClick={() => setEdges(false)}>
+            Whole view
+          </button>
+        </div>
+      </div>
       <table aria-labelledby="lamp-comparison">
         <thead>
           <tr>
@@ -354,14 +402,14 @@ function LampComparison() {
           </tr>
         </thead>
         <tbody>
-          {lampBenchmarks.map(({ id, name, views, lamps, lampRange, ms, range, description }) => (
+          {lampBenchmarks.map(({ id, name, lamps, lampRange, ms, range, description }) => (
             <tr key={id}>
               <th scope="row">
                 <button type="button" data-visibility={id}>
                   {name}
                 </button>
               </th>
-              <Fidelity views={views} />
+              <Fidelity views={selected.map(row => row[id][edges ? 1 : 0])} labels={labels} />
               <Timing id={id} topic="lamps" value={lamps} range={lampRange} frame={ms} frameRange={range} />
               <td className="explanation">{description}</td>
             </tr>
@@ -383,7 +431,7 @@ export function SolverComparison() {
       </form>
       <p className="conditions">
         <span>
-          <strong>Citadel</strong> · 128 lights · Game · 32³ · 1280 × 720 · Apple M3
+          <strong>Timing · Citadel</strong> · 128 lights · Game · 32³ · 1280 × 720 · Apple M3
         </span>
         <span className="cost-key">
           <span data-cost="low">Low cost</span>
@@ -393,8 +441,8 @@ export function SolverComparison() {
       </p>
       <h3 id="gi-comparison">Global illumination</h3>
       <p className="feature-key">
-        <strong>Fidelity</strong> compares three still views with path tracing. Higher is closer. Treat a one-point
-        difference as a tie.
+        <strong>Fidelity</strong> compares three still Citadel views with path tracing. Higher is closer. Treat a
+        one-point difference as a tie.
         <br />
         <strong>GI time</strong> covers the bounce update. Hover over or tap a timing for the full frame, including
         Shared grid lamp shadows, drawing and post-processing.
@@ -484,10 +532,18 @@ export function SolverComparison() {
       <details>
         <summary>How we measured and rated each method</summary>
         <p>
-          <strong>Fidelity</strong> measures how closely lighting matches the path tracer in three Citadel views. We
-          fixed all 128 lamps so Baked APV could use the same lighting. Each reference used 2,048 samples per pixel at
-          192 × 144 with one diffuse bounce for the GI table and zero bounces for the lamp table. Sunlight, ambient
-          lighting, fog, bloom and extra AO were off.
+          <strong>GI fidelity</strong> uses three Citadel views with 128 fixed lamps and one diffuse bounce.{' '}
+          <strong>Shadow fidelity</strong> turns off bounce and averages three views per scene across four scenes. Each
+          view gets equal weight. Selecting a scene or view changes only the lamp scores.
+        </p>
+        <p>
+          <strong>Shadow edges</strong> focuses on places where the traced image changes sharply when a surface blocks a
+          lamp. We compare the same small patches for every method. Whole view includes smooth areas, which can hide
+          jagged shadows.
+        </p>
+        <p>
+          Citadel uses 2,048 reference samples per pixel at 192 × 144. The three smaller scenes use 384 × 288 and test
+          both lamps at each of 64 samples per pixel. Sunlight, ambient lighting, fog, bloom and extra AO are off.
         </p>
         <p>
           We compare local brightness, contrast and detail in each color channel using{' '}

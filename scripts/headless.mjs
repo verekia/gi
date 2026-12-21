@@ -93,10 +93,25 @@ try {
           return b.benchmarkHybrid(128, 13, 1280, 158, [...list.slice(rotate), ...list.slice(0, rotate)])
         }
         const q = await import('./quality3d.js')
+        if (job === 'shadows') {
+          const [scene, shot] = (arg ?? '').split('/')
+          if (!Object.hasOwn(q.shadowViews, scene)) throw Error('Choose citadel, arcade, wells or room')
+          const rows = []
+          for (const view of shot ? [shot] : Object.keys(q.shadowViews[scene])) {
+            const scores = await q.lampFidelityView(view, undefined, scene)
+            rows.push({
+              scene,
+              view,
+              edgePixels: scores[0].edgePixels,
+              scores: Object.fromEntries(scores.map(r => [r.visibility, [r.ssim * 100, r.edgeSSIM * 100]])),
+            })
+          }
+          return rows
+        }
         if (job === 'fidelity') return q.fidelityView(arg)
         if (job === 'lighting') return q.lightingView(arg)
         if (job === 'motion') return q.motionView(arg)
-        throw Error('Choose smoke, imported, timing, gi, lamps, fidelity, lighting or motion')
+        throw Error('Choose smoke, imported, timing, gi, lamps, shadows, fidelity, lighting or motion')
       },
       { job: command, arg: option },
     )

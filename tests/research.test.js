@@ -1,6 +1,6 @@
 import { expect, test } from 'bun:test'
 import { lightingErrors, qualityMetrics, summarizeLighting } from './quality3d.js'
-import { rgbSSIM } from './ssim.js'
+import { rgbSSIM, shadowEdges } from './ssim.js'
 import { buildScene } from '../src/3d/scene.js'
 import { adaptiveScore, rangeSettings, shadowMask } from '../src/3d/lights.js'
 import { camera } from '../src/3d/render.js'
@@ -134,4 +134,31 @@ test('Harbor animates a rigid suffix without altering the static ray geometry', 
   expect(sunlight(17, 2)[0]).toBeLessThan(0)
   expect(sunlight(12, 0)[3]).toBe(0)
   expect(Math.hypot(...sunlight(12, 2).slice(0, 3))).toBeCloseTo(1)
+})
+
+test('Shadow fidelity samples the same reference outline even when a method misses it', () => {
+  const n = 24
+  const open = new Float32Array(n * n * 4).fill(1)
+  const lit = open.slice()
+  // A single lamp color is occluded on the left half.
+  for (let i = 0; i < n * n; i++) if (i % n < n / 2) lit[4 * i] = 0
+  const mask = shadowEdges(lit, open, n)
+  expect(mask.reduce((a, b) => a + b, 0)).toBe(56)
+  expect(mask.slice(n * 12, n * 13)).toEqual(Uint8Array.from({ length: n }, (_, x) => Number(x >= 10 && x <= 13)))
+  const a = lit.map(c => 255 * c),
+    b = open.map(c => 255 * c)
+  expect(rgbSSIM(a, a, n, mask)).toBeCloseTo(1)
+  expect(rgbSSIM(a, b, n, mask)).toBeLessThan(rgbSSIM(a, b, n))
+  const empty = shadowEdges(lit, lit, n)
+  expect(empty.some(Boolean)).toBe(false)
+  expect(
+    shadowEdges(
+      lit.map(c => c * 0.01),
+      open.map(c => c * 0.01),
+      n,
+    ).some(Boolean),
+  ).toBe(false)
+  expect(() => rgbSSIM(a, b, n, empty)).toThrow()
+  expect(() => rgbSSIM(a, b, n, mask.subarray(1))).toThrow()
+  expect(() => shadowEdges(lit, open.subarray(4), n)).toThrow()
 })

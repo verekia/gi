@@ -7,7 +7,7 @@ const gaussian = kernel.map(x => x / weight)
 const c1 = (255 * 0.01) ** 2
 const c2 = (255 * 0.03) ** 2
 
-export function rgbSSIM(a, b, width) {
+export function rgbSSIM(a, b, width, centers) {
   const height = a.length / (4 * width)
   if (
     a.length !== b.length ||
@@ -19,6 +19,8 @@ export function rgbSSIM(a, b, width) {
     throw Error('Expected matching RGBA images of at least 11 x 11')
   const columns = width - 2 * radius
   const rows = height - 2 * radius
+  if (centers && centers.length !== width * height) throw Error('Expected matching SSIM mask')
+  let windows = 0
   const temp = new Float64Array(columns * height * 5)
   let sum = 0
   for (let channel = 0; channel < 3; channel++) {
@@ -61,10 +63,40 @@ export function rgbSSIM(a, b, width) {
           rr += w * temp[i + 3]
           lr += w * temp[i + 4]
         }
+        if (centers && !centers[(y + radius) * width + x + radius]) continue
+        windows++
         const means = (2 * l * r + c1) / (l * l + r * r + c1)
         const structure = (2 * (lr - l * r) + c2) / (ll - l * l + rr - r * r + c2)
         sum += means * structure
       }
   }
-  return sum / (3 * rows * columns)
+  if (!windows) throw Error('No complete SSIM windows selected')
+  return sum / windows
+}
+
+// Compare two reference renders with identical geometry, once with
+// blockers and once without. Use visibility in each color channel so
+// overlapping red and blue shadows can still produce separate edges.
+// Require similar unblocked radiance to reject silhouettes and falloff.
+export function shadowEdges(lit, open, width) {
+  const height = lit.length / (4 * width)
+  if (open.length !== lit.length || !Number.isInteger(width) || !Number.isInteger(height) || width < 11 || height < 11)
+    throw Error('Expected matching shadow references')
+  const mask = new Uint8Array(width * height)
+  function crosses(a, b) {
+    for (let c = 0; c < 3; c++) {
+      const i = 4 * a + c,
+        j = 4 * b + c
+      const dim = Math.min(open[i], open[j])
+      if (dim < 0.05 || dim < 0.85 * Math.max(open[i], open[j])) continue
+      if (Math.abs(lit[i] / open[i] - lit[j] / open[j]) >= 0.35) return true
+    }
+    return false
+  }
+  for (let y = radius; y < height - radius; y++)
+    for (let x = radius; x < width - radius; x++) {
+      const i = y * width + x
+      if (crosses(i - 2, i + 2) || crosses(i - 2 * width, i + 2 * width)) mask[i] = 1
+    }
+  return mask
 }

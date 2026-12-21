@@ -5,7 +5,8 @@ import { encodeLighting } from '../src/3d/lighting.js'
 import { giIds as allSolvers } from '../src/3d/methods.js'
 import { decodeAPV, lampKey } from '../src/3d/apv.js'
 import { assetStem } from '../src/3d/routes.js'
-import { rgbSSIM } from './ssim.js'
+import { shadowBudget } from '../src/3d/lamp-shadows.js'
+import { rgbSSIM, shadowEdges } from './ssim.js'
 import { createReference, referencePipelines } from '../src/3d/reference.js'
 import { sceneLamps, lampColor } from '../src/3d/lamps.js'
 import { lampMethods, prepareComparison, comparisonLevel, comparisonVolume, moveLanterns } from './benchmark3d.js'
@@ -102,12 +103,43 @@ export function transportTrial(shot = 'stairs', samples = 256, clearance = false
   )
 }
 
-export function lampFidelityView(shot = 'stairs', samples = 2048) {
-  if (!Object.hasOwn(angles, shot)) throw Error('Unknown Citadel view')
-  return measureSequence('citadel', samples, 1, lampMethods, 192, 0, angles[shot], 'direct')
+// Keep the original Citadel shots for comparability. With two lamps the
+// tracer evaluates both per sample. Spend the extra pixels on small details.
+export const shadowViews = {
+  citadel: { stairs: angles.stairs, terraces: angles.terraces, arches: angles.arches },
+  arcade: {
+    pillar: [2.48, 0.62, 10, [15, 3, 7.5]],
+    steps: [-0.18, 1.12, 11, [15, 3, 23.5]],
+    arch: [2.88, 0.35, 17, [13, 5, 9]],
+  },
+  wells: {
+    aisle: [0.12, 1.22, 15, [16, 3, 16]],
+    west: [-0.3, 0.83, 14, [9, 4, 16]],
+    east: [2.55, 0.97, 15, [23, 4, 16]],
+  },
+  room: {
+    boxes: [0.18, 0.85, 25, [16, 5, 16]],
+    wall: [0.28, 0.32, 19, [19, 8, 9]],
+    floor: [-0.56, 0.84, 15, [15, 3, 20]],
+  },
 }
 
-// A wall leak needs a receiver that would be lit with the blockers removed.
+export function lampFidelityView(shot = 'stairs', samples, name = 'citadel') {
+  if (!Object.hasOwn(shadowViews, name) || !Object.hasOwn(shadowViews[name], shot)) throw Error('Unknown shadow view')
+  const city = name === 'citadel'
+  const methods = lampMethods.map(method => ({ ...method, budget: shadowBudget(name) }))
+  return measureSequence(
+    name,
+    samples ?? (city ? 2048 : 64),
+    1,
+    methods,
+    city ? 192 : 384,
+    0,
+    shadowViews[name][shot],
+    'shadows',
+  )
+}
+
 // Compare linear HDR before and after bounce, then apply the same display
 // curve to each isolated contribution. Values are RGB levels out of 255.
 export function lightingErrors(direct, full, refDirect, refFull, unblocked) {
@@ -269,7 +301,9 @@ async function measureSequence(name, samples, frames, methods, width, yawStep, f
   )
     throw Error('Choose a dynamic world-space method')
   const city = name === 'citadel'
-  if (!city && name !== 'room') throw Error('Choose room or citadel')
+  const shadows = diagnostic === 'shadows'
+  if (!city && name !== 'room' && !(shadows && Object.hasOwn(shadowViews, name)))
+    throw Error('Unsupported benchmark scene')
   const device = await (await navigator.gpu.requestAdapter()).requestDevice()
   const canvas = document.createElement('canvas')
   canvas.style.cssText =
@@ -315,13 +349,13 @@ async function measureSequence(name, samples, frames, methods, width, yawStep, f
     const job = createReference(device, output, scene, emit, await referencePipelines(device, false))
     const readHDR = diagnostic === 'lighting' ? await hdrReader(device, renderer) : null
     const exposure = city ? 0.44 : 1
-    let refFull, refDirect, unblocked
+    let refFull, refDirect, unblocked, edgeMask
     // Matching sample indices ensure the direct term cancels in the
     // path-traced difference, including at silhouettes.
     async function trace(view, bounces, count, open = false) {
       for (let s = 0; s < count; s++) {
         await job.sample(view, s, bounces, exposure, 0, true, undefined, open)
-        if (fixedView && (!diagnostic || diagnostic === 'direct') && s + 1 === count / 2)
+        if (fixedView && !open && (!diagnostic || diagnostic === 'direct' || shadows) && s + 1 === count / 2)
           halfReference = displayPixels(await job.read(), s + 1)
       }
       return (await job.read()).map(v => v / count)
@@ -356,12 +390,16 @@ async function measureSequence(name, samples, frames, methods, width, yawStep, f
           )
           device.queue.submit([enc.finish()])
         }
-        const directOnly = diagnostic === 'direct'
+        const directOnly = diagnostic === 'direct' || shadows
         render(!directOnly)
         images.push(pixels(canvas))
         if (!refs[i]) {
           const linear = await trace(view, directOnly ? 0 : 1, samples)
           refs.push(displayPixels(linear, 1))
+          if (shadows) {
+            const open = await trace(view, 0, Math.min(32, samples), true)
+            edgeMask = shadowEdges(linear, open, canvas.width)
+          }
           if (readHDR) {
             refFull = linear
             refDirect = await trace(view, 0, samples)
@@ -377,6 +415,10 @@ async function measureSequence(name, samples, frames, methods, width, yawStep, f
       const result = { ...method, ...qualityMetrics(images, refs), ...isolated }
       if (fixedView) {
         result.ssim = rgbSSIM(images[0], refs[0], canvas.width)
+        if (edgeMask) {
+          result.edgePixels = edgeMask.reduce((sum, value) => sum + value, 0)
+          result.edgeSSIM = rgbSSIM(images[0], refs[0], canvas.width, edgeMask)
+        }
         if (halfReference) result.halfSSIM = rgbSSIM(images[0], halfReference, canvas.width)
       }
       results.push(result)

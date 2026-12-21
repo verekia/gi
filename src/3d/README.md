@@ -335,7 +335,7 @@ Only the ferry's vertex range changes each frame. Lamp caster lists cover its en
 
 ### Fidelity in Compare methods
 
-The dialog reports **still-image fidelity** for three Citadel views. We keep the 128 lamps at their original positions so the shipped Baked APV can take part. All eight GI methods use the Game budget, 32³, one diffuse bounce, Shared grid lamp shadows and the same camera and exposure as the path tracer. We compare the lighting-only view with no ambient lighting, sun, bloom, fog, lamp markers or extra AO. Each view is 192 × 144, including the Image sweep light image. The separate GPU timing run uses 1280 × 720.
+The GI table reports **still-image fidelity** for three Citadel views. We keep the 128 lamps at their original positions so the shipped Baked APV can take part. All eight GI methods use the Game budget, 32³, one diffuse bounce, Shared grid lamp shadows and the same camera and exposure as the path tracer. We compare the lighting-only view with no ambient lighting, sun, bloom, fog, lamp markers or extra AO. Each view is 192 × 144, including the Image sweep light image. The separate GPU timing run uses 1280 × 720.
 
 | Method         | Stairs | Terraces | Arches | Fidelity |
 | -------------- | -----: | -------: | -----: | -------: |
@@ -494,7 +494,27 @@ The performance test uses the Citadel with 128 lamps, 1280 × 720, Game, 32³, o
 
 We use WebGPU pass timestamps in headless Chrome 159 on Apple M3 with the Metal adapter. Categories can overlap each other and drawing, so adding them does not give the frame time. Each column reports its own median across four run medians. Each run uses six warmup frames and 13 timed frames. Hover over, focus or tap a GI or lamp timing to see the full frame time and ranges for both measurements. Allow for timestamp precision (about 0.066 ms here) and changes in GPU load. Older tables used different lamp settings and timing conditions.
 
-The lamp fidelity score compares direct light only. Both the test render and the reference disable bounce. We use the same fixed 128 lamps, three 192 × 144 views, RGB SSIM and 2,048 samples per pixel as the GI score. Compare scores within each table. Clearance shadows scored 90.51 on stairs, 89.37 on terraces and 85.83 on arches, averaging 89 when rounded. With Sweep RC, the lamp pass took 0.79 ms and the frame took 2.36 ms. Compact GI used 0.13 ms for bounce and 1.38 ms for the frame with Shared grid. Its bounce error was 11.50, lamp flicker was 1.40 and camera flicker was 7.23.
+#### Direct shadow fidelity
+
+The lamp table compares each method with path-traced direct light. The cameras and lamps stay fixed. Bounce, sunlight, ambient lighting, bloom, fog and extra AO are off. Each of the 12 views contributes equally. You can pick one scene or camera to see its scores. The picker leaves GI scores and GPU timings on the original Citadel workload.
+
+**Shadow edges** scores small patches around the reference shadow boundaries. **Whole view** includes all complete patches. On the Stone arcade pillar, Mesh maps and Shared grid score 96.7 and 90.2 across the image. Around the shadows they score 87.0 and 54.0. The smooth floor takes up enough of the frame to dilute the error along the outline.
+
+| Shadow edges / 100 | Lantern citadel | Stone arcade | Light wells | Cornell room | All 12 views |
+| ------------------ | --------------: | -----------: | ----------: | -----------: | -----------: |
+| Mesh maps          |            78.9 |         86.9 |        95.3 |         93.7 |         88.7 |
+| Ranked maps        |            74.1 |         63.3 |        75.8 |         66.5 |         69.9 |
+| Shared grid        |            78.3 |         54.1 |        59.5 |         52.7 |         61.2 |
+| Clearance shadows  |            84.1 |         57.6 |        61.0 |         54.6 |         64.3 |
+| Unshadowed         |            45.2 |         39.2 |        27.9 |         34.4 |         36.7 |
+
+The scenes vary in more than geometry. Citadel uses 128 lamps and 64 × 64 shadow map faces. Its reference uses 2,048 samples per pixel at 192 × 144. The three smaller scenes use 640 × 640 faces and two lamps, both evaluated at every reference sample (64 samples per pixel at 384 × 288). Ranked maps covers half the lamps in each case. Shared grid and Clearance shadows check up to eight points along each ray. The gaps between samples can produce visible steps across a floor. These still images measure the combined effect of the camera, geometry, lighting and rendering budgets. They cannot tell us how much each factor contributes or how stable an edge is in motion.
+
+We trace a second reference with blockers disabled (32 samples per pixel). Dividing the blocked by the unblocked linear intensity gives a visibility estimate for each RGB channel. We look two pixels to either side of each center horizontally and vertically. A change of at least 0.35 in any channel marks an edge if the dimmer unblocked value is at least 0.05 and at least 85% of the brighter one. This reduces false detections from surface boundaries and light falloff. Every method gets the same set of 11 × 11 RGB SSIM windows, even if it misses a shadow entirely. The score averages displayed RGB SSIM over those windows and multiplies by 100.
+
+Run `node scripts/headless.mjs shadows arcade/pillar` for one camera or `node scripts/headless.mjs shadows arcade` for all three. The other scene keys are `citadel`, `wells` and `room`. The [camera list](../../tests/quality3d.js) and [saved scores](shadow-scores.ts) use the same keys. Each pair lists the whole view first and shadow edges second.
+
+#### Reproducing the comparisons
 
 Run `bun run test:gpu` and open `http://127.0.0.1:4173/tests/` in a browser with GPU timestamps. Run one measurement at a time with breaks between runs. Rotate GI by 0, 2, 4 and 6 and lamps by 0, 1, 2 and 3. The [headless runner](../../scripts/headless.mjs) also accepts these offsets with the gi and lamps commands.
 
@@ -509,7 +529,8 @@ const run = (methods, offset) =>
   benchmarkHybrid(128, 13, 1280, 158, methods.slice(offset).concat(methods.slice(0, offset)))
 console.table(await run(gi, 0))
 console.table(await run(lampMethods, 2))
-console.table(await lampFidelityView('stairs')) // Repeat for terraces and arches.
+console.table(await lampFidelityView('stairs'))
+console.table(await lampFidelityView('pillar', 64, 'arcade'))
 ```
 
 RAM estimates retained CPU typed arrays for lighting. VRAM estimates allocated lighting buffers and textures, counting four bytes per depth texel. The estimates include lighting caches, shadows and voxel preview data. They exclude shared scene geometry, screen targets, temporary setup allocations, driver padding and browser overhead. On unified memory systems both use the same physical memory pool. The GI file column covers only the baked lighting download. Citadel's optional Mesh AO adds 132 KiB for any solver.
