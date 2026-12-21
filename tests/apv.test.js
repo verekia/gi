@@ -35,10 +35,10 @@ for (const name of bakedScenes)
     assert.throws(() => decodeAPV(bytes, lampKey(name, lamps)))
   })
 
-test('GI dropdown has only transport methods and keeps reciprocal last', () => {
+test('GI dropdown lists the available transport methods', () => {
   assert.deepEqual(
     giMethods.map(m => m.id),
-    ['sweep', 'cones', 'sh', 'apv', 'links', 'image', 'surface', 'rhrc'],
+    ['sweep', 'cones', 'sh', 'apv', 'links', 'image', 'surface', 'compact'],
   )
 })
 

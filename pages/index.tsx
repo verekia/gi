@@ -13,7 +13,7 @@ export default function Lab({ initialScene = 'citadel' }: { initialScene?: strin
 
   return (
     <div className="lab">
-      <Header dimension="3D" />
+      <Header />
       <main>
         <section id="stage" aria-label="3D viewport">
           <canvas
@@ -202,6 +202,7 @@ export default function Lab({ initialScene = 'citadel' }: { initialScene?: strin
                   <option value="mesh">Mesh maps</option>
                   <option value="budget">Ranked maps</option>
                   <option value="grid">Shared grid</option>
+                  <option value="clearance">Clearance shadows</option>
                   <option value="off">Unshadowed</option>
                 </select>
                 <i data-icon="down" />
@@ -211,6 +212,9 @@ export default function Lab({ initialScene = 'citadel' }: { initialScene?: strin
               <label htmlFor="budget">Shadow budget</label>
               <div className="picker small">
                 <select id="budget" defaultValue="64">
+                  <option value="1">Top light</option>
+                  <option value="2">Top 2 lights</option>
+                  <option value="4">Top 4 lights</option>
                   <option value="8">Top 8 lights</option>
                   <option value="16">Top 16 lights</option>
                   <option value="32">Top 32 lights</option>
@@ -349,12 +353,13 @@ export default function Lab({ initialScene = 'citadel' }: { initialScene?: strin
         <p>
           <strong>Mesh maps</strong> records what each lamp sees in six directions. Thin objects cast clearer shadows,
           but moving lots of lamps costs more. <strong>Shared grid</strong> tests every lamp against one grid of solid
-          cells. A thin railing can slip between samples.
+          cells. A thin railing can slip between samples. <strong>Clearance shadows</strong> record how close each cell
+          is to a surface. They can catch thinner edges, but shadows can shimmer as you move.
         </p>
         <p>
-          In the Citadel, <strong>Ranked maps</strong> gives the strongest lamps detailed shadows. The shadow budget
-          sets how many. Voxel cones give the rest softer shadows. Choosing voxel cones for GI lets both calculations
-          share a pass. <strong>Camera aware</strong> gives priority to lamps near your view.
+          <strong>Ranked maps</strong> gives detailed shadows to the strongest lamps, up to your shadow budget.
+          <strong> Camera aware</strong> favors lamps near your view. Other lamps cast softer shadows using voxel cones
+          in the Citadel and the shared grid everywhere else. Choose All lights to give every lamp a map.
         </p>
         <p>
           <strong>Unshadowed</strong> lets lamps shine through walls. The sun and ambient occlusion still cast shadows.
@@ -363,7 +368,7 @@ export default function Lab({ initialScene = 'citadel' }: { initialScene?: strin
         <p>
           Imagine cutting the scene into thin slices. For each direction, light passes from one slice to the next. Lamps
           add light and walls block it. Repeating the sweep from many angles gives each spot a mix of light from all
-          around it. This solver uses a single grid. Only Reciprocal HRC builds a hierarchy of ray paths.
+          around it. This solver uses a single grid.
         </p>
         <h3>Voxel cones</h3>
         <p>
@@ -375,7 +380,9 @@ export default function Lab({ initialScene = 'citadel' }: { initialScene?: strin
         <h3>Surface cache</h3>
         <p>
           On procedural scenes, the renderer saves paths between walls. The walls pick up changes from shadowed lamps
-          over one, two or four frames. Slower refresh can leave a short trail behind fast lights.
+          over one, two or four frames. Slower refresh can leave a short trail behind fast lights. In the Citadel,{' '}
+          <strong>Compact GI</strong> traces 32 directions at load and keeps up to 15 paths that hit reflecting
+          surfaces. It uses the same memory as Game and takes longer to set up.
         </p>
         <h3>Sunlight</h3>
         <p>
@@ -465,12 +472,6 @@ export default function Lab({ initialScene = 'citadel' }: { initialScene?: strin
           light image picks up the material colors and normal maps. Turn on <strong>Bounce margin</strong> to include
           surfaces just outside the frame.
         </p>
-        <h3>Reciprocal HRC</h3>
-        <p>
-          Start with short rays between neighbors. Join them into longer paths, then follow the same paths back to share
-          the light with each spot. “Reciprocal” means a path lets the same fraction of light through in either
-          direction.
-        </p>
         <p className="try">
           <strong>Try it</strong> Pause the lights, choose <strong>Lighting only</strong> and switch solvers. With the
           surface colors and sky light gone, compare the shadows under the arches. Turn off bounce and bloom to see
@@ -502,8 +503,8 @@ export default function Lab({ initialScene = 'citadel' }: { initialScene?: strin
           </p>
           <p>
             For sweeps and cones, the number beside the preset counts directions. Sweeps aim more rays along the grid
-            axes to pick up distant lamps that are easy to miss. Reciprocal HRC adds directions as paths grow longer.
-            Game and Quality stop adding them early. Full keeps going.
+            axes to pick up distant lamps that are easy to miss. Game and Quality stop adding them early. Full keeps
+            going.
           </p>
           <p>
             <strong>ms frame</strong> includes the shadow work, GI and drawing. <strong>FPS</strong> counts how many
@@ -573,13 +574,9 @@ export default function Lab({ initialScene = 'citadel' }: { initialScene?: strin
           </p>
         </details>
         <p className="source">
-          Explore the original ideas in{' '}
+          See{' '}
           <a href="https://jason.today/src-explainer" target="_blank" rel="noopener">
-            Jason McGhee’s 2D sweep
-          </a>{' '}
-          and{' '}
-          <a href="https://orionreed.github.io/radiance/reciprocal-hrc/" target="_blank" rel="noopener">
-            Orion Reed’s Reciprocal HRC demo
+            Jason McGhee’s Sweep RC explainer
           </a>
           .
         </p>

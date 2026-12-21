@@ -65,7 +65,7 @@ export function shadowMask(scores, budget, mask = new Uint32Array(maxLights / 32
 // Approximate that finite reach during propagation instead.
 export const cityRange = 24
 export const rangeUniform = `
-struct RangeSettings { step:f32, reciprocalStep:f32, inverseReach:f32, bounceScale:f32 }
+struct RangeSettings { step:f32, inverseReach:f32, bounceScale:f32, padding:f32 }
 @group(0) @binding(7) var<uniform> lampRange:RangeSettings;
 `
 
@@ -75,9 +75,7 @@ export function rangeSettings(extent, n, enabled) {
   // Mixed paths also lose energy on the way back from a reflector.
   // Compensate half a reach, only on the diffuse term. This is a
   // heuristic for the coarse isotropic bounce, not an exposure change.
-  // RHRC applies two half-cell transfers in *both* solves. Use a
-  // gentler loss there to avoid double-dimming the reflected light.
-  return new Float32Array([step, Math.cbrt(step), inverseReach, inverseReach ? Math.SQRT2 : 1])
+  return new Float32Array([step, inverseReach, inverseReach ? Math.SQRT2 : 1, 0])
 }
 
 export const lightTypes = `

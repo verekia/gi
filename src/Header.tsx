@@ -1,32 +1,18 @@
 import Head from 'next/head'
 
-export function Header({ dimension }: { dimension: '3D' | '2D' }) {
-  const lab = dimension === '3D'
-  const title = lab ? 'GI experiments · 3D Lighting Lab' : 'GI experiments · 2D Lighting Playground'
-
+export function Header() {
   return (
     <>
       <Head>
-        <title>{title}</title>
+        <title>GI experiments · 3D Lighting Lab</title>
       </Head>
       <header>
         <img src="/mark.svg" alt="" width="32" height="32" />
         <h1>GI experiments</h1>
-        {/* Full-page navigation releases the current renderer and its GPU resources. */}
-        <nav aria-label="Playground">
-          <a href="/" aria-current={lab ? 'page' : undefined}>
-            3D
-          </a>
-          <a href="/2d/" aria-current={lab ? undefined : 'page'}>
-            2D
-          </a>
-        </nav>
-        {lab && (
-          <button id="compare" aria-haspopup="dialog" aria-controls="comparison">
-            <i data-icon="table" />
-            Compare methods
-          </button>
-        )}
+        <button id="compare" aria-haspopup="dialog" aria-controls="comparison">
+          <i data-icon="table" />
+          Compare methods
+        </button>
         <button id="info" aria-haspopup="dialog" className="quiet" aria-label="How it works">
           <i data-icon="book" />
           How it works
@@ -44,12 +30,6 @@ export function Header({ dimension }: { dimension: '3D' | '2D' }) {
           </svg>
           <span>GitHub</span>
         </a>
-        {!lab && (
-          <button id="save" className="boxed" aria-label="Export PNG">
-            <i data-icon="download" />
-            <span>Export PNG</span>
-          </button>
-        )}
       </header>
     </>
   )

@@ -29,7 +29,7 @@ export async function benchmark3d(
   bounce = true,
   samples = 20,
   mode = 'full',
-  algorithm = 'rhrc',
+  algorithm = 'sweep',
   sceneName = 'arcade',
   quadrature = directions,
 ) {
@@ -91,7 +91,7 @@ export async function benchmark3d(
 
 // Compare displayed RGB, including background, using the same camera and
 // post-processing for each mode. Run from tests/gpu.html in the foreground.
-export async function compare3d(algorithm = 'rhrc') {
+export async function compare3d(algorithm = 'sweep') {
   const { Renderer, camera } = await import('../src/3d/render.js')
   const adapter = await navigator.gpu.requestAdapter()
   const device = await adapter.requestDevice()
@@ -358,29 +358,28 @@ export async function compareShadows() {
   try {
     const kernels = await createKernels(device)
     const rows = []
-    for (const algorithm of ['sweep', 'rhrc']) {
-      for (const mode of ['game', 'quality', 'full']) {
-        const volume = new Volume(device, kernels, n, sampling(mode, n, algorithm))
-        const cells = new Float32Array(4 * n ** 3)
-        cells.set([1, 0, 0, 1], 4 * index(4, 14, 7))
-        let open
-        for (const width of [0, 1, 3, 5, 32]) {
-          // The squares are nested, so each one covers the previous one.
-          for (let y = 0; y < n; y++)
-            for (let z = 0; z < n; z++)
-              if (width === n || Math.max(Math.abs(y - 9), Math.abs(z - 12)) < width / 2)
-                cells[4 * index(14, y, z) + 3] = 1
-          const encoder = device.createCommandEncoder()
-          volume.encode(encoder, { cells }, false)
-          device.queue.submit([encoder.finish()])
-          const light = (await volume.read())[24 * index(24, 4, 17) + 8]
-          if (!width) {
-            if (!(light > 0)) throw Error('No light reached the receiver')
-            open = light
-          } else rows.push({ algorithm, mode, width, open, blocked: 1 - light / open })
-        }
-        volume.dispose()
+    const algorithm = 'sweep'
+    for (const mode of ['game', 'quality', 'full']) {
+      const volume = new Volume(device, kernels, n, sampling(mode, n, algorithm))
+      const cells = new Float32Array(4 * n ** 3)
+      cells.set([1, 0, 0, 1], 4 * index(4, 14, 7))
+      let open
+      for (const width of [0, 1, 3, 5, 32]) {
+        // The squares are nested, so each one covers the previous one.
+        for (let y = 0; y < n; y++)
+          for (let z = 0; z < n; z++)
+            if (width === n || Math.max(Math.abs(y - 9), Math.abs(z - 12)) < width / 2)
+              cells[4 * index(14, y, z) + 3] = 1
+        const encoder = device.createCommandEncoder()
+        volume.encode(encoder, { cells }, false)
+        device.queue.submit([encoder.finish()])
+        const light = (await volume.read())[24 * index(24, 4, 17) + 8]
+        if (!width) {
+          if (!(light > 0)) throw Error('No light reached the receiver')
+          open = light
+        } else rows.push({ algorithm, mode, width, open, blocked: 1 - light / open })
       }
+      volume.dispose()
     }
     return rows
   } finally {
@@ -400,7 +399,8 @@ export function moveLanterns(lights, origins, time) {
 
 export async function prepareComparison(renderer, methods, name = 'citadel', n = 32) {
   const plans = methods.map(m => lightingPlan(name, m))
-  if (plans.some(p => p.gi === 'surface')) await renderer.prepareSurface()
+  if (plans.some(p => p.gi === 'surface'))
+    await renderer.prepareSurface(methods.some((m, i) => m.compact || plans[i].compact))
   if (plans.some(p => p.gi === 'links')) await renderer.prepareLinks()
   else await renderer.prepareDirect()
   if (plans.some(p => p.direct.shared)) await renderer.prepareGrid()
@@ -413,6 +413,17 @@ export async function prepareComparison(renderer, methods, name = 'citadel', n =
   const scene = buildScene(name, n, false, size)
   scene.name = name
   return scene
+}
+
+// The standard grid and clearance encode different quantities. Build the
+// matching field outside the timing window when both appear in one run.
+export function comparisonLevel(scene, method, n) {
+  const plan = lightingPlan(scene.name, method)
+  const size = plan.direct.blockerSize
+  if (size <= 1 || scene.blockerSize === size) return scene
+  const alternate = buildScene(scene.name, n, plan.gi === 'image', size, plan.independentFill)
+  alternate.name = scene.name
+  return alternate
 }
 
 export function comparisonVolume(device, kernels, renderer, method, n, scene, emit, imagePipelines, preset) {
@@ -457,7 +468,8 @@ export function lightingMemory(scene, volume, renderer, emit) {
     (voxels?.size ?? 0)
   if (shadows) {
     const { cache, texture, blocks, casters, lists, shared } = shadows
-    if (shared && texture.width > 1) ram += scene.blockers?.byteLength ?? 0
+    if (shared || shadows.fallbackTexture?.width > 1) ram += scene.blockers?.byteLength ?? 0
+    if (shadows.fallbackTexture) vram += shadows.fallbackTexture.width ** 3
     if (casters) ram += casters.boxes.byteLength + casters.starts.byteLength
     // R8 shared visibility or depth24plus estimated at 4 bytes per texel.
     vram += blocks.size + texture.width * texture.height * texture.depthOrArrayLayers * (shared ? 1 : 4)
@@ -470,7 +482,7 @@ export function lightingMemory(scene, volume, renderer, emit) {
 }
 
 // Compare the complete GPU frame, from light injection to tone mapping.
-export const lampMethods = ['mesh', 'budget', 'grid', 'off'].map(visibility => ({
+export const lampMethods = ['mesh', 'budget', 'grid', 'clearance', 'off'].map(visibility => ({
   solver: 'sweep',
   visibility,
   budget: 64,
@@ -533,9 +545,9 @@ export async function benchmarkHybrid(
       // Each method should pay its own setup cost and retain only its own caster lists.
       renderer.shadows?.dispose()
       renderer.shadows = null
-      const setupStart = performance.now()
       const image = solver === 'image'
-      const level = image ? streamed : scene
+      const level = comparisonLevel(image ? streamed : scene, method, 32)
+      const setupStart = performance.now()
       const volume = comparisonVolume(device, kernels, renderer, method, 32, level, emit, imagePipelines, preset)
       await device.queue.onSubmittedWorkDone()
       const setupMs = performance.now() - setupStart
@@ -594,8 +606,10 @@ export async function benchmarkHybrid(
         budget: emit.direct.budgeted ? budget : undefined,
         adaptive: emit.direct.adaptive,
         surface: volume.surface?.count,
+        compact: volume.surface?.packed,
+        blockerSize: emit.direct.blockerSize,
         period: volume.period,
-        visibility: emit.direct.method,
+        visibility: method.visibility === 'clearance' ? 'clearance' : emit.direct.method,
         reflections: volume.reflections,
         volumeMiB: volume.bytes / 2 ** 20,
         ...lightingMemory(level, volume, renderer, emit),

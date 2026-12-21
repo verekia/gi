@@ -8,7 +8,14 @@ import { assetStem } from '../src/3d/routes.js'
 import { rgbSSIM } from './ssim.js'
 import { createReference, referencePipelines } from '../src/3d/reference.js'
 import { sceneLamps, lampColor } from '../src/3d/lamps.js'
-import { lampMethods, prepareComparison, comparisonVolume, comparisonImage, moveLanterns } from './benchmark3d.js'
+import {
+  lampMethods,
+  prepareComparison,
+  comparisonLevel,
+  comparisonVolume,
+  comparisonImage,
+  moveLanterns,
+} from './benchmark3d.js'
 
 // Compare displayed RGB with the same transfer function as the reference wipe.
 // The dark mask is based solely on the reference. A positive error here can
@@ -75,6 +82,31 @@ export function fidelityView(shot = 'stairs', samples = 2048) {
     solver,
   }))
   return measureSequence('citadel', samples, 1, methods, 192, 0, angles[shot])
+}
+
+// Compare the two transport prototypes with the same reference and lamp
+// sequence as the public table. Run different shadow grids separately.
+export function transportTrial(shot = 'stairs', samples = 256, clearance = false, scope = 'lighting') {
+  const motion = scope === 'camera' || scope === 'lamps'
+  if (!motion && !Object.hasOwn(angles, shot)) throw Error('Unknown Citadel view')
+  if (!['camera', 'lamps', 'lighting', 'direct'].includes(scope)) throw Error('Unknown transport diagnostic')
+  const methods = (scope === 'direct' ? [false] : [false, true]).map(compact => ({
+    solver: 'surface',
+    visibility: 'grid',
+    compact,
+    clearance,
+  }))
+  if (scope === 'lighting') methods.push({ ...methods[0], mode: 'quality' })
+  return measureSequence(
+    'citadel',
+    samples,
+    motion ? 8 : 1,
+    methods,
+    motion ? 128 : 192,
+    scope === 'camera' ? 0.006 : 0,
+    motion ? null : angles[shot],
+    scope,
+  )
 }
 
 export function lampFidelityView(shot = 'stairs', samples = 2048) {
@@ -164,7 +196,7 @@ async function hdrReader(device, renderer) {
   }
 }
 
-const allSolvers = ['sweep', 'cones', 'sh', 'apv', 'links', 'image', 'surface', 'rhrc']
+const allSolvers = ['sweep', 'cones', 'sh', 'apv', 'links', 'image', 'surface', 'compact']
 
 export function lightingView(shot = 'stairs', samples = 256, solvers = allSolvers) {
   if (!Object.hasOwn(angles, shot)) throw Error('Unknown Citadel view')
@@ -240,7 +272,7 @@ async function measureSequence(name, samples, frames, methods, width, yawStep, f
     !diagnostic &&
     methods.some(
       m =>
-        !['split', 'cones', 'hybrid', 'sweep', 'rhrc', 'links', 'sh', 'surface'].includes(m.solver) ||
+        !['split', 'cones', 'hybrid', 'sweep', 'links', 'sh', 'surface', 'compact'].includes(m.solver) ||
         (m.surface && m.solver !== 'split'),
     )
   )
@@ -314,7 +346,7 @@ async function measureSequence(name, samples, frames, methods, width, yawStep, f
       renderer.shadows?.dispose()
       renderer.shadows = null
       const image = method.solver === 'image'
-      const level = image ? imageLevel : scene
+      const level = comparisonLevel(image ? imageLevel : scene, method, 32)
       const volume = comparisonVolume(device, kernels, renderer, method, 32, level, emit, imagePipelines, preset)
       if (method.solver === 'apv' && volume.fileKey !== preset.key) throw Error('APV fixture was not used')
       let isolated

@@ -420,7 +420,8 @@ export class Renderer {
       ])
       renderer[key] = { draw, mapped }
     }
-    renderer.prepareSurface = async () => {
+    renderer.prepareSurface = async (compact = false) => {
+      if (compact) renderer.compactPipelines ??= await surfacePipelines(device, true)
       await renderer.prepareDirect()
       if (renderer.surfacePipelines) return
       const surfaceShader = device.createShaderModule({ code: geometry(false, true, true, true) })
@@ -520,6 +521,7 @@ export class Renderer {
   }
 
   bindScene(pipeline, ...resources) {
+    if (this.shadows?.view && resources[5] === this.shadows.view) Object.assign(resources, this.shadows.fallback)
     resources[11] = this.shadows?.environment?.view ?? this.sources.sunView
     resources[12] = this.sunSampler
     if (this.image) resources[13] = this.image.receivers
@@ -544,6 +546,7 @@ export class Renderer {
       !sources.direct.separate ||
       this.scene !== scene ||
       this.sources !== sources ||
+      this.shadows?.shared !== sources.direct.shared ||
       this.shadows?.blockerSize !== sources.direct.blockerSize ||
       this.shadows?.cacheLayout !== sources.cacheLayout
     ) {
@@ -577,7 +580,7 @@ export class Renderer {
       this.map = null
     }
     if (this.staticSun) this.staticSun.mesh = this.mesh
-    // Sweep and RHRC store incoming light even inside solid cells.
+    // Sweep stores incoming light even inside solid cells.
     // A large normal offset moves the lookup past nearby blockers.
     // Cones have wider footprints. Probes and bounce-only fields still
     // need the original clearance to avoid sampling inside walls.

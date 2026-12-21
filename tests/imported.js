@@ -1,9 +1,10 @@
-import { directLighting } from '../src/3d/lamp-shadows.js'
+import { bindLighting, createTransport, encodeLighting, transportSettings } from '../src/3d/lighting.js'
+import { directLighting, lightingPlan } from '../src/3d/lamp-shadows.js'
 import { Renderer, camera } from '../src/3d/render.js'
 import { LightPass } from '../src/3d/lights.js'
 import { models, loadModel } from '../src/3d/models.js'
 import { lampColor, sceneLamps, defaultCount } from '../src/3d/lamps.js'
-import { sampling } from '../src/3d/volume.js'
+import { sampling, createKernels } from '../src/3d/volume.js'
 import { sunlight, daylightPresets } from '../src/3d/sun.js'
 import { ImageSweep, imageKernels } from '../src/3d/image-sweep.js'
 import { SurfaceLinks } from '../src/3d/links.js'
@@ -107,6 +108,67 @@ export async function checkImported(name, n = 32, quality = 'game') {
       if (brighter < 100 || (extra !== null && extra < 100) || lamp < 100)
         throw Error(name + ' ' + method + ' lost light: ' + JSON.stringify(result))
     }
+    return result
+  } finally {
+    canvas.remove()
+    device.destroy()
+  }
+}
+
+// Lit pixels on the imported PBR path. Keep one red lamp mapped and a
+// blue lamp outside its budget. The two channels must reproduce the
+// corresponding all-mesh and all-grid references in the same frame.
+export async function checkImportedShadows(name) {
+  const device = await (await navigator.gpu.requestAdapter()).requestDevice()
+  const canvas = document.createElement('canvas')
+  canvas.style.cssText = 'position:absolute;left:-3000px;top:0;width:320px;height:240px'
+  document.body.append(canvas)
+  try {
+    device.pushErrorScope('validation')
+    const renderer = await Renderer.create(device, canvas)
+    renderer.resize(320)
+    renderer.skyFill = 0
+    await renderer.prepareModels()
+    await renderer.prepareGrid()
+    await renderer.materials.prepareGrid()
+    const model = await loadModel(device, name, () => {}, '/public/scenes/')
+    const emit = await LightPass.create(device)
+    const kernels = await createKernels(device)
+    const lights = sceneLamps(name).slice(0, 2)
+    for (const [j, l] of lights.entries()) {
+      l.origin = l.position.slice()
+      l.color = j ? [0, 0, 32] : [48, 0, 0]
+      l.radius = 0.45
+    }
+    const [yaw, pitch, distance, target] = models[name].camera
+    const view = camera(yaw, pitch, distance, 4 / 3, target)
+    const ctx = new OffscreenCanvas(320, 240).getContext('2d', { willReadFrequently: true })
+    const frames = {}
+    for (const visibility of ['off', 'clearance', 'mesh', 'grid', 'budget']) {
+      const plan = lightingPlan(name, { solver: 'cones', visibility, budget: 1 })
+      const scene = model.scene(16, false, plan.direct.blockerSize)
+      const volume = createTransport(device, renderer, kernels, null, 16, transportSettings(plan, 16))
+      bindLighting(renderer, emit, scene, volume, plan, kernels)
+      const enc = device.createCommandEncoder()
+      encodeLighting(renderer, enc, volume, lights, view, false, 0)
+      renderer.encode(enc, view, [], [16, 1, 0, 0], false, false, 0)
+      device.queue.submit([enc.finish()])
+      ctx.drawImage(canvas, 0, 0, 320, 240)
+      frames[visibility] = ctx.getImageData(0, 0, 320, 240).data
+      volume.dispose()
+    }
+    const error = await device.popErrorScope()
+    if (error) throw Error(error.message)
+    const result = { blocked: change(frames.off, frames.clearance), lit: 0, red: 0, blue: 0, wrong: 0 }
+    for (let i = 0; i < frames.mesh.length; i += 4) {
+      if (frames.clearance[i] > 8 || frames.clearance[i + 2] > 8) result.lit++
+      if (frames.budget[i] > 8) result.red++
+      if (frames.budget[i + 2] > 8) result.blue++
+      if (Math.abs(frames.budget[i] - frames.mesh[i]) > 1 || Math.abs(frames.budget[i + 2] - frames.grid[i + 2]) > 1)
+        result.wrong++
+    }
+    if (Math.min(result.blocked, result.lit, result.red, result.blue) < 100 || result.wrong > 0)
+      throw Error(name + ' shadow mismatch ' + JSON.stringify(result))
     return result
   } finally {
     canvas.remove()

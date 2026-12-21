@@ -3,7 +3,8 @@ import { shadowFaces, upload, models, movingLights, driftBounds } from './models
 import { coordinates, layout } from './mesh-ao.js'
 import { cityRange, lightTypes, maxLights } from './lights.js'
 import { cacheResolution, faceBounds, surfacePoints, writeCharts, writeContacts } from './surface-sampling.js'
-import { modelShadowSize } from './lamp-shadows.js'
+import { buildMeshClearance } from './clearance.js'
+import { clearanceSize, modelShadowSize, modelClearanceSize } from './lamp-shadows.js'
 import { orbitRadius } from './citadel.js'
 
 const columns = 96
@@ -61,7 +62,10 @@ fn cluster(@builtin(global_invocation_id) id:vec3u) {
   let index=id.x+side*(id.y+side*id.z);
   let count=u32(lamps.info.x);
   for(var j=0u;j<words;j++){
-    let activeLamps=lamps.shadows[j/4][j%4];
+    // Citadel evaluates the unranked group separately with cone fill.
+    // Elsewhere we shade both groups together in the material.
+    let coneFill=lamps.info.y>32. && lamps.info.w==0.;
+    let activeLamps=select(0xffffffffu,lamps.shadows[j/4][j%4],coneFill);
     if(activeLamps==0){blocks[index].masks[j]=0;continue;}
     var mask=0u;
     for(var i=j*32;i<min(count,(j+1)*32);i++){
@@ -75,14 +79,59 @@ fn cluster(@builtin(global_invocation_id) id:vec3u) {
 }
 `
 
+const gridTrace = `
+// Sample every lamp against one static occupancy field. Interpolate
+// coverage to keep the result continuous as emitters cross cell edges.
+fn gridShadow(density:texture_3d<f32>,filtering:sampler,delta:vec3f,n:vec3f,index:u32)->f32{
+  let resolution=textureDimensions(density).x;
+  if(resolution==1u){return 1.;}
+  let lamp=sources.items[index].sphere.xyz;
+  let size=sources.info.y/f32(resolution);
+  // Sampled triangle coverage can extend almost a cell outside the
+  // original surface. Clear that shell on imported meshes.
+  // In the clearance field 0.5 lies on a face. Expand by .15 cell
+  // for the gaps between taps, then fade to zero over another .36 cell.
+  let clearance=resolution==${clearanceSize}u;
+  // Unsigned mesh distances place a shell on both sides of the face.
+  let shell=resolution==${modelClearanceSize}u;
+  let offset=select(select(.5,1.25,resolution==${modelShadowSize}u||shell),.32,clearance);
+  let start=lamp+delta+n*(offset*size);
+  let opaque=select(select(.43,.45,clearance),.55,shell);
+  var occlusion=0.;
+  for(var k=0;k<4;k++){
+    let x=mix(start,lamp,(f32(k)+.5)/8.);
+    occlusion=max(occlusion,textureSampleLevel(density,filtering,x/sources.info.y,0.).r);
+  }
+  // The maximum cannot decrease. A fully blocked first half makes
+  // the remaining four texture fetches irrelevant.
+  if(occlusion>=opaque){return 0.;}
+  for(var k=4;k<8;k++){
+    let x=mix(start,lamp,(f32(k)+.5)/8.);
+    occlusion=max(occlusion,textureSampleLevel(density,filtering,x/sources.info.y,0.).r);
+  }
+  // Half coverage is the reconstructed face of an opaque wall. With
+  // only eight taps the ray can graze that face without ever sampling
+  // the interior. Expand the stop by .07 cell to catch sparse taps.
+  return 1.-smoothstep(select(select(0.,.33,clearance),.18,shell),opaque,occlusion);
+}
+`
 export const mappedVisibility =
   shadowProjection +
+  gridTrace +
   `
 @group(0) @binding(5) var shadows:texture_depth_2d;
 @group(0) @binding(6) var comparison:sampler_comparison;
 @group(0) @binding(7) var<storage,read> blocks:array<Block>;
 
+override useFallback:bool=true;
+@group(0) @binding(15) var fallbackGrid:texture_3d<f32>;
+@group(0) @binding(16) var fallbackSampler:sampler;
 fn visible(delta:vec3f,n:vec3f,index:u32,contact:vec3f) -> f32 {
+  // Only ranked lamps have valid tiles. Other lamps keep the full
+  // material response, changing just the source of their visibility.
+  if(useFallback && (sources.shadows[index/128u][(index/32u)%4u]&(1u<<(index%32u)))==0u){
+    return gridShadow(fallbackGrid,fallbackSampler,delta,n,index);
+  }
   let dims=vec2f(textureDimensions(shadows));
   // The first two lamps occupy the top row. Each lower row holds
   // four lamps at half resolution, with all six faces contiguous.
@@ -142,38 +191,14 @@ fn visible(delta:vec3f,n:vec3f,index:u32,contact:vec3f) -> f32 {
 `
 export const gridVisibility =
   shadowProjection +
+  gridTrace +
   `
 @group(0) @binding(5) var density:texture_3d<f32>;
 @group(0) @binding(6) var filtering:sampler;
 @group(0) @binding(7) var<storage,read> blocks:array<Block>;
 
-// Sample every lamp against one static occupancy field. Interpolate
-// coverage to keep the result continuous as emitters cross cell edges.
 fn visible(delta:vec3f,n:vec3f,index:u32,contact:vec3f)->f32{
-  let resolution=textureDimensions(density).x;
-  if(resolution==1u){return 1.;}
-  let lamp=sources.items[index].sphere.xyz;
-  let size=sources.info.y/f32(resolution);
-  // Sampled triangle coverage can extend almost a cell outside the
-  // original surface. Clear that shell on imported meshes.
-  let start=lamp+delta+n*(select(.5,1.25,resolution==${modelShadowSize}u)*size);
-  const opaque=.43;
-  var occlusion=0.;
-  for(var k=0;k<4;k++){
-    let x=mix(start,lamp,(f32(k)+.5)/8.);
-    occlusion=max(occlusion,textureSampleLevel(density,filtering,x/sources.info.y,0.).r);
-  }
-  // The maximum cannot decrease. A fully blocked first half makes
-  // the remaining four texture fetches irrelevant.
-  if(occlusion>=opaque){return 0.;}
-  for(var k=4;k<8;k++){
-    let x=mix(start,lamp,(f32(k)+.5)/8.);
-    occlusion=max(occlusion,textureSampleLevel(density,filtering,x/sources.info.y,0.).r);
-  }
-  // Half coverage is the reconstructed face of an opaque wall. With
-  // only eight taps the ray can graze that face without ever sampling
-  // the interior. Expand the stop by .07 cell to catch sparse taps.
-  return 1.-smoothstep(0.,opaque,occlusion);
+  return gridShadow(density,filtering,delta,n,index);
 }
 `
 const surfaceLighting = `
@@ -274,7 +299,7 @@ export const cachedLighting =
 `
 
 class SurfaceCache {
-  constructor(device, pipeline, { mesh, extent }, boxes, sources, resources, sunView = sources.sunView) {
+  constructor(device, pipeline, { mesh, extent }, boxes, sources, resources, sunView = sources.sunView, fallback = {}) {
     this.pipeline = pipeline
     const shared = sources.direct.shared
     const atlas = layout(mesh, extent, cacheResolution)
@@ -323,6 +348,7 @@ class SurfaceCache {
       layout: pipeline.getBindGroupLayout(0),
       entries: [
         ...inputs,
+        ...Object.entries(fallback).map(([key, resource]) => ({ binding: +key, resource })),
         { binding: 3, resource: { buffer: sources.lights } },
         ...resources.map((resource, i) => ({ binding: i + 5, resource })),
       ],
@@ -366,7 +392,7 @@ class SurfaceCache {
   }
 }
 
-export function cachePipeline(device, shared, outdoor = false) {
+export function cachePipeline(device, shared, outdoor = false, useFallback = outdoor) {
   if (shared) {
     const module = device.createShaderModule({ code: lightTypes + sharedLighting + solarFlux + gatherSurface })
     return device.createComputePipelineAsync({ layout: 'auto', compute: { module, entryPoint: 'shade' } })
@@ -390,6 +416,7 @@ export function cachePipeline(device, shared, outdoor = false) {
     fragment: {
       module: cacheModule,
       entryPoint: 'irradiance',
+      constants: { useFallback },
       targets: [
         {
           format: 'rgba16float',
@@ -405,8 +432,11 @@ export function cachePipeline(device, shared, outdoor = false) {
 
 export async function shadowPipelines(device) {
   const module = device.createShaderModule({ code: depth })
-  const [cache, draw, cluster, clear] = await Promise.all([
+  // Specialize the common atlas pass so Citadel keeps its original
+  // per-lamp cost. Its cone fill never samples a second visibility grid.
+  const [cache, rankedCache, draw, cluster, clear] = await Promise.all([
     cachePipeline(device, false),
+    cachePipeline(device, false, false, true),
     device.createRenderPipelineAsync({
       layout: 'auto',
       vertex: {
@@ -423,7 +453,7 @@ export async function shadowPipelines(device) {
       depthStencil: { format: 'depth24plus', depthWriteEnabled: true, depthCompare: 'always' },
     }),
   ])
-  return { draw, cluster, cache, clear }
+  return { draw, cluster, cache, rankedCache, clear }
 }
 
 // Cache conservative face lists for the animated city. Test each mesh
@@ -523,32 +553,32 @@ export class Shadows {
       ],
     })
     if (scene.motion) this.environment = new SunMap(device, pipelines.sun, sources.lights)
+    // A mapped shader also accepts a grid for lamps outside its budget.
+    // Use a single dummy texel when every active lamp has a depth tile.
+    const size = this.blockerSize || 1
+    const blockers = size === 1 ? null : scene.blockers
+    if (size !== 1 && scene.blockerSize !== size) throw Error('Incorrect direct lighting grid size')
+    const grid = device.createTexture({
+      size: [size, size, size],
+      dimension: '3d',
+      format: 'r8unorm',
+      usage: GPUTextureUsage.TEXTURE_BINDING | GPUTextureUsage.COPY_DST,
+    })
+    if (blockers)
+      device.queue.writeTexture({ texture: grid }, blockers, { bytesPerRow: size, rowsPerImage: size }, [
+        size,
+        size,
+        size,
+      ])
+    else if (size === modelClearanceSize && scene.model) buildMeshClearance(device, scene.model, grid)
+    if (this.environment && blockers) this.updateMotion = scene.motion.grid(device, grid, blockers, scene.extent)
+    const gridView = grid.createView()
+    const filtering = device.createSampler({ minFilter: 'linear', magFilter: 'linear' })
     if (this.shared) {
-      // The benchmark can reuse the same scene for grid and unshadowed rows.
-      const size = this.blockerSize
-      const blockers = size === 1 ? null : scene.blockers
-      if (size !== 1 && scene.blockerSize !== size) throw Error('Incorrect direct lighting grid size')
-      this.texture = device.createTexture({
-        size: [size, size, size],
-        dimension: '3d',
-        format: 'r8unorm',
-        usage: GPUTextureUsage.TEXTURE_BINDING | GPUTextureUsage.COPY_DST,
-      })
-      if (blockers)
-        device.queue.writeTexture({ texture: this.texture }, blockers, { bytesPerRow: size, rowsPerImage: size }, [
-          size,
-          size,
-          size,
-        ])
-      const resources = [
-        this.texture.createView(),
-        device.createSampler({ minFilter: 'linear', magFilter: 'linear' }),
-        { buffer: this.blocks },
-      ]
+      this.texture = grid
+      const resources = [gridView, filtering, { buffer: this.blocks }]
       this.gridResources = resources
       if (this.model || scene.motion) this.resources = resources
-      if (this.environment && blockers)
-        this.updateMotion = scene.motion.grid(device, this.texture, blockers, scene.extent)
       if (!this.model)
         this.cache = new SurfaceCache(
           device,
@@ -561,6 +591,8 @@ export class Shadows {
         )
       return
     }
+    this.fallbackTexture = grid
+    this.fallback = { 15: gridView, 16: filtering }
     if (this.city) this.casters = bounds(scene)
     this.columns = scene.motion ? outdoorColumns : columns
     this.capacity = scene.motion ? 24 : this.city ? maxLights : this.model ? models[this.model.name].lamps.length : 2
@@ -589,11 +621,13 @@ export class Shadows {
     if (this.city || this.cacheLayout)
       this.cache = new SurfaceCache(
         device,
-        this.environment ? pipelines.outdoor : pipelines.cache,
+        this.environment ? pipelines.outdoor : sources.direct.gridFallback ? pipelines.rankedCache : pipelines.cache,
         scene,
         scene.motion ? faceBounds(scene.mesh) : (this.casters?.boxes ?? faceBounds(scene.mesh)),
         sources,
         this.environment ? [...this.resources, this.environment.view] : this.resources,
+        sources.sunView,
+        this.fallback,
       )
   }
 
@@ -604,8 +638,8 @@ export class Shadows {
     compute.setBindGroup(0, this.clusterGroup)
     compute.dispatchWorkgroups(4, 4, 4)
     compute.end()
+    this.updateMotion?.()
     if (this.shared) {
-      this.updateMotion?.()
       this.environment?.encode(encoder, mesh, undefined, timing)
       this.cache?.encode(encoder, mesh, dt, timing)
       return
@@ -684,6 +718,7 @@ export class Shadows {
   }
 
   dispose() {
+    this.fallbackTexture?.destroy()
     this.environment?.texture.destroy()
     this.cache?.dispose()
     for (const list of this.lists) list?.buffer.destroy()

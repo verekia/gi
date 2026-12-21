@@ -15,7 +15,7 @@ export async function checkLampShadows(device, kernels, check) {
   try {
     const renderer = await Renderer.create(device, canvas)
     await renderer.prepareLinks()
-    await renderer.prepareSurface()
+    await renderer.prepareSurface(true)
     await renderer.prepareFill(false, 2)
     await renderer.prepareFill(true, 2)
     await renderer.prepareProbes()
@@ -31,16 +31,16 @@ export async function checkLampShadows(device, kernels, check) {
     const n = 16
     const delta = (a, b) => a.reduce((s, v, i) => s + Math.abs(v - b[i]), 0) / (width * height * 3)
     const samples = {}
-    for (const choice of ['mesh', 'grid', 'off']) {
-      for (const method of ['sweep', 'hybrid', 'cones', 'split', 'sh', 'apv', 'image', 'rhrc', 'links']) {
-        const plan = lightingPlan('room', { solver: method, visibility: choice })
+    for (const choice of ['mesh', 'grid', 'clearance', 'budget', 'off']) {
+      for (const method of ['sweep', 'hybrid', 'cones', 'split', 'sh', 'apv', 'image', 'links']) {
+        const plan = lightingPlan('room', { solver: method, visibility: choice, budget: 1 })
         const image = plan.gi === 'image'
         const scene = buildScene('room', n, image, plan.direct.blockerSize)
         const solver = createTransport(device, renderer, kernels, imageK, n, transportSettings(plan, n))
         bindLighting(renderer, emit, scene, solver, plan, kernels)
-        const frame = bounce => {
+        const frame = (bounce, lamps = lights) => {
           const encoder = device.createCommandEncoder()
-          encodeLighting(renderer, encoder, solver, lights, view, bounce, 0)
+          encodeLighting(renderer, encoder, solver, lamps, view, bounce, 0)
           renderer.encode(encoder, view, [], [n, 1, 1, 0], false, false, 0, { bounce, contacts: false })
           device.queue.submit([encoder.finish()])
           ctx.drawImage(canvas, 0, 0)
@@ -49,7 +49,7 @@ export async function checkLampShadows(device, kernels, check) {
         const direct = frame(false)
         samples[choice] ??= direct
         const error = delta(direct, samples[choice])
-        const tolerance = method === 'links' && choice === 'mesh' ? 1 : 0.02
+        const tolerance = method === 'links' && !plan.direct.shared ? 1 : 0.02
         check(method + ' keeps ' + choice + ' direct lighting (error ' + error.toFixed(2) + ')', error < tolerance)
         if (choice === 'grid' && method === 'sweep') {
           // Partial coverage must not terminate a ray. A solid near the lamp
@@ -79,6 +79,13 @@ export async function checkLampShadows(device, kernels, check) {
           check('Partial grid coverage keeps the second half of the ray active', delta(partial, late) > 1)
           check('Early and late opaque blockers agree', delta(early, late) === 0)
         }
+        if (choice === 'budget') {
+          const both = frame(false, [lights[0], { ...lights[0], position: [21, 9, 15], color: [0, 0, 18] }])
+          check(
+            method + ' keeps unranked light on the grid',
+            emit.mask[0] === 1 && both.some((x, i) => i % 4 === 2 && x > direct[i] + 8),
+          )
+        }
         if (choice === 'mesh') {
           const bounced = frame(true)
           check(
@@ -89,7 +96,9 @@ export async function checkLampShadows(device, kernels, check) {
         solver.dispose()
       }
     }
-    for (const mode of ['mesh', 'grid']) check(mode + ' blocks the room lamp', delta(samples.off, samples[mode]) > 1)
+    check('Room maps cover the only active lamp', delta(samples.mesh, samples.budget) === 0)
+    for (const mode of ['mesh', 'grid', 'clearance'])
+      check(mode + ' blocks the room lamp', delta(samples.off, samples[mode]) > 1)
     // Exercise both the fused cone pass and the independent fill field.
     // Give the strongest lamp red and the unranked lamp blue so dropping
     // either group cannot pass by matching an empty image.
@@ -99,7 +108,7 @@ export async function checkLampShadows(device, kernels, check) {
       { position: [64, 42, 56], radius: 4, color: [0, 0, 35] },
     ]
     let reference
-    for (const method of ['cones', 'sweep', 'image', 'rhrc', 'links', 'sh', 'apv', 'surface']) {
+    for (const method of ['cones', 'sweep', 'image', 'links', 'sh', 'apv', 'surface']) {
       const plan = lightingPlan('citadel', { solver: method, visibility: 'budget', budget: 1 })
       const city = buildScene('citadel', n, method === 'image', 0, plan.independentFill)
       const solver = createTransport(device, renderer, kernels, imageK, n, transportSettings(plan, n))
@@ -120,6 +129,35 @@ export async function checkLampShadows(device, kernels, check) {
         'Ranked lamps contribute channel ' + index,
         reference.some((v, i) => i % 4 === index && v > 20),
       )
+    // Exercise the compact shader on a real cache, including the path
+    // that reads just sky coverage when diffuse bounce is disabled.
+    const method = { solver: 'surface', visibility: 'grid', clearance: true }
+    const plan = lightingPlan('citadel', method)
+    const city = buildScene('citadel', n, false, plan.direct.blockerSize)
+    let base, bytes
+    for (const compact of [false, true]) {
+      const solver = createTransport(device, renderer, kernels, imageK, n, transportSettings(plan, n, { compact }))
+      bindLighting(renderer, emit, city, solver, plan, kernels)
+      const capture = bounce => {
+        const encoder = device.createCommandEncoder()
+        encodeLighting(renderer, encoder, solver, pair, cityView, bounce, 0)
+        renderer.encode(encoder, cityView, [], [n, 1, 1, 0], false, false, 0)
+        device.queue.submit([encoder.finish()])
+        ctx.drawImage(canvas, 0, 0)
+        return ctx.getImageData(0, 0, width, height).data
+      }
+      const direct = capture(false)
+      base ??= direct
+      bytes ??= solver.surface.bytes
+      if (compact) {
+        check('Compaction keeps the Game buffer budget', solver.surface.packed && solver.surface.bytes === bytes)
+        check('Compaction preserves direct lamp pixels', delta(base, direct) === 0)
+        const bounced = capture(true)
+        check('Retained surface hits reflect light', delta(direct, bounced) > 0.01)
+        check('A cache reset reproduces the bounce', delta(bounced, capture(true)) === 0)
+      }
+      solver.dispose()
+    }
     renderer.shadows.dispose()
     emit.dispose()
   } finally {

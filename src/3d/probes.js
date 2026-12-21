@@ -303,6 +303,7 @@ export class ProbeVolume {
         6: sampler,
         7: blocks,
         14: this.baked ? shadows.sources.noSun : shadows.sources.sunView,
+        ...shadows.fallback,
       },
       [Math.ceil((faces.length / 4 - 1) / 64)],
     )

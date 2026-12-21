@@ -9,10 +9,11 @@ const surfaceRays = { game: 16, quality: 32, full: 64 }
 export function transportSettings(
   plan,
   n,
-  { mode = 'game', rays, surface, period = 1, reflections = 1, filtered = true } = {},
+  { mode = 'game', rays, surface, compact = false, period = 1, reflections = 1, filtered = true } = {},
 ) {
   const { gi, output } = plan
   const config = sampling(mode, n, gi)
+  const count = plan.compact ? 16 : surface || surfaceRays[mode]
   if (config.links && rays) config.order = rays
   return {
     ...config,
@@ -20,7 +21,8 @@ export function transportSettings(
     output,
     image: gi === 'image',
     surfaceOnly: gi === 'surface' && output !== 'fill',
-    surfaceRays: gi === 'surface' ? surface || surfaceRays[mode] : 0,
+    compact: (plan.compact || compact) && gi === 'surface' && count === 16,
+    surfaceRays: gi === 'surface' ? count : 0,
     period,
     filtered,
     reflections,
@@ -36,8 +38,6 @@ export function updateTransport(current, device, renderer, kernels, imageKernels
     n === current.n &&
     previous.gi === config.gi &&
     previous.order === config.order &&
-    previous.cap === config.cap &&
-    previous.firstCap === config.firstCap &&
     (!current.cells || previous.output === config.output) &&
     previous.surfaceOnly === config.surfaceOnly &&
     (!config.links || current.canRecycle || config.reflections === 1)
@@ -49,6 +49,7 @@ export function updateTransport(current, device, renderer, kernels, imageKernels
   if (config.surfaceRays) {
     current.period = config.period
     current.surfaceRays = config.surfaceRays
+    current.compact = config.compact
   }
   current.settings = config
   return current
@@ -63,6 +64,7 @@ export function createTransport(device, renderer, kernels, imageKernels, n, conf
     return new SurfaceLinks(device, renderer.linkPipelines, n, config.order, config.filtered, config.reflections)
   const volume = new Volume(device, kernels, n, config)
   volume.surfaceRays = config.surfaceRays
+  volume.compact = config.compact
   volume.period = config.period
   return volume
 }
@@ -78,14 +80,19 @@ export function requiredCache(scene, volume) {
 export function bindTransport(renderer, scene, volume, sources, preset) {
   volume.bindSun?.(sources)
   if (volume.surfaceRays) {
-    if (volume.surface?.cache !== renderer.shadows.cache || volume.surface.rays !== volume.surfaceRays) {
+    if (
+      volume.surface?.cache !== renderer.shadows.cache ||
+      volume.surface.rays !== volume.surfaceRays ||
+      volume.surface.packed !== volume.compact
+    ) {
       volume.surface?.dispose()
       const bounce = (volume.surface = new SurfaceBounce(
         renderer.device,
-        renderer.surfacePipelines,
+        volume.compact ? renderer.compactPipelines : renderer.surfacePipelines,
         scene,
         renderer.shadows.cache,
         volume.surfaceRays,
+        volume.compact,
       ))
       bounce.cache = renderer.shadows.cache
       renderer.shadows.cache.resources = renderer.shadows.environment
@@ -120,6 +127,7 @@ export function encodeLighting(renderer, encoder, transport, lights, view, bounc
     transport.surface.frame = {
       lights,
       mask: sources.mask,
+      gridFallback: sources.direct.gridFallback,
       period: transport.period ?? 1,
       reset: !dt,
       sun: sources.scene.sun,

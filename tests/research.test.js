@@ -11,14 +11,13 @@ import { bakedScenes } from '../src/3d/routes.js'
 
 test('Local-lamp falloff follows world distance and leaves unlimited paths alone', () => {
   for (const n of [16, 32]) {
-    const [step, reciprocal, inverse, gain] = rangeSettings(96, n, true)
+    const [step, inverse, gain] = rangeSettings(96, n, true)
     expect(step ** (n / 4)).toBeCloseTo(0.5, 5)
-    expect(reciprocal ** 3).toBeCloseTo(step, 5)
     expect(inverse).toBe(4 / n)
     expect(gain).toBeCloseTo(Math.SQRT2, 5)
   }
-  expect([...rangeSettings(32, 32, true)]).toEqual([1, 1, 0, 1])
-  expect([...rangeSettings(96, 32, false)]).toEqual([1, 1, 0, 1])
+  expect([...rangeSettings(32, 32, true)]).toEqual([1, 0, 1, 0])
+  expect([...rangeSettings(96, 32, false)]).toEqual([1, 0, 1, 0])
 })
 
 const pixel = (x, a = 1) => [x, x, x, a]

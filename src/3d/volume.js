@@ -1,9 +1,7 @@
 import { solarFlux, sunColor } from './sun.js'
 import { lightTypes, rangeUniform, rangeSettings } from './lights.js'
-import { solidAngles } from './weights.js'
 import { sweep, directions, scheduleSweep } from './sweep.js'
 import { coneShader, scheduleCones } from './cones.js'
-import { transport } from './transport.js'
 
 // Emit light only from exposed faces of solid cells. The direction is
 // preserved until the existing isotropic voxel bounce combines the faces.
@@ -96,20 +94,6 @@ async function pipelines(device, code, entries) {
 
 export async function createKernels(device) {
   return {
-    ...(await pipelines(device, transport, [
-      'leaves',
-      'ascend',
-      'rootRays',
-      'rootLight',
-      'descendDiffuse',
-      'fused2',
-      'fused4',
-      'fused8',
-      'fused16',
-      'descend',
-      'project',
-      'irradiate',
-    ])),
     ...(await pipelines(device, coneShader, ['seed', 'reduce', 'integrate', 'integrateAligned'])),
     ...(await pipelines(device, sweep, ['trace', 'gather'])),
     sun: await pipelines(device, resolve(true), ['bounce', 'bounceOnly', 'bounceWithFill']),
@@ -118,8 +102,7 @@ export async function createKernels(device) {
 }
 
 // Keep spatial resolution independent of the angular sampling budget.
-// The library defaults to the original full hierarchy.
-export function sampling(mode, n, algorithm = 'rhrc') {
+export function sampling(mode, _n, algorithm = 'sweep') {
   if (algorithm === 'apv' || algorithm === 'sh') {
     const baked = algorithm === 'apv'
     const order = (baked ? { game: 96, quality: 160, full: 256 } : { game: 32, quality: 64, full: 96 })[mode]
@@ -136,17 +119,7 @@ export function sampling(mode, n, algorithm = 'rhrc') {
     if (!order) throw RangeError('Unknown sweep mode')
     return algorithm === 'cones' || algorithm === 'surface' ? { order, cones: true } : { order }
   }
-  if (algorithm !== 'rhrc') throw RangeError('Unknown lighting solver')
-  switch (mode) {
-    case 'game':
-      return { cap: 4, firstCap: 2 }
-    case 'quality':
-      return { cap: 8, firstCap: 4 }
-    case 'full':
-      return { cap: n, firstCap: n }
-    default:
-      throw RangeError('Unknown lighting mode')
-  }
+  throw RangeError('Unknown lighting solver')
 }
 
 export class Volume {
@@ -154,28 +127,16 @@ export class Volume {
     device,
     kernels,
     n,
-    {
-      cap = n,
-      firstCap = cap,
-      order,
-      output = 'combined',
-      cones = false,
-      surfaceOnly = false,
-      quadrature = directions,
-    } = {},
+    { order = 2, output = 'combined', cones = false, surfaceOnly = false, quadrature = directions } = {},
   ) {
     if (![8, 16, 32].includes(n)) throw RangeError('Supported grid sides are 8, 16 and 32')
-    if (![2, 4, 8, 16, 32].includes(cap) || cap > n) throw RangeError('Invalid span cap')
-    if (![2, 4, 8, 16, 32].includes(firstCap) || firstCap > cap) throw RangeError('Invalid bounce cap')
-    if (order !== undefined && ![2, 4, 6].includes(order)) throw RangeError('Invalid sweep order')
+    if (![2, 4, 6].includes(order)) throw RangeError('Invalid sweep order')
     this.indirectOnly = output !== 'combined'
     this.includesFill = output === 'fill'
     this.cones = cones
     this.order = order
     this.quadrature = quadrature
     this.n = n
-    this.cap = cap
-    this.firstCap = firstCap
     this.device = device
     this.buffers = []
     this.surfaceOnly = surfaceOnly
@@ -227,13 +188,12 @@ export class Volume {
     this.setRange = extent => {
       // Hybrid already has individual lamp range tests. Its sweep
       // carries only reflections. Leave the reference presets unchanged.
-      const limited = this.order ? this.order === 2 && (!this.indirectOnly || cones) : cap === 4 && firstCap === 2
+      const limited = this.order === 2 && (!this.indirectOnly || cones)
       device.queue.writeBuffer(this.range, 0, rangeSettings(extent, n, limited))
     }
     this.setRange(0)
     if (cones) scheduleCones(this, kernels, order, reflected, alloc)
-    else if (order) scheduleSweep(this, order, reflected, alloc, step)
-    else this.scheduleHierarchy(reflected, alloc, step)
+    else scheduleSweep(this, order, reflected, alloc, step)
     const entry = this.includesFill ? 'bounceWithFill' : this.indirectOnly ? 'bounceOnly' : 'bounce'
     const inputs = { 0: this.field, 1: this.cells, 2: this.albedo, 4: reflected, 7: this.range }
     const groups = [n ** 3 / 64]
@@ -251,73 +211,6 @@ export class Volume {
       const { depthOrArrayLayers, mipLevelCount } = this.pyramid
       for (let i = 0; i < mipLevelCount; i++) this.bytes += (n >> i) ** 2 * (depthOrArrayLayers >> i) * 8
     }
-  }
-
-  scheduleHierarchy(reflected, alloc, step) {
-    const { device, n, cap, firstCap } = this
-    const { STORAGE, UNIFORM, COPY_DST } = GPUBufferUsage
-    const top = Math.min(cap, n / 2)
-    const levels = solidAngles(n)
-    const offsets = new Map()
-    const table = []
-    for (const [s, weights] of levels) {
-      offsets.set(s, table.length)
-      table.push(...weights)
-    }
-    const angles = alloc('Solid angles', table.length * 4, STORAGE | COPY_DST)
-    device.queue.writeBuffer(angles, 0, new Float32Array(table))
-
-    const bytes = s => 16 * (n / s) * (n + 1) ** 2 * (2 * s + 1) ** 2
-    const scratch = [alloc('Incoming A', bytes(top)), alloc('Incoming B', bytes(top / 2))]
-    const rays = new Map()
-    for (let s = 1; s < top; s *= 2) rays.set(s, alloc('Rays ' + s, bytes(s)))
-    // At span n/2 the inward rays need half a record each, so they
-    // fit in B: bytes(n/2)/2 <= bytes(n/4). The first descent reads B
-    // into A. Only then is B reused for ordinary incoming light.
-    // A sweep at span s finishes the outgoing and incoming paths in one
-    // dispatch. Smaller spans still use the original reciprocal hierarchy.
-    // All orientations and both lighting passes share the same scratch.
-    const schedule = (limit, projection, source) => {
-      const steps = []
-      for (let axis = 0; axis < 3; axis++) {
-        const add = (name, s, buffers, angleSpan = s) => {
-          const params = alloc(name, 16, UNIFORM | COPY_DST)
-          device.queue.writeBuffer(params, 0, new Int32Array([n, axis, s, offsets.get(angleSpan)]))
-          const groups =
-            name === projection
-              ? [Math.ceil((n * n) / 64), 1, n]
-              : [Math.ceil((n + 1) ** 2 / 64), (2 * s + 1) ** 2, name.startsWith('fused') ? 1 : n / s]
-          steps.push(step(name, { 0: params, ...buffers }, groups))
-        }
-        add('leaves', 1, { 1: source, 4: rays.get(1), 7: this.range })
-        for (let s = 2; s < limit; s *= 2) {
-          if (s === n / 2) add('rootRays', s, { 3: rays.get(s / 2), 8: scratch[1] })
-          else add('ascend', s, { 3: rays.get(s / 2), 4: rays.get(s) })
-        }
-        let dest = 0
-        if (limit < n) {
-          add('fused' + n / limit, limit, { 2: angles, 3: rays.get(limit / 2), 4: scratch[0] })
-          dest = 1
-        }
-        for (let s = limit / 2; s >= 1; s /= 2) {
-          if (s === n / 2) {
-            add('rootLight', s, { 2: angles, 9: scratch[1], 4: scratch[0] }, s * 2)
-          } else {
-            // Only the last descent feeds the scalar bounce directly.
-            const diffuse = s === 1 && projection === 'irradiate'
-            const buffers = { 2: angles, 3: rays.get(s), 4: scratch[dest], 5: scratch[1 - dest] }
-            if (diffuse) buffers[1] = source
-            add(diffuse ? 'descendDiffuse' : 'descend', s, buffers, s * 2)
-          }
-          dest = 1 - dest
-        }
-        add(projection, 1, { 1: source, 2: angles, 5: scratch[1 - dest], 6: this.field, 7: this.range })
-      }
-      return steps
-    }
-    this.steps = schedule(cap, 'project', this.cells)
-    this.prepass = schedule(firstCap, 'irradiate', this.cells)
-    this.indirect = schedule(cap, 'project', reflected)
   }
 
   encode(encoder, scene, bounce = false, timestampWrites) {
@@ -345,7 +238,7 @@ export class Volume {
     const solve = bounce || !this.indirectOnly || (this.includesFill && this.hasFill)
     if (!solve) encoder.clearBuffer(this.field)
     const pass = encoder.beginComputePass({
-      label: this.cones ? 'Voxel cones' : this.order ? '3D Sweep' : '3D RHRC',
+      label: this.cones ? 'Voxel cones' : '3D Sweep',
       timestampWrites,
     })
     if (bounce) {

@@ -3,11 +3,10 @@ const sources = {
   'Discrete ordinates': 'https://diglib.eg.org/bitstreams/ea50d01a-aee8-49f0-98ea-e3507eee38d6/download#page=2',
   'Voxel cone tracing (VCT)':
     'https://research.nvidia.com/publication/2011-09_interactive-indirect-illumination-using-voxel-cone-tracing',
-  'Reed’s RHRC': 'https://orionreed.github.io/radiance/reciprocal-hrc/',
   'Illumination composition': 'https://jcgt.org/published/0005/04/02/',
   'Adaptive Probe Volumes': 'https://docs.unity3d.com/6000.0/Documentation/Manual/urp/probevolumes-concept.html',
   'Irradiance SH': 'https://graphics.stanford.edu/papers/envmap/',
-  'HRC paper': 'https://arxiv.org/abs/2505.02041',
+  'Stratified resampling': 'https://cs.uwaterloo.ca/~meciklab/files/pdf/spsir.pdf',
 }
 
 export const giMethods = [
@@ -61,11 +60,11 @@ export const giMethods = [
     sources: ['Illumination composition'],
   },
   {
-    id: 'rhrc',
-    name: 'Reciprocal HRC',
-    strength: 'Reuses paths in both directions.',
-    weakness: 'Full mode uses the most memory.',
-    sources: ['Reed’s RHRC', 'HRC paper'],
+    id: 'compact',
+    name: 'Compact GI',
+    strength: 'Less bounce error at Game memory cost.',
+    weakness: 'Longer setup. Citadel only.',
+    sources: ['Illumination composition', 'Stratified resampling'],
   },
 ] as const
 
@@ -88,7 +87,7 @@ export const citadelBenchmarks = {
   links: { gi: 0.13, giRange: [0.13, 0.13], ms: 1.44, range: [1.44, 1.44], ram: 12.78, vram: 29.95 },
   image: { gi: 1.64, giRange: [1.57, 1.7], ms: 2.82, range: [2.82, 2.82], ram: 6.8, vram: 25.1 },
   surface: { gi: 0.13, giRange: [0.13, 0.13], ms: 1.38, range: [1.38, 1.38], ram: 12.78, vram: 29.1 },
-  rhrc: { gi: 4.69, giRange: [4.59, 4.78], ms: 6, range: [5.9, 6.09], ram: 12.78, vram: 58.19 },
+  compact: { gi: 0.13, giRange: [0.13, 0.13], ms: 1.38, range: [1.38, 1.44], ram: 12.78, vram: 29.1 },
 } as const
 
 // Sweep RC for timing. Direct-only RGB SSIM with bounce disabled.
@@ -106,8 +105,7 @@ export const lampBenchmarks = [
   {
     id: 'budget',
     name: 'Ranked maps',
-    description:
-      'Only the 64 strongest lamps get shadow maps in this test. The rest cast softer shadows. Citadel only.',
+    description: 'The top 64 lamps get maps in this test. The rest use cones in Citadel and grid shadows elsewhere.',
     views: [88.87, 83, 81.88],
     lamps: 2.42,
     lampRange: [2.42, 2.42],
@@ -123,6 +121,16 @@ export const lampBenchmarks = [
     lampRange: [0.85, 0.92],
     ms: 2.42,
     range: [2.42, 2.42],
+  },
+  {
+    id: 'clearance',
+    name: 'Clearance shadows',
+    description: 'Stores distance to surfaces in a grid. Catches thinner blockers but can shimmer as the camera moves.',
+    views: [90.51, 89.37, 85.83],
+    lamps: 0.85,
+    lampRange: [0.85, 0.85],
+    ms: 2.42,
+    range: [2.42, 2.56],
   },
   {
     id: 'off',
@@ -146,12 +154,12 @@ const fidelity: Record<(typeof giMethods)[number]['id'], [number, number, number
   links: [88.15, 87.41, 84.24],
   image: [85.44, 85.63, 81.53],
   surface: [88.07, 87.37, 84.83],
-  rhrc: [87.67, 86.71, 83.71],
+  compact: [88.25, 87.72, 85.36],
 }
 
 function Fidelity({ views }: { views: readonly [number, number, number] }) {
   const score = Math.round(views.reduce((sum, x) => sum + x, 0) / views.length)
-  const [stairs, terraces, arches] = views.map(Math.round)
+  const [stairs, terraces, arches] = views.map(view => view.toFixed(2))
   return (
     <td className="fidelity" title={`Stairs ${stairs} · Terraces ${terraces} · Arches ${arches}`}>
       <span className="metric-label">Fidelity</span>
@@ -237,7 +245,7 @@ const errors: Record<(typeof giMethods)[number]['id'], [number, number | null, n
   links: [13.12, 1.4, 7.42],
   image: [41.67, 1.41, 7.82],
   surface: [13.31, 1.41, 7.27],
-  rhrc: [17.98, 1.4, 7.33],
+  compact: [11.5, 1.4, 7.23],
 }
 
 function LightingErrors() {
@@ -274,9 +282,9 @@ function LightingErrors() {
         </tbody>
       </table>
       <p>
-        <strong>Light leaks</strong> measure extra direct light in deep shadows. All eight methods scored 18.3 with the
-        same shared grid. <strong>Bounce error</strong> measures reflected light alone. Both use the three fidelity
-        views with 256 samples per pixel.
+        <strong>Light leaks</strong> measure extra direct light in deep shadows. All {giMethods.length} GI methods
+        scored 18.3 with the same shared grid. <strong>Bounce error</strong> measures reflected light alone. Both use
+        the three fidelity views with 256 samples per pixel.
       </p>
       <p>
         <strong>Flicker</strong> measures sudden changes in the difference from path tracing as either lamps or the
@@ -498,7 +506,7 @@ export function SolverComparison() {
         <p>
           One bounce, Smooth bloom, AO and sun off. Daylight adds a shared shadow map of about 16 MiB. Download sizes
           cover the default baked lighting for this scene. APV file transfer and decoding are excluded from GPU times.
-          Image sweep uses a 512 × 288 bounce image. Surface cache updates every frame.
+          Image sweep uses a 512 × 288 bounce image. Surface cache and Compact GI update every frame.
         </p>
         <p>
           RAM counts the lighting data held in CPU typed arrays. VRAM estimates GPU lighting buffers and textures. Both

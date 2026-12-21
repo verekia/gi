@@ -53,10 +53,13 @@ export async function hybridProbe(device) {
     const shadows = new Shadows(device, pipelines, scene, sources)
     const group = device.createBindGroup({
       layout: pipeline.getBindGroupLayout(0),
-      entries: [{ buffer: sources.lights }, { buffer: result }, ...shadows.resources].map((resource, i) => ({
-        resource,
-        binding: i + 3,
-      })),
+      entries: [
+        ...[{ buffer: sources.lights }, { buffer: result }, ...shadows.resources].map((resource, i) => ({
+          resource,
+          binding: i + 3,
+        })),
+        ...Object.entries(shadows.fallback).map(([key, resource]) => ({ binding: +key, resource })),
+      ],
     })
     const dark = { ...lamp, color: [0, 0, 0] }
     const read = async (width, lights) => {

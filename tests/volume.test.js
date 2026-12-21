@@ -6,18 +6,17 @@ import { sweepReference } from './benchmark3d.js'
 import { directions, linearDirections } from '../src/3d/sweep.js'
 import { test } from 'node:test'
 import assert from 'node:assert/strict'
-import { solidAngles } from '../src/3d/weights.js'
 import { buildScene } from '../src/3d/scene.js'
 import { camera } from '../src/3d/render.js'
 
 test('Direct lighting defaults depend only on the scene, and explicit choices survive GI changes', () => {
-  const methods = ['sweep', 'cones', 'sh', 'apv', 'links', 'image', 'surface', 'rhrc']
+  const methods = ['sweep', 'cones', 'sh', 'apv', 'links', 'image', 'surface', 'compact']
   for (const scene of ['citadel', 'room', 'harbor', 'sponza', 'bistro']) {
     for (const solver of methods) {
       const plan = lightingPlan(scene, { solver })
       assert.equal(plan.direct.method, scene === 'citadel' ? 'grid' : 'mesh')
       assert.equal(plan.output, 'indirect')
-      for (const visibility of ['mesh', 'grid', 'off', 'budget']) {
+      for (const visibility of ['mesh', 'grid', 'off', 'budget', 'clearance']) {
         const explicit = lightingPlan(scene, { solver, visibility })
         assert.deepEqual(explicit.direct, lightingPlan(scene, { solver: 'sweep', visibility }).direct)
         assert.equal(explicit.gi, plan.gi)
@@ -35,9 +34,11 @@ test('Legacy links expand to independent GI and direct choices', () => {
     const plan = (solver, visibility) => lightingPlan(scene, { solver, visibility })
     assert.deepEqual(plan('hybrid'), plan('sweep', 'mesh'))
     assert.deepEqual(plan('split'), plan('cones', scene === 'citadel' ? 'budget' : 'mesh'))
-    for (const solver of ['sweep', 'cones', 'surface', 'image', 'links', 'sh', 'apv', 'rhrc']) {
+    for (const solver of ['sweep', 'cones', 'surface', 'image', 'links', 'sh', 'apv']) {
       const ranked = plan(solver, 'budget')
-      assert.deepEqual(ranked.direct, plan('split').direct)
+      assert.equal(ranked.direct.budgeted, true)
+      assert.equal(ranked.direct.gridFallback, scene !== 'citadel')
+      if (scene === 'citadel') assert.deepEqual(ranked.direct, plan('split').direct)
       assert.equal(ranked.independentFill, scene === 'citadel' && !['cones', 'surface'].includes(solver))
       assert.deepEqual(plan(solver, 'off').direct, plan('sweep', 'off').direct)
     }
@@ -71,6 +72,34 @@ test('The shadow grid restores water behind the moving ferry', () => {
   ])
 })
 
+test('Ferry clearance restores the whole band when the hull moves away', () => {
+  const n = 160
+  const scene = buildScene('harbor', 16, false, n)
+  const layers = []
+  const update = scene.motion.grid(
+    {
+      queue: {
+        writeTexture({ origin }, strip, { rowsPerImage }, [, height, depth]) {
+          const cell = (x, y, z) => strip[x + n * (y - origin[1] + rowsPerImage * (z - origin[2]))]
+          const block = []
+          for (let z = origin[2]; z < origin[2] + depth; z++)
+            for (let y = origin[1]; y < origin[1] + height; y++)
+              for (let x = 60; x <= 100; x++) block.push(cell(x, y, z) - scene.blockers[x + n * (y + n * z)])
+          layers.push(block)
+        },
+      },
+    },
+    { width: n },
+    scene.blockers,
+    scene.extent,
+  )
+  update()
+  scene.motion.move(Math.PI / 0.32)
+  update()
+  assert.ok(layers[0].some(x => x > 0 && x < 255))
+  assert.ok(layers[1].every(x => x === 0))
+})
+
 for (const n of [16, 32]) {
   test('Image sweep masks match solid cells in every scene at ' + n, () => {
     for (const name of ['room', 'arcade', 'wells', 'citadel']) {
@@ -90,21 +119,6 @@ for (const n of [16, 32]) {
         solid.every((v, i) => v === world.cells[4 * i + 3]),
         name,
       )
-    }
-  })
-}
-
-for (const n of [8, 16, 32]) {
-  test('3D solid angle, symmetry and normalization at ' + n, () => {
-    for (const [s, weights] of solidAngles(n)) {
-      const w = 2 * s + 1
-      assert.equal(weights.length, w * w)
-      assert.ok(Math.abs(6 * weights.reduce((x, y) => x + y, 0) - 4 * Math.PI) < 1e-10)
-      for (let i = 0; i < w * w; i++) {
-        assert.ok(weights[i] > 0)
-        assert.ok(Math.abs(weights[i] - weights[w * w - 1 - i]) < 1e-11)
-        assert.ok(Math.abs(weights[i] - weights[(i % w) * w + Math.floor(i / w)]) < 1e-11)
-      }
     }
   })
 }

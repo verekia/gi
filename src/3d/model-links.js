@@ -200,6 +200,7 @@ export class ModelLinkCache {
         6: resources[1],
         7: resources[2],
         14: sources.sunView,
+        ...this.shadows.fallback,
       },
       [(this.texture.width * this.texture.height) / 64],
     )

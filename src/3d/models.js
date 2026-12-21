@@ -1,6 +1,7 @@
 // Scene packages are versioned separately from the web app. The format is
 // little-endian and dequantizes to the lab's 32-unit world on the GPU.
 import { assetStem } from './routes.js'
+import { modelClearanceSize } from './lamp-shadows.js'
 import { Columns } from './columns.js'
 import { mesh } from './scene.js'
 
@@ -294,7 +295,7 @@ export async function loadModel(device, name, status, directory = '/scenes/') {
       }),
     ],
     scene(n, stream = false, blockerSize = 0) {
-      const blockers = blockerSize > 1 ? modelBlockers(this, blockerSize) : null
+      const blockers = blockerSize > 1 && blockerSize !== modelClearanceSize ? modelBlockers(this, blockerSize) : null
       return { ...voxelize(this, n, stream), model: this, blockers, blockerSize }
     },
     dispose() {

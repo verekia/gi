@@ -1,6 +1,6 @@
 # GI experiments · 3D lighting lab
 
-Open [the 3D lab](https://gi.verekia.com/) or follow the [local setup](../../README.md#run). This experimental extension uses WebGPU and WGSL directly. The 2D playground retains its WebGL fallback.
+Open [the 3D lab](https://gi.verekia.com/) or follow the [local setup](../../README.md#run). The renderer uses WebGPU and WGSL directly.
 
 The 3D lab opens on Lantern citadel with Shared grid lamp shadows, Sweep RC and Solver + Mesh AO selected. Shared links set the starting controls. Choosing a scene updates the path and adds a history entry. Back and Forward switch scenes on the same canvas. Other controls leave the URL alone. Every scene starts animating on load and reset except when using Baked APV. Press Space or use **Pause lights** to freeze the scene. Drag to orbit. Pan with the middle or right mouse button, Shift-drag or slide two fingers. Pinch or scroll to zoom. With the lights paused, camera-aware Ranked maps still update their ranking. Other volume solvers reuse the cached illumination as you move the camera. [Image sweep](#image-sweep) recomputes visible lighting. In the three smaller scenes, drag either orb to move it horizontally. **Voxels** displays the actual solid cells. Toggle **Diffuse bounce** to compare lighting with and without reflections.
 
@@ -10,16 +10,79 @@ Under **Global illumination**, choose how surfaces reflect light. Under **Direct
 
 The Citadel starts with **Shared grid** for all GI methods. Other scenes start with **Mesh maps**. Harbor needs the surface cache for its moving ferry. Old links still work. In earlier measurements, **Hybrid** means Sweep RC with mesh maps. **Split** means voxel cones with ranked maps in the Citadel and mesh maps elsewhere. Some earlier experiments combined direct light and bounce in the solver. The live site always separates the two choices.
 
-- **Ranked maps** works with every GI method in the Citadel. Try [ranked lamps with Sweep RC](https://gi.verekia.com/citadel/?solver=sweep&visibility=budget&budget=64). Lamp power or camera priority selects which lamps get depth maps. The remaining lamps contribute soft direct light through voxel cones. Selecting **All lights** removes the cone fill.
+- **Ranked maps** selects lamps for detailed depth maps by power or camera priority. The [Citadel](https://gi.verekia.com/citadel/?solver=sweep&visibility=budget&budget=64) fills in the remaining lamps with voxel cones. Other scenes test those lamps with the shared grid, keeping their usual material response. The starting budget is 64 maps in the Citadel, eight in Harbor, four in Sponza and Bistro and one in each smaller scene. Choose **All lights** to give every lamp a map.
+- **Clearance shadows** shares a field of distances to nearby surfaces across all lamps. Filtering this field helps thin edges cast shadows. The shader takes at most eight samples per light ray, so long rays can still skip blockers.
 - **Mesh maps** tests every lamp against depth rendered from that lamp. The cost grows with moving lamps and caster count. The Citadel caches direct lighting on mesh surfaces. Sponza and Bistro evaluate the material response at each visible pixel.
 - **Shared grid** tests up to eight points toward each lamp in a common occupancy texture. Procedural scenes use 192³ cells (6.75 MiB). The ferry updates just the strip it crosses. Sponza and Bistro build 96³ coverage grids (0.84 MiB) from triangle area and average material opacity. This saves shadow atlas memory but can blur edges or miss thin blockers. These grids are extra shadow data even with Image sweep.
 - **Unshadowed** skips the lamp blocker test. It keeps lamp falloff, sun shadows, ambient occlusion and the selected GI solver. Expect light through walls.
 
-The [lighting settings](lamp-shadows.js) gives the [lighting coordinator](lighting.js) separate direct and GI settings. One lamp upload supplies the direct pass and GI. Sweep RC, voxel cones and Reciprocal HRC publish bounced light only, except for ranked fill. Image sweep uses its own incident light for reflections and shows only the bounce in its preview. To start with a fixed method, use `?visibility=mesh`, `?visibility=grid`, `?visibility=off` or `?visibility=budget`.
+The [lighting settings](lamp-shadows.js) give the [lighting coordinator](lighting.js) separate direct and GI settings. One lamp upload supplies the direct pass and GI. Sweep RC and voxel cones publish bounced light only, except for ranked fill. Image sweep uses its own incident light for reflections and shows only the bounce in its preview. To start with a fixed method, use `?visibility=mesh`, `?visibility=grid`, `?visibility=clearance`, `?visibility=off` or `?visibility=budget`.
 
-**Ranked cost.** The renderer injects both groups in one dispatch. The cone pass combines indirect light with the unranked lamps, avoiding a second cone field. Surface cache uses cones for the remaining direct lamps. Other GI methods need a separate cone field when the budget is limited. The quality and grid controls also set the detail of this field. At Game quality and 32³ the extra retained GPU data over full mesh maps was 2.35 MiB for Sweep RC and 2.85 MiB for Live SH and Image sweep. Image sweep also stores 0.5 MiB of CPU occupancy data for that field. Drawing fewer shadow maps can offset the extra GPU work. The trade-off depends on lamp count and hardware.
+**Ranked cost.** The atlas retains space for stable lamp IDs. Outside the Citadel, a limited budget also needs the same occupancy grid as Shared grid. This trades fewer map updates for grid sampling and may cost more when the lamps barely move.
 
-**Bounce inputs.** All lamps feed the volume and image solvers. Surface links, the surface cache and live probes relight from the direct pass, so changing visibility can change their bounce. With ranked maps they reflect only the mapped group. A loaded APV keeps its baked bounce when you change direct lighting.
+In the Citadel, the renderer injects both groups in one dispatch. The cone pass combines indirect light with the unranked lamps, avoiding a second cone field. Surface cache uses cones for the remaining direct lamps. Other GI methods need a separate cone field when the budget is limited. The quality and grid controls also set the detail of this field. At Game quality and 32³ the extra retained GPU data over full mesh maps was 2.35 MiB for Sweep RC and 2.85 MiB for Live SH and Image sweep. Image sweep also stores 0.5 MiB of CPU occupancy data for that field. Drawing fewer shadow maps can offset the extra GPU work. The trade-off depends on lamp count and hardware.
+
+**Bounce inputs.** All lamps feed the volume and image solvers. Surface links, the surface cache and live probes relight from the direct pass, so changing visibility can change their bounce. With Ranked maps in the Citadel they reflect only the mapped group. In other scenes the grid-shadowed lamps also contribute. A loaded APV keeps its baked bounce when you change direct lighting.
+
+## Citadel transport experiments
+
+Start `bun dev` and compare the [control](https://gi.dev/citadel/?solver=surface&visibility=grid&mode=game) with [compact GI](https://gi.dev/citadel/?solver=surface&visibility=grid&mode=game&compact=on), [clearance shadows](https://gi.dev/citadel/?solver=surface&visibility=grid&mode=game&clearance=on) or [both](https://gi.dev/citadel/?solver=surface&visibility=grid&mode=game&compact=on&clearance=on). Choose **Compact GI** and **Clearance shadows** independently in **Compare methods** or the sidebar. Compact GI is specific to the Citadel. Clearance shadows works in every scene. Compact GI uses a fixed ray budget. Switching back to Surface cache restores the regular quality selector. The comparison table uses the three standard views and 2,048 samples per pixel. The six-view research test below has a separate reference budget.
+
+### Can we spend the same 64 bytes on twice as many directions?
+
+Game normally stores one word for each of 16 directions leaving a point. A ray escaping to the sky costs just as much space as a ray hitting a colored wall. With `compact=on`, [Surface cache](surface-bounce.js) traces 32 directions once at load. Each receiver gets its own fixed rotation. One word records both the sky count and the number of reflecting hits. The remaining 15 words store only reflectors, with neighboring receivers side by side in memory.
+
+A workgroup builds a bit mask of reflecting directions. Each hit counts the set bits before it to find its rank. When more than 15 hits compete for space, evenly spaced ranks win, with a fixed offset per receiver. Each retained hit carries the weight of the original hit count divided by the number kept. This preserves total weight for a uniform reflector. A bright patch can still be missed. Only retained hits participate in tracking which lights can invalidate a cache entry. No time history, per-frame ray tracing or new download is required.
+
+This combines ideas from [precomputed illuminance composition](https://jojendersie.de/wp-content/uploads/2013/06/picrgi_i3d16_author.pdf) and [stratified resampling](https://cs.uwaterloo.ca/~meciklab/files/pdf/spsir.pdf). Here selection happens before lamp positions are known and uses geometry alone. The experiment is the fixed storage layout, parallel selection and effect on relighting. These related techniques predate the experiment. We have not established a first publication claim.
+
+### Can a smaller grid find more blockers?
+
+On procedural levels, [the clearance pass](clearance.js) stores the signed distance to each box in a band extending 1.5 cells either side of the face. Each byte keeps the maximum across boxes. This uses the largest axis separation outside a box, so the field is approximate near corners. Carved arches still clip at cell centers. A thin wall can affect the two cells on either side even if it contains neither center. The [lamp shader](shadows.js) takes the same eight filtered samples with the same early exit. The response fades from clear at 0.51 cell outside to opaque at 0.15 cell outside to help cover the gaps between samples.
+
+Related work includes [RTSDF](https://arxiv.org/abs/2210.04449) and [precomputed shadow fields](https://www.microsoft.com/en-us/research/wp-content/uploads/2016/02/shadowfields.pdf). Procedural scenes use a 160³ field (3.91 MiB). In Harbor we restore the static cells and stamp the ferry again only in the affected strip, including the band around its edges.
+
+Sponza and Bistro use a 128³ field (2 MiB). A GPU pass measures distance to nearby triangles, including edges and vertices. Because meshes can be open, each triangle contributes a thin shell weighted by the material’s average opacity. The strongest contribution wins in each cell. Construction needs about 12 MiB of temporary buffers plus the opacity table. This approximation can miss fine alpha cutouts and does not classify solid interiors.
+
+### Measurements
+
+Chrome on Apple M3, 128 lamps. Mean across stairs, terraces, arches, side, overhead and overview at 192 × 144. Reference images use 512 samples per pixel with one diffuse bounce. Matching direct-only traces isolate bounce error. The displayed image excludes sun, ambient, extra AO, lamp markers and post effects. Higher RGB SSIM is better. Error columns show mean absolute differences in display levels. Lower is better. Signed bounce bias shows whether reflections are too dark or bright. This six-view test differs from the public three-view score.
+
+| Surface cache configuration | SSIM × 100 | Image error | Direct error | Bounce error | Bounce bias |
+| --------------------------- | ---------: | ----------: | -----------: | -----------: | ----------: |
+| Game, 192³                  |      87.54 |        6.25 |         7.05 |        11.93 |       −4.21 |
+| Compact, 192³               |      87.78 |        5.97 |         7.05 |        10.04 |       −3.03 |
+| Quality, 192³               |      87.88 |        5.98 |         7.05 |        10.00 |       −2.78 |
+| Game, clearance 160³        |      88.50 |        5.87 |         6.24 |        12.21 |       −5.53 |
+| Compact, clearance 160³     |      88.84 |        5.52 |         6.24 |        10.19 |       −4.50 |
+
+At 1280 × 720, two runs reversed the order of the two grids. Each used six warmup frames and 35 timed frames per method, with moving camera and lamps. GPU timestamps resolve steps of about 0.066 ms here. Both Game and Compact measured 0.13 ms for GI. Lamp time went from 0.92 to 0.85 ms with clearance. Combined frame medians were 1.38 and 1.31 ms respectively. The shadow texture falls from 6.75 to 3.91 MiB, saving 2.84 MiB of GPU memory and the same amount in CPU staging data. A separate 256-lamp check gave 1.70 ms for regular lamps and 1.57–1.64 ms with clearance.
+
+A separate check in Game, Quality, Compact, Compact, Quality, Game order gave 0.20 ms for Quality GI against 0.13 ms for Compact. Quality keeps all 32 paths. Compact used 4.22 MiB less GPU memory across 69,078 receivers and came within 0.10 SSIM points of Quality.
+
+**What it costs.** The extra rays are real work at startup. Warm lighting setup including GPU completion took roughly 68–74 ms for Game and 92–102 ms for Compact. Scene generation alone took 28–30 ms with the regular grid and 39–40 ms with clearance. Those times exclude shader compilation. Large levels need a different bake budget.
+
+**Motion changes the decision.** Eight frames at 128 × 96 and 128 reference samples per pixel. Camera flicker measures how abruptly the difference from the path tracer changes between frames. Game scored 6.17, Compact 6.13, clearance alone 6.56 and both 6.51. Moving lamps alone scored 1.12 for all four to two decimals. The smaller grid reduced average error and cut excess light at 830 fully shadowed pixels from 17.12 to 14.86, but it also darkened reflected light and increased camera flicker. Keep it experimental. Compact is the better candidate when loading time permits. Check more scenes, including moving geometry, before broadening support.
+
+### Reproduce locally
+
+Run `bun run test:gpu` and open [the test directory](http://127.0.0.1:4173/tests/). Run one view or timing group at a time in the console. Switch `clearance` between runs. A comparison shares one static blocker texture.
+
+```js
+const { transportTrial } = await import('./quality3d.js')
+const { benchmarkHybrid } = await import('./benchmark3d.js')
+const clearance = false
+console.table(await transportTrial('stairs', 512, clearance))
+console.table(await transportTrial('stairs', 128, clearance, 'camera'))
+console.table(await transportTrial('stairs', 128, clearance, 'lamps'))
+const methods = [false, true, true, false].map(compact => ({
+  solver: 'surface',
+  visibility: 'grid',
+  compact,
+  clearance,
+}))
+console.table(await benchmarkHybrid(128, 35, 1280, 158, methods))
+```
 
 ## Sunlight
 
@@ -85,10 +148,6 @@ The world spans 96 units on each axis. At 32³ each voxel covers three units per
 
 [scene.js](scene.js) emits triangle geometry and a cubic array of source radiance and opacity from the same primitives. The two representations intentionally differ in detail. An arch is a smooth opening in the mesh and a stair-stepped one on the light grid.
 
-[transport.js](transport.js) sweeps along X, Y and Z. Each sweep carries both directions. At span s a path has two integer rises in [−s, s] and a starting position in the transverse plane. Each leaf crosses two half voxels. At every merge the two children divide each odd rise in two equally weighted ways. Combining both transverse dimensions gives one, two or four paths. This implements the basic split rule without the 2D tent filter.
-
-[weights.js](weights.js) integrates the solid-angle density (1 + u² + v²)⁻³ᐟ² over one cube face, normalizes it to 2π/3 steradians, and distributes weights down the hierarchy. [volume.js](volume.js) schedules the passes. The descending shader gathers each child's possible parents and its siblings with the same weights used on ascent. Guard lines absorb rays at the edges. The result is projected into six cosine-weighted RGB lobes per voxel. The optional bounce uses the first solve's incident light and diffuse albedo to form isotropic sources on solid cells, then solves again. It is an approximation to one diffuse reflection.
-
 [render.js](render.js) rasterizes triangle meshes into a multisampled HDR target. It samples the directional field through a linearly filtered 3D texture. Ambient lighting, optional contact shading, bloom and tone mapping are display effects. Lighting only removes surface color, sky and screen-space contact shading.
 
 **Ambient lighting** defaults to 20% and is strongest on upward-facing surfaces. At 100% it matches the original sky brightness. Set it to [0%](https://gi.verekia.com/?sky=0) to see the lamps and reflections without any sky light. Lighting only always excludes sky fill.
@@ -109,20 +168,6 @@ In separate four-second 1920 × 1080 Chrome runs on the M3 with 256 animated lig
 
 The [live demo](https://gi.verekia.com/) starts with **Sweep RC** in **Game** at 32³ with one bounce. Change **Bounce rays** without moving the camera to compare illumination. **Animate lights** displays the submitted frame rate. The GPU timer measures the whole frame, including lighting and drawing, when timestamp queries are available. The full-screen canvas supports up to 1920 pixels on the longest side.
 
-| RHRC sampling at 32³                                        | Final span limit | Diffuse prepass limit |  Direct | With bounce | Solver memory |
-| ----------------------------------------------------------- | ---------------: | --------------------: | ------: | ----------: | ------------: |
-| [Game](https://gi.verekia.com/?solver=rhrc&mode=game)       |                4 |                     2 |  3.5 ms |      5.2 ms |        35 MiB |
-| [Quality](https://gi.verekia.com/?solver=rhrc&mode=quality) |                8 |                     4 |  6.3 ms |      9.3 ms |        58 MiB |
-| [Full](https://gi.verekia.com/?solver=rhrc&mode=full)       |               32 |                    32 | 15.9 ms |     31.5 ms |       139 MiB |
-
-These historical figures predate [the RHRC memory reduction](#reciprocal-hrc-and-image-sweep-timing-check). Numbers are median GPU times from 18 warmed solves per configuration on an Apple M3 in Chrome, using the stone arcade. They exclude light injection, display, mesh drawing and CPU time. Solver memory includes the directional texture but excludes the demo's geometry, static voxel copy and screen targets. Allow for contention when the rest of the game is running. Performance varies with hardware and power state.
-
-An orientation has (N/s)(2s+1)²(N+1)² records per stored span s. Full doubles the span and refines the directions all the way to N, costing O(N⁴). Game and Quality stop refining the angles at a smaller span S. A single invocation joins the last pair of subpaths, marches the entire line in both directions and saves incoming radiance at each block boundary. The shorter levels still use the original reciprocal merges. The sweep covers the whole grid and every voxel is updated on each solve. No previous frame contributes light.
-
-For fixed S the ray work and main buffer sizes grow as O(N³). Each sweep invocation also needs temporary storage for N/S segments. The compiled variants cover 2, 4, 8 and 16 segments per line. The supported grid sizes are 8³, 16³ and 32³. All axes and the two passes reuse the large buffers. The diffuse prepass computes scalar fluence only in opaque voxels. The final pass includes both original sources and reflected light.
-
-A fixed angular grid can miss small faraway sources or produce bands as lights move. Use Quality for small bright lights and Full for reference comparisons. Across the three default 800 × 600 views in the comparison below, Game's mean absolute RGB error versus Full was 0.11–0.57 on a 0–255 scale. Individual components differed by up to 65. Quality's mean was 0.02–0.08, with a peak of 7. These whole-frame statistics include the background and do not measure temporal artifacts. All modes share the limits of coarse voxelization and the six-lobe projection.
-
 ## Sweep RC experiment
 
 Sweep RC is the default. Try [Sweep RC at Quality](https://gi.verekia.com/?solver=sweep&mode=quality). Switching solvers keeps the camera, materials, emitters and display settings.
@@ -135,7 +180,7 @@ Each workgroup follows one direction through all slices. Its two alternating pla
 
 **Why 24 directions can be enough for a bounce.** A wall only needs the total incoming light before reflecting it equally in every direction. In Game we trace one ray per slope-sign region for that first pass. For a ray proportional to (1, s, s), symmetry gives an average absolute component of (1 + 2s) / (3√(1 + 2s²)). Setting this to ½ gives s = 4 − √13.5. With equal weights, all six faces then integrate a constant sky to π. This also sets the directions of the Game cones. A small, bright source can still fall between rays. Sweep keeps all 96 directions for its final pass.
 
-**Where to read the light.** The earlier combined Sweep RC and RHRC experiments read incoming light ⅛ of a cell outside the mesh. Today's bounce-only volumes use 0.6 cells. Game cones use 0.4 cells for their wider beams. Earlier solver-only timings below exclude the independent direct pass.
+**Where to read the light.** The earlier combined Sweep RC experiments read incoming light ⅛ of a cell outside the mesh. Today's bounce-only volumes use 0.6 cells. Game cones use 0.4 cells for their wider beams. Earlier solver-only timings below exclude the independent direct pass.
 
 | Sweep preset | Directions | Bounce prepass |  Direct | With bounce | Memory |
 | ------------ | ---------: | -------------: | ------: | ----------: | -----: |
@@ -143,17 +188,7 @@ Each workgroup follows one direction through all slices. Its two alternating pla
 | Quality      |        384 |             96 | 3.60 ms |     4.00 ms | 30 MiB |
 | Full         |        864 |            384 | 7.54 ms |     9.44 ms | 30 MiB |
 
-These are medians of 18 warmed GPU solves at 32³ on the M3 in Chrome. We retested Game after changing the prepass. In the earlier test RHRC took 5.18, 9.44 and 31.85 ms with bounce. The preset names describe different workloads. In separate four-second 1920 × 1080 runs with moving lights, camera motion, bounce, SSAO and bloom, all three sweep presets averaged 59.8–59.9 completed frames/s. The 95th percentile from queue submission to completion was 9.9, 14.8 and 16.2 ms respectively. These short runs measure this scene and display, without a game's other workloads.
-
-### Citadel comparison
-
-On an Apple M3 in Chrome, the 32³ Lantern citadel with its first 128 lamps gave these median GPU solve times over 21 measurements per configuration after four warmups. The lamps were fixed so every solver received the same input. These times exclude lamp injection, drawing and post-processing. Preset names do not guarantee equivalent image quality.
-
-| Preset  | Sweep RC direct | RHRC direct | Sweep RC with bounce | RHRC with bounce |
-| ------- | --------------: | ----------: | -------------------: | ---------------: |
-| Game    |         0.98 ms |     4.06 ms |              1.31 ms |          6.03 ms |
-| Quality |         4.13 ms |     8.65 ms |              4.59 ms |         12.06 ms |
-| Full    |         9.63 ms |    19.46 ms |             12.19 ms |         37.95 ms |
+These are medians of 18 warmed GPU solves at 32³ on the M3 in Chrome. We retested Game after changing the prepass. The preset names describe different workloads. In separate four-second 1920 × 1080 runs with moving lights, camera motion, bounce, SSAO and bloom, all three sweep presets averaged 59.8–59.9 completed frames/s. The 95th percentile from queue submission to completion was 9.9, 14.8 and 16.2 ms respectively. These short runs measure this scene and display, without a game's other workloads.
 
 ### Where the sweep loses light
 
@@ -187,15 +222,15 @@ In the Arcade, Wells and Cornell room, Quality is a useful starting point. Over 
 
 ### Where the shadows go
 
-[Inspect direct light in the Cornell room](https://gi.verekia.com/room/?solver=sweep&mode=quality&view=1&bounce=off&bloom=off). Pause, set Light 2 to zero power and drag Light 1 past the tall box. Compare Sweep RC with Reciprocal HRC. In Shaded view an unshadowed sky term lights the floor even when a lamp is fully blocked. Bounce and other lamps can also fill a shadow.
+[Inspect direct light in the Cornell room](https://gi.verekia.com/room/?solver=sweep&mode=quality&view=1&bounce=off&bloom=off). Pause, set Light 2 to zero power and drag Light 1 past the tall box. Compare Mesh maps with Clearance shadows. In Shaded view an unshadowed sky term lights the floor even when a lamp is fully blocked. Bounce and other lamps can also fill a shadow.
 
 The Citadel spans 96 units across 32 cells on Fine. A thin column may miss every cell center. Even when it occupies a cell, the sweeps blend four neighbors at each step, so light spreads around the edges. More directions improve angular coverage but leave this spread in place.
 
-In a 32³ test with a single emitting cell, we placed a square blocker halfway to a receiver 20 slices away. Sweep RC blocked 12% of the direct light at 1 × 1 cells, 67% at 3 × 3 and 95% at 5 × 5, with less than one percentage point of variation across presets. A complete wall blocked all light. Reciprocal HRC Full blocked 69% at 1 × 1 and 100% at 3 × 3. Each percentage uses that solver's own unobstructed brightness for this particular path. The test measures shadow contrast, not absolute lighting accuracy.
+In a 32³ test with a single emitting cell, we placed a square blocker halfway to a receiver 20 slices away. Sweep RC blocked 12% of the direct light at 1 × 1 cells, 67% at 3 × 3 and 95% at 5 × 5, with less than one percentage point of variation across presets. A complete wall blocked all light. Each percentage uses that solver's own unobstructed brightness for this particular path. The test measures shadow contrast, not absolute lighting accuracy.
 
 ## Voxel cones and Split lighting
 
-Sweep RC in this project moves light across a single grid with a fixed set of angles. Reciprocal HRC builds a hierarchy of paths. [Voxel cones](https://gi.verekia.com/?solver=cones) use a different kind of hierarchy. As the beam widens, we read progressively coarser versions of the source volume. The number of directions stays fixed over distance.
+Sweep RC in this project moves light across a single grid with a fixed set of angles. [Voxel cones](https://gi.verekia.com/?solver=cones) use a different kind of hierarchy. As the beam widens, we read progressively coarser versions of the source volume. The number of directions stays fixed over distance.
 
 [The cone shader](cones.js) builds a 3D texture of emitted light multiplied by opacity. Each probe traces outwards and accumulates light through whatever visibility remains. The result uses the same six directional lobes and surface shading as Sweep. With bounce enabled, a first pass gathers light on solid cells. They emit reflected light in a second pass.
 
@@ -247,7 +282,7 @@ Try `/citadel/?solver=surface&visibility=budget&priority=adaptive`. Surface cach
 - **Camera aware** estimates which lamps matter to this view. It scores brightness and apparent size, considers how much of each lamp's reach intersects the camera frustum and gives selected lamps a 25% bonus. This reduces switching near a tie. A lamp just outside the picture can still light a visible wall. The estimate cannot see a wall blocking the lamp.
 - **Surface cache** stores one diffuse bounce on the mesh. The CPU packs a coarse patch for each quad while the direct-light contact data is available. Once per setup, the GPU traces 16, 32 or 64 cosine-weighted rays per sample against the static triangles. Each ray keeps a 20-bit address into the direct lightmap and four bits per color channel of reflectance. The temporary triangle grid can then be freed. Runtime cost depends on surface area, number of faces and rays per sample. The two atlases each support up to 1,048,576 texels. This version needs procedural quads.
 - **Cache refresh** groups 64 nearby samples and records which of 512 world regions their rays hit. A light moving, disappearing or losing its shadow slot marks both its old and new influence. Each group refreshes when its dependencies overlap those changes. Half and quarter schedules remember pending changes for each phase. They can lag by one or three frames. Initial frames and manual edits refresh all groups. Many moving lamps may cover almost the whole level.
-- With Ranked maps, only lamps with mesh shadows feed the surface bounce. Other lamps still light surfaces through voxel cones. With **All lights** or the smaller rooms, no dense GPU lighting field is needed. A single black texel satisfies the renderer's shared binding layout. The CPU scene still includes voxel data. The cache readout covers the extra bounce buffers and texture only.
+- With Ranked maps in the Citadel, only lamps with mesh shadows feed the surface bounce. Other lamps still light surfaces through voxel cones. With **All lights** or the smaller rooms, no dense GPU lighting field is needed. A single black texel satisfies the renderer's shared binding layout. The CPU scene still includes voxel data. The cache readout covers the extra bounce buffers and texture only.
 
 ### Sunlit harbor
 
@@ -257,7 +292,7 @@ Only the ferry's vertex range changes each frame. Lamp caster lists cover its en
 
 ### Fidelity in Compare methods
 
-The dialog reports **still-image fidelity** for three Citadel views. We keep the 128 lamps at their original positions so the shipped Baked APV can take part. All eight GI methods use Game, 32³, one diffuse bounce, Shared grid lamp shadows and the same camera and exposure as the path tracer. We compare the lighting-only view with no ambient lighting, sun, bloom, fog, lamp markers or extra AO. Each view is 192 × 144, including the Image sweep light image. The separate GPU timing run uses 1280 × 720.
+The dialog reports **still-image fidelity** for three Citadel views. We keep the 128 lamps at their original positions so the shipped Baked APV can take part. All eight GI methods use the Game budget, 32³, one diffuse bounce, Shared grid lamp shadows and the same camera and exposure as the path tracer. We compare the lighting-only view with no ambient lighting, sun, bloom, fog, lamp markers or extra AO. Each view is 192 × 144, including the Image sweep light image. The separate GPU timing run uses 1280 × 720.
 
 | Method         | Stairs | Terraces | Arches | Fidelity |
 | -------------- | -----: | -------: | -----: | -------: |
@@ -268,7 +303,7 @@ The dialog reports **still-image fidelity** for three Citadel views. We keep the
 | Surface links  |  88.15 |    87.41 |  84.24 |       87 |
 | Image sweep    |  85.44 |    85.63 |  81.53 |       84 |
 | Surface cache  |  88.07 |    87.37 |  84.83 |       87 |
-| Reciprocal HRC |  87.67 |    86.71 |  83.71 |       86 |
+| Compact GI     |  88.25 |    87.72 |  85.36 |       87 |
 
 Each entry is 100 times the [structural similarity index](https://ece.uwaterloo.ca/~z70wang/publications/ssim.pdf) averaged over the three displayed RGB channels. [The implementation](../../tests/ssim.js) uses all complete 11 × 11 Gaussian windows with σ = 1.5, K1 = 0.01 and K2 = 0.03 after tone mapping. We average the three views equally and round to the nearest point. Identical images score 100. The score describes similarity, so 80 points does not mean that 80% of the light is physically correct.
 
@@ -297,7 +332,6 @@ Open **Compare methods → Light leaks, bounce error and flicker**. With Shared 
 | Baked APV      |  28.75 → 26.07 |  16.54 → 16.07 |    Fixed lamps |      7.20 → 7.22 | 87.27 → 87.61 |
 | Surface links  |  19.91 → 18.30 |  13.09 → 13.12 |    1.40 → 1.40 |      7.39 → 7.42 | 86.55 → 86.60 |
 | Image sweep    | 111.11 → 98.84 |  50.98 → 41.67 |    1.39 → 1.40 |     10.71 → 8.07 | 66.87 → 71.54 |
-| Reciprocal HRC | 103.20 → 84.82 |  20.32 → 17.89 |    1.39 → 1.40 |      7.10 → 7.12 | 71.99 → 72.93 |
 
 **Light leaks.** We render direct light with visibility, then ask the path tracer to sum every lamp with visibility disabled. We keep fully covered mesh pixels where the brightest unblocked channel reaches 0.05 in exposed linear RGB and the brightest visible channel is at most 2% of that. We measure excess direct light after tone mapping. The three views supplied 0, 165 and 485 qualifying pixels. We pool them so empty masks carry no weight. A soft penumbra can also score as a leak. The test does not identify which wall caused it.
 
@@ -305,9 +339,9 @@ Open **Compare methods → Light leaks, bounce error and flicker**. With Shared 
 
 **Flicker.** We compare eight 128 × 96 frames at 64 samples per pixel. One sequence moves the lamps at 30 Hz with the camera still. The other rotates the camera by 0.006 radians per frame with the lamps fixed. For each channel and pixel let e be the difference from the corresponding path-traced frame. We average the absolute second difference |eₜ − 2eₜ₋₁ + eₜ₋₂|. A constant bias or steady drift cancels. This measures abrupt changes at screen coordinates and includes moving silhouettes, sampling noise and aliasing. It cannot isolate shimmer on a moving surface. Small changes in either direction are inconclusive. Image sweep showed the clearest improvement. Lamp flicker barely changed across methods.
 
-**Timing check.** All nine median GPU frame times matched their baselines at the timer resolution (about 0.066 ms). We ran nine paired comparisons, cycling the starting solver and reversing the middle run in each group of three. One group also warmed Sweep and Hybrid first. Early frames varied with GPU clock speed. This is one Apple M3 running the Citadel workload. A change on a different device or level could cost more.
+**Timing check.** The median GPU frame times matched their baselines at the timer resolution (about 0.066 ms). We ran nine paired comparisons, cycling the starting solver and reversing the middle run in each group of three. One group also warmed Sweep and Hybrid first. Early frames varied with GPU clock speed. This is one Apple M3 running the Citadel workload. A change on a different device or level could cost more.
 
-**What changed.** The direct mesh path limits lamp range to 24 world units in the large scenes. Voxel methods mixed the lamps together and carried that light much farther. At Game settings, Sweep now halves free-space transmission over one range along the sweep axis. RHRC uses a gentler decay because both passes cross two half cells per segment. Cones fade along their ray over a wide footprint centered at 1.25 ranges. These approximations also attenuate reflected light. We multiply the lamp contribution to diffuse emission by √2 to compensate for about half a range. The compensation excludes sunlight. These are approximations to the finite light budget. They cannot recover individual lamp distances after mixing. Hybrid uses shadow maps for every direct lamp and keeps its original bounce.
+**What changed.** The direct mesh path limits lamp range to 24 world units in the large scenes. Voxel methods mixed the lamps together and carried that light much farther. At Game settings, Sweep now halves free-space transmission over one range along the sweep axis. Cones fade along their ray over a wide footprint centered at 1.25 ranges. These approximations also attenuate reflected light. We multiply the lamp contribution to diffuse emission by √2 to compensate for about half a range. The compensation excludes sunlight. These are approximations to the finite light budget. They cannot recover individual lamp distances after mixing. Hybrid uses shadow maps for every direct lamp and keeps its original bounce.
 
 The shadow pass moves receivers less in the Citadel, and the shared grid stops light just outside the reconstructed wall. For coarse SH cells we bound the negative tail of the directional estimate using 15% of the local constant term. This helps dark patches but can brighten fully occluded directions. We retained the old indoor lookup after the room test showed more error there. Image sweep uses six more widely spaced samples per spoke for large-scene bounce and keeps tiny reconstruction weights for adjacent pixels. This catches silhouettes that would otherwise blink black when the nearest light sample is missing. Offscreen bounce remains unavailable.
 
@@ -338,11 +372,10 @@ We ran the same Citadel comparison before and after the changes, reversing the s
 | Baked APV      |           0.52 → 0.52 |           87.27 → 87.27 |
 | Surface links  |           1.57 → 1.51 |           84.73 → 86.55 |
 | Image sweep    |           2.03 → 2.03 |           63.13 → 66.87 |
-| Reciprocal HRC |           5.37 → 5.37 |           70.05 → 71.99 |
 
 Sweep and Hybrid each save 18 MiB. Using the smaller batches for Quality and Full slowed both down, so they keep their original batch size. The Surface links timing difference is one timer increment. Treat it as noise. Baked APV serves as an unchanged control.
 
-We also tested three cameras we had kept out of tuning. Run `fidelityView('side', 256)`, then repeat with `overhead` and `overview`. The average change was +2.64 for Image sweep, +1.59 for Sweep RC, +1.33 for Live SH, +1.21 for RHRC, +1.20 for Voxel cones, +1.18 for Surface links, +0.62 for Split and +0.07 for Hybrid. APV was unchanged. These shorter runs have noisier references. Compare the changes within this test only.
+We also tested three cameras we had kept out of tuning. Run `fidelityView('side', 256)`, then repeat with `overhead` and `overview`. The average change was +2.64 for Image sweep, +1.59 for Sweep RC, +1.33 for Live SH, +1.20 for Voxel cones, +1.18 for Surface links, +0.62 for Split and +0.07 for Hybrid. APV was unchanged. These shorter runs have noisier references. Compare the changes within this test only.
 
 For motion we ran `qualitySequence` for four moving-light frames per scene at 128 × 96 and 32 samples per pixel. In Citadel, mean absolute RGB error fell from 23.69 to 21.47 for Sweep, 12.98 to 11.89 for Live SH and 12.99 to 11.94 for Surface links. In the room, Sweep went from 8.93 to 8.03. Voxel cones were mixed there. Mean error rose from 11.69 to 11.88 while RMS fell from 27.82 to 27.51. The largest change in frame-to-frame error across the seven world-space methods was under 0.01 RGB levels. Image sweep and fixed APV were excluded from the motion check.
 
@@ -415,14 +448,14 @@ The performance test uses the Citadel with 128 lamps, 1280 × 720, Game, 32³, o
 
 We use WebGPU pass timestamps in Chrome on Apple M3. Overlapping intervals within each category count once. Categories can overlap each other and drawing, so adding them does not give the frame time. Each column reports its own median across four run medians. Each run uses six warmup frames and 13 timed frames. Hover over a timing for the range. Allow for timestamp precision (about 0.066 ms here) and changes in GPU load. Older tables used different lamp settings and timing conditions.
 
-The lamp fidelity score compares direct light only. Both the test render and the reference disable bounce. We use the same fixed 128 lamps, three 192 × 144 views, RGB SSIM and 2,048 samples per pixel as the GI score. Compare scores within each table.
+The lamp fidelity score compares direct light only. Both the test render and the reference disable bounce. We use the same fixed 128 lamps, three 192 × 144 views, RGB SSIM and 2,048 samples per pixel as the GI score. Compare scores within each table. Clearance shadows scored 90.51 on stairs, 89.37 on terraces and 85.83 on arches, averaging 89 when rounded. With Sweep RC, the lamp pass took 0.85 ms and the frame took 2.42 ms. Compact GI used 0.13 ms for bounce and 1.38 ms for the frame with Shared grid. Its bounce error was 11.50, lamp flicker was 1.40 and camera flicker was 7.23.
 
 Run `bun run test:gpu` and open `http://127.0.0.1:4173/tests/` in a browser with GPU timestamps. Run one measurement at a time with breaks between runs. Rotate GI by 0, 5, 2 and 7 and lamps by 2, 0, 3 and 1.
 
 ```js
 const { benchmarkHybrid, lampMethods } = await import('./benchmark3d.js')
 const { lampFidelityView } = await import('./quality3d.js')
-const gi = ['sweep', 'cones', 'sh', 'apv', 'links', 'image', 'surface', 'rhrc'].map(solver => ({
+const gi = ['sweep', 'cones', 'sh', 'apv', 'links', 'image', 'surface', 'compact'].map(solver => ({
   solver,
   visibility: 'grid',
 }))
@@ -451,24 +484,19 @@ We compared both changes with commit `851a688` using the Citadel settings above.
 
 In a separate paired check, the displayed pixels and float lighting buffers matched exactly on two animated frames per quality level at 32³ and on two Game frames at 16³ with 256 lamps. The dialog uses separate runs. GPU load can move timings even for unchanged methods, so use the matched results above for the speed change. Scenes with few blockers can get less benefit from stopping shadow rays early.
 
-### Reciprocal HRC and Image sweep timing check
+### Image sweep timing check
 
-The Full hierarchy ends with two half-volume segments. Only the light they send toward each other matters because no light enters from outside the volume. We keep those inward colors in the smaller of the two incoming-light buffers. The first descent reads that buffer and writes to the other one. The next descent can safely reuse the smaller buffer. At 32³ this cuts allocated Full solver memory from 139.02 to 102.83 MiB. Game and Quality keep their original storage.
-
-In the diffuse pass, the final descent can skip a path if neither endpoint is an opaque receiver. The guard cells outside the grid never receive light. The final shading pass still computes the whole field. Image sweep now stores both pixel coordinates together so each direction can skip converting a pixel index back to coordinates.
+Image sweep now stores both pixel coordinates together so each direction can skip converting a pixel index back to coordinates.
 
 We measured against `1f9e69e` using the Citadel settings above on Apple M3. The numbers are milliseconds, with six warmups and 13 timed frames per configuration. We took the median of three run medians, rotated the starting quality level and ran the new version first in the middle pair.
 
-| Method         | Quality level | GI before | GI after | Frame before | Frame after |
-| -------------- | ------------- | --------: | -------: | -----------: | ----------: |
-| Reciprocal HRC | Game          |      5.05 |     4.72 |         6.36 |        6.03 |
-| Reciprocal HRC | Quality       |      9.11 |     8.78 |        10.42 |       10.09 |
-| Reciprocal HRC | Full          |     30.80 |    27.20 |        32.05 |       28.44 |
-| Image sweep    | Game          |      1.64 |     1.57 |         2.88 |        2.82 |
-| Image sweep    | Quality       |      4.65 |     4.52 |         5.90 |        5.70 |
-| Image sweep    | Full          |      9.76 |     9.37 |        10.94 |       10.55 |
+| Method      | Quality level | GI before | GI after | Frame before | Frame after |
+| ----------- | ------------- | --------: | -------: | -----------: | ----------: |
+| Image sweep | Game          |      1.64 |     1.57 |         2.88 |        2.82 |
+| Image sweep | Quality       |      4.65 |     4.52 |         5.90 |        5.70 |
+| Image sweep | Full          |      9.76 |     9.37 |        10.94 |       10.55 |
 
-Image sweep's Game difference is one clock increment. Treat it as a tie. In separate paired checks, two moving frames per mode matched pixel for pixel at 32³. The RHRC float lighting buffers also matched exactly. Image sweep kept the same pixels with a 16-pixel margin at both 511 and 768 pixels. These tests measure GPU work after setup. The three extra RHRC shader entry points can affect first-time pipeline compilation.
+Image sweep's Game difference is one clock increment. Treat it as a tie. In separate paired checks, two moving frames per mode matched pixel for pixel at 32³. Image sweep kept the same pixels with a 16-pixel margin at both 511 and 768 pixels. These tests measure GPU work after setup.
 
 ## Spherical harmonic probes
 
@@ -795,8 +823,6 @@ for (const lamps of [128, 256]) {
 }
 console.table(await benchmark3d(32, true, 21, 'game', 'sweep', 'citadel', linearDirections))
 for (const mode of ['game', 'quality', 'full']) {
-  for (const algorithm of ['sweep', 'rhrc']) {
-    for (const bounce of [false, true]) console.table(await benchmark3d(32, bounce, 21, mode, algorithm, 'citadel'))
-  }
+  for (const bounce of [false, true]) console.table(await benchmark3d(32, bounce, 21, mode, 'sweep', 'citadel'))
 }
 ```

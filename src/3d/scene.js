@@ -1,3 +1,5 @@
+import { stampClearance } from './clearance.js'
+import { clearanceSize } from './lamp-shadows.js'
 import { sunlight } from './sun.js'
 import { harbor, ferry } from './harbor.js'
 import { Columns } from './columns.js'
@@ -66,7 +68,9 @@ export function buildScene(name, n, stream = false, blockerSize = 0, denseFill =
   const albedo = stream ? null : new Float32Array(cells.length)
   const id = (x, y, z) => 4 * (x + n * (y + n * z))
   function solid(x, y, z, w, h, d, color, inside) {
-    if (blockers) {
+    if (blockers && blockerSize === clearanceSize) {
+      stampClearance(blockers, blockerSize, blockerSize / extent, [x, y, z], [w, h, d], inside)
+    } else if (blockers) {
       const s = blockerSize / extent
       const low = [x, y, z].map(a => Math.max(0, Math.ceil(a * s - 0.5)))
       const high = [x + w, y + h, z + d].map(a => Math.min(blockerSize, Math.ceil(a * s - 0.5)))

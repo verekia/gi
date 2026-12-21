@@ -1,3 +1,6 @@
+import { clearanceSize } from './lamp-shadows.js'
+import { stampClearance } from './clearance.js'
+
 // A 96-unit quay. The ferry is a rigid suffix of the vertex buffer so moving
 // it does not invalidate indices, atlas UVs or the static acceleration grid.
 const sand = [0.74, 0.59, 0.38],
@@ -117,15 +120,17 @@ export function ferry(mesh, start) {
             lo[k] = Math.min(lo[k], rest[i + k])
             hi[k] = Math.max(hi[k], rest[i + k])
           }
-        boxes.push({ lo, hi })
+        boxes.push({ lo, hi, size: hi.map((v, k) => v - lo[k]) })
       }
       const row = v => Math.max(0, Math.min(n, Math.ceil(v * scale - 0.5)))
       const low = axis => row(Math.min(...boxes.map(b => b.lo[axis])))
       const high = axis => row(Math.max(...boxes.map(b => b.hi[axis])))
-      const y0 = low(1),
-        z0 = low(2),
-        height = high(1) - y0,
-        depth = high(2) - z0
+      // Include the entire narrow band when restoring the previous pose.
+      const padding = n === clearanceSize ? 2 : 0
+      const y0 = Math.max(0, low(1) - padding),
+        z0 = Math.max(0, low(2) - padding),
+        height = Math.min(n, high(1) + padding) - y0,
+        depth = Math.min(n, high(2) + padding) - z0
       const strip = new Uint8Array(n * height * depth)
       const offset = (y, z) => n * (y - y0 + height * (z - z0))
       let previous
@@ -137,7 +142,11 @@ export function ferry(mesh, start) {
           const i = n * (y0 + z * n)
           strip.set(staticCells.subarray(i, i + height * n), offset(y0, z))
         }
-        for (const { lo, hi } of boxes) {
+        for (const { lo, hi, size } of boxes) {
+          if (padding) {
+            stampClearance(strip, n, scale, [lo[0] + shift, lo[1], lo[2]], size, null, y0, z0, height)
+            continue
+          }
           const from = row(lo[0] + shift),
             to = row(hi[0] + shift)
           for (let z = row(lo[2]); z < row(hi[2]); z++)

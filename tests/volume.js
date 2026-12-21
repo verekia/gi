@@ -18,15 +18,9 @@ export async function checkVolume(check) {
   try {
     const kernels = await createKernels(device)
     for (const mode of ['game', 'quality', 'full']) {
-      for (const algorithm of ['rhrc', 'sweep']) {
-        await checkMode(device, kernels, 16, mode, algorithm, (name, ok) =>
-          check(algorithm + ' ' + mode + ' ' + name, ok),
-        )
-      }
+      await checkMode(device, kernels, 16, mode, (name, ok) => check('sweep ' + mode + ' ' + name, ok))
     }
-    for (const algorithm of ['rhrc', 'sweep']) {
-      await checkGameInput(device, kernels, algorithm, (name, ok) => check(algorithm + ' ' + name, ok))
-    }
+    await checkGameInput(device, kernels, (name, ok) => check('sweep ' + name, ok))
     await checkCones(device, kernels, check)
     await checkLanterns(device, kernels, check)
     await checkImage(device, kernels, check)
@@ -160,8 +154,8 @@ async function checkImage(device, kernels, check) {
   }
 }
 
-async function checkMode(device, kernels, n, mode, algorithm, check) {
-  const solver = new Volume(device, kernels, n, sampling(mode, n, algorithm))
+async function checkMode(device, kernels, n, mode, check) {
+  const solver = new Volume(device, kernels, n, sampling(mode, n))
   const cells = new Float32Array(n ** 3 * 4)
   const index = (x, y, z) => x + n * (y + n * z)
   const solve = async (scene = { cells }, bounce = false) => {
@@ -194,7 +188,7 @@ async function checkMode(device, kernels, n, mode, algorithm, check) {
     const field = await solve()
     const ab = field[b * 24 + 3],
       ba = field[a * 24 + 7]
-    check('3D reciprocal transfer ' + a + ' to ' + b, ab > 0 && Math.abs(ba / ab - 1) < 0.003)
+    check('3D two-way transfer ' + a + ' to ' + b, ab > 0 && Math.abs(ba / ab - 1) < 0.003)
   }
   for (const stride of [1, n, n * n]) {
     cells.fill(0)
@@ -218,37 +212,12 @@ async function checkMode(device, kernels, n, mode, algorithm, check) {
     '3D bounce has no frame history',
     again.every((v, i) => v === direct[i]),
   )
-  if (algorithm === 'rhrc' && mode === 'full') {
-    check('16³ Full RHRC stays below 8 MiB', solver.bytes < 8 * 2 ** 20)
-    // Put receivers against both guard lines, then move them. Compare
-    // the sparse bounce solve to one projecting the field at every cell.
-    const sparse = solver.prepass
-    const albedo = new Float32Array(cells.length).fill(0.7)
-    for (const edge of [0, n - 1]) {
-      cells.fill(0)
-      cells.set([1, 0.5, 0.25, 1], 4 * c)
-      for (let k = 1; k < n; k++) {
-        cells[4 * index(edge, k, 7) + 3] = 1
-        cells[4 * index(k, 7, edge) + 3] = 1
-      }
-      solver.prepass = sparse
-      const pruned = await solve({ cells, albedo }, true)
-      solver.prepass = solver.steps
-      const dense = await solve({ cells, albedo }, true)
-      const unreflected = await solve({ cells })
-      check(
-        'RHRC bounce keeps both endpoints at edge ' + edge,
-        pruned.every((v, i) => v === dense[i]) && pruned.some((v, i) => v > unreflected[i] + 1e-6),
-      )
-    }
-    solver.prepass = sparse
-  }
   solver.dispose()
 }
 
-async function checkGameInput(device, kernels, algorithm, check) {
+async function checkGameInput(device, kernels, check) {
   const n = 32
-  const volume = new Volume(device, kernels, n, sampling('game', n, algorithm))
+  const volume = new Volume(device, kernels, n, sampling('game', n))
   const scene = buildScene('arcade', n)
   const lights = [
     { position: [10.5, 6, 16], radius: 1, color: [20, 5, 1] },
@@ -308,29 +277,27 @@ async function checkGameInput(device, kernels, algorithm, check) {
   const open = await volume.read()
   const probe = (i + 25 * n * n) * 24 + 3
   check('3D same-frame response to moving geometry', closed[probe] === 0 && open[probe] > 0)
-  if (algorithm === 'sweep') {
-    // A newly exposed reflector must replace stale scratch data. Restore
-    // the original scene after a different set of receivers used the buffer.
-    lights[0] = { position: [10.5, 6, 16], radius: 1, color: [20, 5, 1] }
-    lights[1].color = [1, 5, 20]
-    const restored = await solve(true, true)
-    check(
-      'Sweep refreshes opaque receivers after geometry changes',
-      restored.every((v, k) => v === cpu[k]),
-    )
-    // Every direction sees unit radiance. Losing or double-counting a
-    // scratch batch changes the integral even if the lobes stay symmetric.
-    const center = i + plane
-    cells.fill(1)
-    cells.fill(0, 4 * center, 4 * center + 4)
-    device.queue.writeBuffer(volume.cells, 0, cells)
-    const field = await solve(false, false, false)
-    check(
-      'Sweep integrates all Game batches',
-      field.slice(24 * center, 24 * (center + 1)).every((v, k) => Math.abs(v - Math.PI * (k % 4 === 3 ? 4 : 1)) < 0.02),
-    )
-    check('Sweep Game volume fits in 13 MiB', volume.bytes < 13 * 2 ** 20)
-  }
+  // A newly exposed reflector must replace stale scratch data. Restore
+  // the original scene after a different set of receivers used the buffer.
+  lights[0] = { position: [10.5, 6, 16], radius: 1, color: [20, 5, 1] }
+  lights[1].color = [1, 5, 20]
+  const restored = await solve(true, true)
+  check(
+    'Sweep refreshes opaque receivers after geometry changes',
+    restored.every((v, k) => v === cpu[k]),
+  )
+  // Every direction sees unit radiance. Losing or double-counting a
+  // scratch batch changes the integral even if the lobes stay symmetric.
+  const center = i + plane
+  cells.fill(1)
+  cells.fill(0, 4 * center, 4 * center + 4)
+  device.queue.writeBuffer(volume.cells, 0, cells)
+  const field = await solve(false, false, false)
+  check(
+    'Sweep integrates all Game batches',
+    field.slice(24 * center, 24 * (center + 1)).every((v, k) => Math.abs(v - Math.PI * (k % 4 === 3 ? 4 : 1)) < 0.02),
+  )
+  check('Sweep Game volume fits in 13 MiB', volume.bytes < 13 * 2 ** 20)
   emit.dispose()
   volume.dispose()
 }

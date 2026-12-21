@@ -17,11 +17,10 @@ struct Update {
 @group(0) @binding(11) var<uniform> update:Update;
 @group(0) @binding(12) var result:texture_storage_2d<rgba16float,write>;
 
-@compute @workgroup_size(64)
-fn connect(@builtin(global_invocation_id) id:vec3u) {
-  let i=id.x+id.y*16384u;
-  let index=i/params.count;
-  if(index>=update.total){return;}
+struct RayHit {
+  packed:u32, distance:f32, start:vec3f, direction:vec3f,
+}
+fn shoot(index:u32, j:f32, count:f32, phase:f32) -> RayHit {
   let a=receivers[3*index];
   let b=receivers[3*index+1];
   let tag=receivers[3*index+2];
@@ -30,23 +29,64 @@ fn connect(@builtin(global_invocation_id) id:vec3u) {
   let p=vec3f(unpack2x16unorm(a),unpack2x16unorm(b).x)*f32(params.n);
   let start=clamp(p+.004*n,vec3f(.0001),vec3f(f32(params.n)-.0001));
   let t=normalize(cross(n,select(vec3f(0,1,0),vec3f(1,0,0),abs(n.y)>.9)));
-  let j=f32(i%params.count);
-  let r=(j+.5)/f32(params.count);
-  let theta=j*2.39996323;
+  let r=(j+.5)/count;
+  let theta=j*2.39996323+phase;
   let d=sqrt(r)*(cos(theta)*t+sin(theta)*cross(n,t))+sqrt(1.-r)*n;
-  let hit=castLink(start,d,false,i);
-  // Store open sky as a black hit with a reserved low bit. A real
-  // all-black reflector carries no radiance, so map it to zero first.
-  let sky=bitcast<f32>(hit.y)>1e8 && d.y>0.;
-  links[i]=select(select(hit.x,0u,hit.x<0x100000u),1u,sky);
-  if(hit.x!=0u){
-    let point=start+d*(bitcast<f32>(hit.y)/params.scale);
-    let cell=vec3u(clamp(point*(8./f32(params.n)),vec3f(0),vec3f(7)));
-    let region=dot(cell,vec3u(1,8,64));
-    atomicOr(&dependencies[(index/64)*16+region/32],1u<<(region%32));
-  }
+  // Surface links never request the optional recycled probe index.
+  let hit=castLink(start,d,false,0u);
+  return RayHit(hit.x,bitcast<f32>(hit.y),start,d);
+}
+fn markSource(index:u32, hit:RayHit) {
+  let point=hit.start+hit.direction*(hit.distance/params.scale);
+  let cell=vec3u(clamp(point*(8./f32(params.n)),vec3f(0),vec3f(7)));
+  let region=dot(cell,vec3u(1,8,64));
+  atomicOr(&dependencies[(index/64)*16+region/32],1u<<(region%32));
+}
+fn isSky(hit:RayHit)->bool {return hit.distance>1e8 && hit.direction.y>0.;}
+
+@compute @workgroup_size(64)
+fn connect(@builtin(global_invocation_id) id:vec3u) {
+  let i=id.x+id.y*16384u;
+  let index=i/params.count;
+  if(index>=update.total){return;}
+  let hit=shoot(index,f32(i%params.count),f32(params.count),0.);
+  // Zero reflectance carries no radiance. Reserve 1 for sky.
+  links[i]=select(select(hit.packed,0u,hit.packed<0x100000u),1u,isSky(hit));
+  if(hit.packed!=0u){markSource(index,hit);}
 }
 
+// Experimental Game cache. One workgroup traces the receiver's entire
+// hemisphere. A 32-bit mask is enough to compute all ranks in parallel.
+var<workgroup> reflectors:atomic<u32>;
+var<workgroup> openings:atomic<u32>;
+@compute @workgroup_size(32)
+fn compact(@builtin(workgroup_id) block:vec3u,@builtin(local_invocation_index) lane:u32) {
+  let index=block.x+block.y*256;
+  if(index>=update.total){return;}
+  let hash=index*0x9e3779b9u;
+  let hit=shoot(index,f32(lane),32.,6.2831853*f32(hash>>16)/65536.);
+  let bit=1u<<lane;
+  if(isSky(hit)){atomicAdd(&openings,1u);}
+  if(hit.packed>=0x100000u){atomicOr(&reflectors,bit);}
+  workgroupBarrier();
+  let mask=atomicLoad(&reflectors);
+  let total=countOneBits(mask);
+  if(lane==0u){links[index]=total|(atomicLoad(&openings)<<8u);}
+  if((mask&bit)==0u){return;}
+
+  // Advance one slot when this rank crosses a stratum boundary. With
+  // keep <= total each slot has exactly one writer, even on overflow.
+  let keep=min(total,15u);
+  let rank=countOneBits(mask&(bit-1u));
+  let phase=(hash>>8)%total;
+  let slot=(rank*keep+phase)/total;
+  if(((rank+1)*keep+phase)/total==slot){return;}
+  // Transpose for contiguous reads by neighboring receivers at refresh.
+  links[index+update.total*(slot+1)]=hit.packed;
+  markSource(index,hit);
+}
+
+override compacted:bool=false;
 @compute @workgroup_size(64)
 fn refresh(@builtin(workgroup_id) block:vec3u,@builtin(local_invocation_index) lane:u32){
   let batch=block.x*update.stride+update.first;
@@ -62,10 +102,22 @@ fn refresh(@builtin(workgroup_id) block:vec3u,@builtin(local_invocation_index) l
   let tint=sunlightColor(update.sun.y);
   var sum=vec3f(0);
   var sky=0.;
-  for(var j=0u;j<params.count;j++){
-    let hit=links[i*params.count+j];
-    if(hit==1u){sky+=1.;continue;}
-    if(hit==0u||update.reset==2u){continue;}
+  var weight=1./f32(params.count);
+  var limit=params.count;
+  if(compacted){
+    let header=links[i];
+    let total=header&255u;
+    sky=f32(header>>8)/32.;
+    limit=min(total,15u);
+    // The retained samples represent all reflecting directions, including
+    // those dropped on overflow. Empty hemispheres have no outgoing term.
+    weight=f32(total)/(32.*f32(max(1u,limit)));
+    if(update.reset==2u){limit=0u;}
+  }
+  for(var j=0u;j<limit;j++){
+    let hit=links[select(i*params.count+j,i+update.total*(j+1),compacted)];
+    if(!compacted && hit==1u){sky+=1.;continue;}
+    if(!compacted && (hit==0u||update.reset==2u)){continue;}
     let texel=hit&0xfffffu;
     let color=vec3f(vec3u(hit>>28,hit>>24,hit>>20)&vec3u(15))/15.;
     let light=textureLoad(directMap,vec2u(texel%params.stride,texel/params.stride),0);
@@ -74,16 +126,20 @@ fn refresh(@builtin(workgroup_id) block:vec3u,@builtin(local_invocation_index) l
   // Cosine-weighted samples already include the Lambertian 1/pi.
   let pixel=receivers[i*3+2]&0xfffffu;
   let width=textureDimensions(result).x;
-  textureStore(result,vec2u(pixel%width,pixel/width),vec4f(sum,sky)/f32(params.count));
+  let value=select(vec4f(sum,sky)/f32(params.count),vec4f(sum*weight,sky),compacted);
+  textureStore(result,vec2u(pixel%width,pixel/width),value);
 }
 `
-export async function surfacePipelines(device) {
+export async function surfacePipelines(device, packed = false) {
   const module = device.createShaderModule({ code })
   const errors = (await module.getCompilationInfo()).messages.filter(m => m.type === 'error')
   if (errors.length) throw Error(errors.map(m => m.lineNum + ' ' + m.message).join('\n'))
   return Promise.all(
-    ['connect', 'refresh'].map(entryPoint =>
-      device.createComputePipelineAsync({ layout: 'auto', compute: { module, entryPoint } }),
+    [packed ? 'compact' : 'connect', 'refresh'].map(entryPoint =>
+      device.createComputePipelineAsync({
+        layout: 'auto',
+        compute: { module, entryPoint, constants: entryPoint === 'refresh' ? { compacted: packed } : {} },
+      }),
     ),
   )
 }
@@ -115,7 +171,7 @@ export class DirtyRegions {
     this.backlog = Array.from({ length: 4 }, () => new Uint32Array(16))
     this.phase = 0
   }
-  step(lights, mask, period, full) {
+  step(lights, mask, period, full, gridFallback = false) {
     const dirty = new Uint32Array(16)
     const mark = p => {
       const bits = affectedRegions(p, this.extent)
@@ -123,10 +179,11 @@ export class DirtyRegions {
     }
     const next = new Map()
     for (let i = 0; i < lights.length; i++) {
-      if (!(mask[i >> 5] & (1 << (i & 31)))) continue
+      const mapped = !!(mask[i >> 5] & (1 << (i & 31)))
+      if (!mapped && !gridFallback) continue
       const l = lights[i],
         old = this.previous.get(i)
-      const state = [...l.position, l.radius, ...l.color]
+      const state = [...l.position, l.radius, ...l.color, mapped]
       next.set(i, state)
       if (!old || state.some((x, j) => old[j] !== x)) {
         if (old) mark(old)
@@ -150,7 +207,9 @@ export class DirtyRegions {
 }
 
 export class SurfaceBounce {
-  constructor(device, pipelines, scene, cache, rays) {
+  constructor(device, pipelines, scene, cache, rays, packed = false) {
+    if (packed && rays !== 16) throw RangeError('Compaction requires a 16-word budget')
+    this.packed = packed
     this.device = device
     const { mesh, extent } = scene
     if (![16, 32, 64].includes(rays)) throw RangeError('Use 16, 32 or 64 surface rays')
@@ -195,7 +254,7 @@ export class SurfaceBounce {
     const pass = encoder.beginComputePass({ label: 'Trace surface-to-surface paths' })
     pass.setPipeline(connect)
     pass.setBindGroup(0, group)
-    pass.dispatchWorkgroups(256, Math.ceil((total * rays) / 16384))
+    pass.dispatchWorkgroups(256, packed ? Math.ceil(total / 256) : Math.ceil((total * rays) / 16384))
     pass.end()
     device.queue.submit([encoder.finish()])
     bins.destroy()
@@ -214,7 +273,7 @@ export class SurfaceBounce {
     const full = reset || sunChanged || this.period !== period || this.enabled !== bounce
     this.period = period
     this.enabled = bounce
-    const { first, stride, bits } = this.tracker.step(lights, mask, period, full)
+    const { first, stride, bits } = this.tracker.step(lights, mask, period, full, this.frame.gridFallback)
     if (sun) {
       if (moving) bits.fill(0xffffffff)
       new Float32Array(this.config.buffer, 80).set(sun)

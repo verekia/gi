@@ -54,7 +54,7 @@ for (const key of ['strength', 'sky', 'intensity']) {
 const isCity = () => $('#scene').value === 'citadel'
 const harbor = () => $('#scene').value === 'harbor'
 const large = () => isCity() || harbor()
-const sparse = () => algorithm.value === 'surface'
+const sparse = () => algorithm.value === 'surface' || algorithm.value === 'compact'
 const hasLightPicker = () => large() || !!model
 const lightCounts = new Map()
 const rayViews = $('#rayViews')
@@ -174,12 +174,24 @@ const startLighting = lightingDefaults($('#scene').value, requestedSolver)
 if ([...algorithm.options].some(o => o.value === startLighting.gi)) algorithm.value = startLighting.gi
 if (requestedSolver === 'split' && params.get('indirect') === 'surface' && !models[$('#scene').value])
   algorithm.value = 'surface'
+// Keep links from the original Citadel prototype working.
+if (
+  isCity() &&
+  algorithm.value === 'surface' &&
+  params.get('compact') === 'on' &&
+  (params.get('mode') ?? 'game') === 'game'
+)
+  algorithm.value = 'compact'
 const chosenDirect = params.get('visibility')
 const explicitDirect = [...visibility.options].some(o => o.value === chosenDirect)
 visibility.value = explicitDirect ? chosenDirect : startLighting.direct
+if (visibility.value === 'grid' && params.get('clearance') === 'on') visibility.value = 'clearance'
 // Keep a scene-specific shadow budget when visiting scenes with fewer lamps.
 let cityShadows = isCity() ? visibility.value : 'grid'
-let otherShadows = isCity() ? 'mesh' : visibility.value === 'budget' ? 'mesh' : visibility.value
+let otherShadows = isCity() ? 'mesh' : visibility.value
+const budgets = new Map()
+if (params.has('budget') && [...budget.options].some(o => o.value === params.get('budget')))
+  budgets.set($('#scene').value, params.get('budget'))
 for (const control of initialControls) {
   const value = params.get(control.id)
   if ([...control.options].some(o => o.value === value)) control.value = value
@@ -565,7 +577,7 @@ async function prepareSolver({ direct: { shared }, independentFill }) {
   if (shared) await renderer.prepareGrid()
   else await renderer.prepareDirect()
   if (harbor()) return renderer.prepareHarbor(shared)
-  if (sparse()) return renderer.prepareSurface()
+  if (sparse()) return renderer.prepareSurface(algorithm.value === 'compact')
   if (algorithm.value === 'image') {
     ;[imageReady] = await Promise.all([
       imageReady ?? imageKernels(device),
@@ -580,15 +592,16 @@ async function prepareSolver({ direct: { shared }, independentFill }) {
 
 function samplingControls() {
   updateAtmosphere()
-  const { budgeted } = planForControls().direct
+  const { budgeted, gridFallback } = planForControls().direct
   const image = algorithm.value === 'image'
   const bounce = $('#bounce').checked
   $('#marginRow').hidden = !image || !bounce
   preview.hidden = !image || !bounce
   $('#reflectionsRow').hidden = algorithm.value !== 'links' || !bounce
   $('#budgetRow').hidden = !budgeted
-  const fill = budgeted && +$('#count').value > +budget.value
-  $('#priorityRow').hidden = !fill
+  const ranked = budgeted && lights?.length > +budget.value
+  const fill = ranked && !gridFallback
+  $('#priorityRow').hidden = !ranked
   $('#periodRow').hidden = !sparse() || !bounce
   const directOnly = !fill && !bounce && !harbor()
   $('#modeLabel').textContent = algorithm.value === 'cones' ? 'Cones' : 'Bounce rays'
@@ -601,20 +614,30 @@ function samplingControls() {
     $('#modeLabel').textContent = 'Surface rays'
     $('#gridLabel').textContent = 'Surface density'
   }
+  mode.closest('.row').hidden = algorithm.value === 'compact'
   mode.disabled = directOnly
   $('#grid').disabled = directOnly && $('#view').value !== '2'
 }
 
 function restrictControls(imported) {
   for (const option of algorithm.options) {
-    option.disabled = harbor() ? option.value !== 'surface' : imported && option.value === 'surface'
+    option.disabled =
+      option.value === 'compact'
+        ? !isCity()
+        : harbor()
+          ? option.value !== 'surface'
+          : imported && option.value === 'surface'
     option.hidden = option.disabled
   }
   for (const choice of choices)
     choice.disabled = ![...algorithm.options].some(o => o.value === choice.dataset.solver && !o.disabled)
-  const ranked = visibility.querySelector('[value="budget"]')
-  ranked.disabled = ranked.hidden = !isCity()
-  comparison.querySelector('[data-visibility="budget"]').disabled = ranked.disabled
+  const name = $('#scene').value
+  const capacity = sceneLamps(name).length
+  for (const option of budget.options) {
+    option.disabled = option.hidden = +option.value >= capacity && +option.value !== 256
+  }
+  const selectedBudget = budgets.get(name) ?? (isCity() ? 64 : harbor() ? 8 : imported ? 4 : 1)
+  budget.value = String(+selectedBudget >= capacity ? 256 : selectedBudget)
   visibility.value = isCity() ? cityShadows : otherShadows
   if (algorithm.selectedOptions[0].disabled) algorithm.value = harbor() ? 'surface' : 'cones'
   selectDay($('#scene').value)
@@ -718,7 +741,7 @@ async function build(reset) {
     (shared && !renderer.shadowPipelines?.gridCache) ||
     (shared && model && !image && !renderer.materials.grid) ||
     (harbor() && (!renderer.shadowPipelines?.sun || (shared && !renderer.outdoorGridDraw))) ||
-    (sparse() && !renderer.surfacePipelines) ||
+    (sparse() && (!renderer.surfacePipelines || (plan.compact && !renderer.compactPipelines))) ||
     (isProbe() && !renderer.probePipelines) ||
     (linked && (!renderer.linkPipelines || (model && !renderer.linkPipelines.model))) ||
     !renderer.directDraw ||
@@ -814,9 +837,7 @@ async function build(reset) {
     const { order, cones, links, probes, surfaceRays } = transportSettings(plan, n, { mode: option.value })
     option.textContent = sparse()
       ? level + ' · ' + surfaceRays
-      : order
-        ? level + ' · ' + (links || probes ? order : cones ? coneDirections(order).length : 24 * order ** 2)
-        : level
+      : level + ' · ' + (links || probes ? order : cones ? coneDirections(order).length : 24 * order ** 2)
   }
   const resize =
     solver?.n !== n ||
@@ -1090,6 +1111,7 @@ function interaction() {
   restoreRays.addEventListener('click', restoreRayView)
   sun.addEventListener('input', updateDay)
   hour.addEventListener('input', updateDay)
+  budget.addEventListener('change', () => budgets.set($('#scene').value, budget.value))
   visibility.addEventListener('change', () => {
     if (isCity()) cityShadows = visibility.value
     else otherShadows = visibility.value
@@ -1142,8 +1164,7 @@ function interaction() {
 
 async function init() {
   const adapter = await navigator.gpu?.requestAdapter({ powerPreference: 'high-performance' })
-  if (!adapter)
-    throw Error('This 3D demo needs WebGPU. Open it over HTTPS or localhost in a WebGPU browser, or switch to 2D.')
+  if (!adapter) throw Error('This demo needs WebGPU. Open it over HTTPS or localhost in a WebGPU browser.')
   const timing = adapter.features.has('timestamp-query')
   device = await adapter.requestDevice({ requiredFeatures: timing ? ['timestamp-query'] : [] })
   device.lost.then(info => fail(Error('GPU device lost. Reload to resume. ' + info.message)))

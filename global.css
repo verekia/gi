@@ -1,5 +1,4 @@
 @import './src/3d/lab.css';
-@import './src/2d/playground.css';
 
 :root {
   color-scheme: dark;
@@ -60,9 +59,6 @@ header .repo {
       font-size: 15px;
       white-space: nowrap;
     }
-    nav a {
-      padding-inline: 6px;
-    }
   }
 }
 
@@ -70,10 +66,7 @@ header .repo {
   header img {
     display: none;
   }
-  .playground header {
-    margin-inline: -8px;
-  }
-  :is(.lab, .playground) header {
+  .lab header {
     gap: 2px;
   }
 }

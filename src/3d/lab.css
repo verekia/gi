@@ -70,7 +70,6 @@
   #stats > div,
   #bar,
   .color,
-  nav,
   .picker,
   .tabs {
     display: flex;
@@ -82,7 +81,6 @@
     gap: 12px;
     border-bottom: 1px solid var(--edge);
   }
-  nav,
   .tabs {
     padding: 3px;
     background: #101114;
@@ -90,16 +88,6 @@
     border-radius: 10px;
     border: 1px solid var(--edge);
   }
-  nav {
-    margin-left: 12px;
-  }
-  nav a {
-    padding: 5px 14px;
-    color: var(--muted);
-    font-size: 13px;
-    border-radius: 6px;
-  }
-  a[aria-current],
   .tabs [aria-pressed='true'] {
     background: #303137;
     color: white;
@@ -387,12 +375,6 @@
     h1 {
       font-size: 17px;
     }
-    nav {
-      margin: 0;
-    }
-    nav a {
-      padding: 4px 9px;
-    }
     #info,
     #compare {
       padding: 8px 6px;
@@ -431,7 +413,7 @@
   @media (max-width: 655px) {
     header {
       display: grid;
-      grid-template-columns: auto 1fr auto auto;
+      grid-template-columns: auto 1fr auto;
       grid-template-rows: 44px 38px;
       gap: 0 8px;
       height: auto;
@@ -440,11 +422,9 @@
     header h1 {
       grid-area: 1/2;
     }
-    nav {
-      grid-area: 1/3;
-    }
     header .repo {
-      grid-area: 1/4;
+      grid-area: 1/3;
+      justify-self: end;
     }
     #compare {
       grid-area: 2/1/3/3;
@@ -452,7 +432,7 @@
       justify-self: start;
     }
     #info {
-      grid-area: 2/3/3/5;
+      grid-area: 2/3/3/4;
       justify-self: end;
     }
   }
