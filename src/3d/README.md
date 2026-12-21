@@ -14,6 +14,14 @@ Open **How it works** for a diagram of the current scene. The diagram reads the 
 4. The GI method estimates reflected light. Most methods can reuse their result while only the camera moves. [Image sweep](image-sweep.js) first needs receivers from the new camera. Baked APV resolves stored lamp light and excludes bounced sunlight.
 5. [The renderer](render.js) shades geometry with direct light, bounce and ambient fill. Ambient light never enters a bounce solver. [Display settings](display.js) select contact shading and effects for the current view. Mesh and horizon occlusion affect surface shading. SSAO works on the rendered depth buffer. The post-processing passes finish the frame with the selected effects and tone mapping.
 
+## Ambient occlusion and materials
+
+**AO target** applies to Mesh AO, SSAO and Image sweep’s Horizon AO. **All lighting** keeps the original contrast. **Indirect only** darkens reflected light and ambient fill while preserving the sun and lamps. To check it, disable sky reflections, diffuse bounce and ambient lighting. Switching AO on and off should leave the same direct light. A material’s own occlusion texture always affects indirect light alone.
+
+Mesh and Horizon AO already supply visibility while shading. Indirect-only SSAO first draws depth into the existing multisampled depth buffer, including alpha cutouts, then computes half-resolution visibility before the color pass. Both targets use the same [depth-aware filter](occlusion.js). The extra work appears under Draw. On Citadel, Voxel cones with Ranked maps can also need an independent lamp pass to keep lower-ranked lamps separate from the bounce.
+
+In short Chrome runs on an Apple M3 at 640 × 480, switching from All lighting to Indirect only with SSAO added about 0.6–0.7 ms to Draw in Sponza and Bistro. Sky reflections changed the median by at most 0.07 ms in those runs. These are cached draws with Voxel cones, mesh shadows, five lamps, sunlight, no bloom or fog and a fixed camera. Each run rotated the three configurations, warmed up four draws per configuration and measured eleven. These figures exclude solver updates and scene loading.
+
 ## Lamp shadows
 
 Under **Global illumination**, choose how surfaces reflect light. Under **Direct lamp lighting**, choose how lamps cast shadows. Switching GI in the sidebar or comparison table keeps your direct lighting choice. To isolate direct light, turn off **Diffuse bounce** or **Screen bounce**. The sun uses its own shadow map. The path tracer tests visibility against the triangles.
@@ -124,6 +132,10 @@ To measure it, run `bun run test:gpu`, open `http://127.0.0.1:4173/tests/` and r
 The [offline converter](../../scripts/scenes/README.md) reduces the source models. The [loader](models.js) fetches one package when selected, uploads indexed geometry, generates mipmaps and voxelizes the triangles on the CPU for the current grid. Those voxels use each material's average diffuse reflectance and approximate coverage. Tiny details and alpha-cut foliage can disappear or block too much light. The download size understates peak memory. Mesh buffers, CPU copies, shadows, GI, screen targets and the optional ray hierarchy add to the texture cost. Switching directly between textured scenes can temporarily hold both sets of textures.
 
 The [material shader](pbr.js) supports base color, tangent-space normals, roughness, metalness and alpha cutouts. Every GI method uses the same direct shading with GGX highlights, Smith masking and Schlick Fresnel. Mesh maps give each active lamp a shadow map on these levels. There is no glass transmission, blended decal layer, environment reflection map or dynamic geometry. Ambient lighting has a 2.5× gain on these scenes.
+
+The base-color texture uses an sRGB view so filtering and mip generation average linear light. Alpha, tangent normals, roughness, metalness and AO remain linear data. The shipped assets retain their original material averages for coarse GI grids and baked probes. Neither includes an authored occlusion map. The **Material AO** switch appears when the converter finds one.
+
+**Sky reflections** replaces the default specular estimate from ambient and bounced light with a roughness-dependent sample of the sky gradient. It needs no extra render target. The gradient has no nearby geometry, indoor visibility or sun disk, so it can brighten enclosed areas. It defaults to off. Lighting only and Trace frame omit both approximations. In Lighting only, both renderers use the interpolated vertex normal for the first hit. Secondary rays still use textured materials.
 
 **Lights** selects 1–14 lamps, with five active by default. The first two drift along the central aisle in Sponza and through the open street in Bistro. The other lamps stay in place. [The clearance tests](../../tests/models.test.js) check each entire path, including the lamp radius, against the bounding boxes of all triangles in the shipped models. You can position lights freely by dragging or changing their height. This pins them until reset. Manual positions have no collision checks.
 

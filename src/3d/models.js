@@ -73,7 +73,7 @@ export function driftBounds(light) {
 export function unpack(bytes) {
   const [magic, vertexCount, indexCount, count, size] = new Uint32Array(bytes, 0, 5)
   if (
-    magic !== 0x31494352 ||
+    (magic !== 0x31494352 && magic !== 0x32494352) ||
     !count ||
     count > 256 ||
     ![256, 512].includes(size) ||
@@ -97,8 +97,12 @@ export function unpack(bytes) {
     maps.push(new Uint8Array(bytes, offset, length))
     offset += length
   }
+  // RCI2 adds one linear red-channel AO layer per material. The
+  // original packages have no authored occlusion and need no extra data.
+  const ao = magic === 0x32494352 ? new Uint8Array(bytes, offset, count * size * size) : null
+  offset += ao?.byteLength ?? 0
   if (offset !== bytes.byteLength || indices.some(i => i >= vertexCount)) throw Error('Invalid scene package')
-  return { colors, vertices, indices, maps, size, count }
+  return { colors, vertices, indices, maps, size, count, ao }
 }
 
 // Subdivide long edges for coverage. These are thin surface voxels, so
@@ -193,54 +197,106 @@ export function upload(device, data, usage) {
   return buffer
 }
 
-async function mipmaps(device, textures, size, count) {
+// Texture sampling decodes the base RGB channels before interpolation.
+// Storage views are linear, so encode each reduced mip before writing it.
+export function baseView(texture, options = {}) {
+  return texture.createView({
+    ...options,
+    dimension: '2d-array',
+    format: 'rgba8unorm-srgb',
+    usage: GPUTextureUsage.TEXTURE_BINDING,
+  })
+}
+
+export async function mipmaps(device, textures, size, count) {
   const module = device.createShaderModule({
     code: `
     @group(0) @binding(0) var src:texture_2d_array<f32>;
     @group(0) @binding(1) var dst:texture_storage_2d_array<rgba8unorm,write>;
+    override color:bool;
+    fn encode(x:vec3f)->vec3f{
+      return select(1.055*pow(x,vec3f(1./2.4))-.055,12.92*x,x<=vec3f(.0031308));
+    }
     @compute @workgroup_size(8,8)
     fn reduce(@builtin(global_invocation_id) id:vec3u){
       if(any(id.xy>=textureDimensions(dst))){return;}
       let p=vec2i(id.xy)*2;
       let c=textureLoad(src,p,id.z,0)+textureLoad(src,p+vec2i(1,0),id.z,0)+textureLoad(src,p+vec2i(0,1),id.z,0)+textureLoad(src,p+vec2i(1,1),id.z,0);
-      textureStore(dst,id.xy,id.z,c*.25);
+      var out=c*.25;
+      if(color){out=vec4f(encode(out.rgb),out.a);}
+      textureStore(dst,id.xy,id.z,out);
     }`,
   })
-  const pipeline = await device.createComputePipelineAsync({
-    layout: 'auto',
-    compute: { module, entryPoint: 'reduce' },
-  })
+  const pipelines = await Promise.all(
+    textures.map((_, i) =>
+      device.createComputePipelineAsync({
+        layout: 'auto',
+        compute: { module, entryPoint: 'reduce', constants: { color: i === 0 } },
+      }),
+    ),
+  )
   const encoder = device.createCommandEncoder()
-  for (const texture of textures)
+  for (const [index, texture] of textures.entries()) {
+    const pipeline = pipelines[index]
     for (let i = 1; i < texture.mipLevelCount; i++) {
       const pass = encoder.beginComputePass()
       pass.setPipeline(pipeline)
+      const src = { dimension: '2d-array', baseMipLevel: i - 1, mipLevelCount: 1 }
       pass.setBindGroup(
         0,
         device.createBindGroup({
           layout: pipeline.getBindGroupLayout(0),
-          entries: [0, 1].map(binding => ({
-            binding,
-            resource: texture.createView({ dimension: '2d-array', baseMipLevel: i - 1 + binding, mipLevelCount: 1 }),
-          })),
+          entries: [
+            { binding: 0, resource: index === 0 ? baseView(texture, src) : texture.createView(src) },
+            { binding: 1, resource: texture.createView({ ...src, baseMipLevel: i }) },
+          ],
         }),
       )
       const groups = Math.ceil((size >> i) / 8)
       pass.dispatchWorkgroups(groups, groups, count)
       pass.end()
     }
+  }
   device.queue.submit([encoder.finish()])
+}
+
+// Only packages with authored AO allocate this R8 array. Downsample on
+// upload so the optional format doesn't require storage-texture support.
+export function uploadMaterialAO(device, bytes, size, count) {
+  const texture = device.createTexture({
+    size: [size, size, count],
+    format: 'r8unorm',
+    mipLevelCount: Math.log2(size) + 1,
+    usage: GPUTextureUsage.TEXTURE_BINDING | GPUTextureUsage.COPY_DST,
+  })
+  let pixels = bytes
+  for (let level = 0; ; level++) {
+    device.queue.writeTexture({ texture, mipLevel: level }, pixels, { bytesPerRow: size, rowsPerImage: size }, [
+      size,
+      size,
+      count,
+    ])
+    if (size === 1) break
+    const next = new Uint8Array(pixels.length / 4)
+    for (let i = 0, j = 0; i < pixels.length; i += size * 2)
+      for (let x = i; x < i + size; x += 2)
+        next[j++] = (pixels[x] + pixels[x + 1] + pixels[x + size] + pixels[x + size + 1] + 2) >> 2
+    pixels = next
+    size /= 2
+  }
+  return texture
 }
 
 export async function loadModel(device, name, status, directory = '/scenes/') {
   const response = await fetch(directory + assetStem(name) + '.rcz')
   if (!response.ok) throw Error('Scene unavailable (' + response.status + ')')
   const bytes = await new Response(response.body.pipeThrough(new DecompressionStream('gzip'))).arrayBuffer()
-  const { colors, vertices, indices, maps, size, count } = unpack(bytes)
-  const textures = [0, 1].map(() =>
+  const { colors, vertices, indices, maps, size, count, ao } = unpack(bytes)
+  const textures = [0, 1].map(i =>
     device.createTexture({
       size: [size, size, count],
       mipLevelCount: Math.log2(size) + 1,
+      viewFormats: i === 0 ? ['rgba8unorm-srgb'] : [],
       format: 'rgba8unorm',
       usage:
         GPUTextureUsage.TEXTURE_BINDING |
@@ -276,15 +332,18 @@ export async function loadModel(device, name, status, directory = '/scenes/') {
     for (const t of textures) t.destroy()
     throw e
   }
+  const aoTexture = ao ? uploadMaterialAO(device, ao, size, count) : null
   const model = {
     name,
+    ao: aoTexture?.createView({ dimension: '2d-array' }),
     vertices: vertices.slice(),
     indices: indices.slice(),
     colors: colors.slice(),
     vertex: upload(device, vertices, GPUBufferUsage.VERTEX | GPUBufferUsage.STORAGE),
     index: upload(device, indices, GPUBufferUsage.INDEX | GPUBufferUsage.STORAGE),
     maps: [
-      ...textures.map(t => t.createView()),
+      baseView(textures[0]),
+      textures[1].createView({ dimension: '2d-array' }),
       device.createSampler({
         addressModeU: 'repeat',
         addressModeV: 'repeat',
@@ -301,6 +360,7 @@ export async function loadModel(device, name, status, directory = '/scenes/') {
     dispose() {
       this.vertex.destroy()
       this.index.destroy()
+      aoTexture?.destroy()
       for (const t of textures) t.destroy()
     },
   }

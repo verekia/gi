@@ -71,6 +71,10 @@ test('Ambient, sun shafts, AO and bloom obey the view and capture controls', () 
       ...overrides,
     })
   assert.deepEqual(screen(), {
+    capture: false,
+    indirectAO: false,
+    materialAO: false,
+    environment: false,
     ambient: 0.2,
     meshStrength: 1.4,
     ssao: false,
@@ -79,6 +83,10 @@ test('Ambient, sun shafts, AO and bloom obey the view and capture controls', () 
     fog: true,
   })
   assert.deepEqual(screen({ view: 1, ao: 'ssao' }), {
+    capture: false,
+    indirectAO: false,
+    materialAO: false,
+    environment: false,
     ambient: 0,
     meshStrength: 0,
     ssao: false,
@@ -87,6 +95,10 @@ test('Ambient, sun shafts, AO and bloom obey the view and capture controls', () 
     fog: false,
   })
   assert.deepEqual(screen({ capture: true }), {
+    capture: true,
+    indirectAO: false,
+    materialAO: false,
+    environment: false,
     ambient: 0.2,
     meshStrength: 0,
     ssao: false,
@@ -113,4 +125,23 @@ test('Mixed comparisons retain only the blockers and image storage selected by t
   const image = comparisonLevel(ranked, { solver: 'image', visibility: 'mesh' }, 16)
   assert.ok(image.columns && !image.cells)
   assert.equal(comparisonLevel(grid, { solver: 'sweep', visibility: 'grid' }, 16), grid)
+})
+
+test('Selective AO keeps ranked lamp fill out of the indirect cone field', () => {
+  const method = { solver: 'cones', visibility: 'budget', budget: 64 }
+  const plan = lightingPlan('citadel', { ...method, indirectAO: true })
+  assert.equal(plan.independentFill, true)
+  assert.equal(plan.output, 'indirect')
+  assert.equal(lightingPlan('citadel', method).output, 'fill')
+  assert.equal(lightingPlan('citadel', { ...method, indirectAO: true, solver: 'surface' }).output, 'fill')
+  assert.equal(lightingPlan('citadel', { ...method, indirectAO: true, budget: 256 }).independentFill, false)
+})
+
+test('Material enhancements and extra AO stay out of diagnostics', () => {
+  const settings = { view: 0, ao: 'ssao', indirectAO: true, materialAO: true, environment: true }
+  for (const key of ['indirectAO', 'materialAO', 'environment']) {
+    assert.equal(displayPlan(settings)[key], true)
+    assert.equal(displayPlan({ ...settings, capture: true })[key], false)
+    assert.equal(displayPlan({ ...settings, view: 1 })[key], false)
+  }
 })

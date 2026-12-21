@@ -2,7 +2,7 @@ import { bindLighting, createTransport, encodeLighting, transportSettings } from
 import { directLighting, lightingPlan } from '../src/3d/lamp-shadows.js'
 import { Renderer, camera } from '../src/3d/render.js'
 import { LightPass } from '../src/3d/lights.js'
-import { models, loadModel } from '../src/3d/models.js'
+import { models, loadModel, uploadMaterialAO } from '../src/3d/models.js'
 import { lampColor, sceneLamps, defaultCount } from '../src/3d/lamps.js'
 import { sampling, createKernels } from '../src/3d/volume.js'
 import { sunlight, daylightPresets } from '../src/3d/sun.js'
@@ -170,6 +170,86 @@ export async function checkImportedShadows(name) {
     if (Math.min(result.blocked, result.lit, result.red, result.blue) < 100 || result.wrong > 0)
       throw Error(name + ' shadow mismatch ' + JSON.stringify(result))
     return result
+  } finally {
+    canvas.remove()
+    device.destroy()
+  }
+}
+
+// An opt-in check on the actual imported mesh. Replace authored AO with a
+// known black map so the test also covers packages without an AO channel.
+export async function checkMaterialResponse(name) {
+  const device = await (await navigator.gpu.requestAdapter()).requestDevice()
+  const canvas = document.createElement('canvas')
+  canvas.style.cssText = 'position:absolute;left:-3000px;top:0;width:640px;height:480px'
+  document.body.append(canvas)
+  try {
+    device.pushErrorScope('validation')
+    const renderer = await Renderer.create(device, canvas)
+    renderer.resize(640)
+    await renderer.prepareModels()
+    const model = await loadModel(device, name, () => {}, '/public/scenes/')
+    const layers = model.colors.length / 4
+    const ao = uploadMaterialAO(device, new Uint8Array(4 * layers), 2, layers)
+    model.ao = ao.createView({ dimension: '2d-array' })
+    const emit = await LightPass.create(device),
+      kernels = await createKernels(device)
+    const lights = sceneLamps(name).slice(0, defaultCount(name))
+    for (const l of lights) {
+      l.origin = l.position.slice()
+      l.color = lampColor(l)
+    }
+    const [yaw, pitch, distance, target] = models[name].camera
+    const view = camera(yaw, pitch, distance, 4 / 3, target)
+    const ctx = new OffscreenCanvas(640, 480).getContext('2d', { willReadFrequently: true })
+    const plan = lightingPlan(name, { solver: 'cones', visibility: 'mesh' })
+    const scene = model.scene(32, false, 0)
+    const [hour, power] = daylightPresets[name]
+    scene.sun = sunlight(hour, power / 100, name)
+    const volume = createTransport(device, renderer, kernels, null, 32, transportSettings(plan, 32))
+    bindLighting(renderer, emit, scene, volume, plan, kernels)
+    const draw = ({ first, ssao, ambient = 0, diagnostic = false, ...settings } = {}) => {
+      const enc = device.createCommandEncoder()
+      if (first) encodeLighting(renderer, enc, volume, lights, view, false, 0)
+      renderer.skyFill = ambient
+      renderer.encode(enc, view, [], [32, 1, +diagnostic, 0], ssao, false, 0, null, null, settings)
+      device.queue.submit([enc.finish()])
+      ctx.drawImage(canvas, 0, 0)
+      return ctx.getImageData(0, 0, 640, 480).data
+    }
+    draw({ first: true })
+    const direct = draw()
+    function changed(a, b) {
+      let n = 0
+      for (let i = 0; i < a.length; i += 4) if (a[i] !== b[i] || a[i + 1] !== b[i + 1] || a[i + 2] !== b[i + 2]) n++
+      return n
+    }
+    const lit = draw({ ambient: 1 })
+    const results = {
+      allDirect: changed(direct, draw({ ssao: true })),
+      indirectDirect: changed(direct, draw({ ssao: true, indirectAO: true })),
+      materialDirect: changed(direct, draw({ materialAO: true })),
+      indirectAmbient: changed(lit, draw({ ssao: true, indirectAO: true, ambient: 1 })),
+      materialAmbient: changed(lit, draw({ materialAO: true, ambient: 1 })),
+      sky: changed(lit, draw({ environment: true, ambient: 1 })),
+      diagnostic: changed(
+        draw({ diagnostic: true }),
+        draw({ diagnostic: true, materialAO: true, environment: true, ambient: 1 }),
+      ),
+    }
+    const validation = await device.popErrorScope()
+    if (validation) throw Error(validation.message)
+    if (
+      results.indirectDirect ||
+      results.materialDirect ||
+      results.diagnostic ||
+      !results.indirectAmbient ||
+      !results.materialAmbient ||
+      !results.sky ||
+      !results.allDirect
+    )
+      throw Error(JSON.stringify(results))
+    return results
   } finally {
     canvas.remove()
     device.destroy()

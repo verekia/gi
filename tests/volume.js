@@ -1,3 +1,4 @@
+import { checkMaterialFiltering } from './materials.js'
 import { checkLampShadows } from './lamp-shadows.js'
 import { checkHarbor } from './harbor.js'
 import { checkProbes } from './probes.js'
@@ -21,6 +22,7 @@ export async function checkVolume(check) {
       await checkMode(device, kernels, 16, mode, (name, ok) => check('sweep ' + mode + ' ' + name, ok))
     }
     await checkGameInput(device, kernels, (name, ok) => check('sweep ' + name, ok))
+    await checkMaterialFiltering(device, check)
     await checkCones(device, kernels, check)
     await checkLanterns(device, kernels, check)
     await checkImage(device, kernels, check)

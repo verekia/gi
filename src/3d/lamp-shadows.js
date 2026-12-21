@@ -54,7 +54,7 @@ export function directLighting(method, scene, budget = shadowBudget(scene), adap
   }
 }
 
-export function lightingPlan(scene, { solver, visibility = 'auto', budget, adaptive, surface, clearance }) {
+export function lightingPlan(scene, { solver, visibility = 'auto', budget, adaptive, surface, clearance, indirectAO }) {
   const preset = lightingDefaults(scene, solver)
   const compact = preset.gi === 'compact'
   const useSurface = surface && preset.gi === 'cones' && supportsGI(scene, 'surface')
@@ -66,7 +66,9 @@ export function lightingPlan(scene, { solver, visibility = 'auto', budget, adapt
   if (visibilityId === 'clearance') direct.blockerSize = imported(scene) ? modelClearanceSize : clearanceSize
   // Cones can transport the remaining lamps in the bounce pass for free.
   // Other GI methods sample the same cone field as a separate direct input.
-  const fused = gi === 'cones' || gi === 'surface'
+  // Selective AO needs an unmixed direct term. The surface cache already
+  // stores bounce separately. Cones need an independent fill in this mode.
+  const fused = (gi === 'cones' && !indirectAO) || gi === 'surface'
   const fill = direct.budgeted && !direct.gridFallback && direct.budget < 256
   return {
     scene,

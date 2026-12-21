@@ -1,3 +1,4 @@
+import { filteredAO, surfaceView } from './occlusion.js'
 import { LightShafts, rayShader } from './rays.js'
 import { SunMap, sunPipeline, sunMaterial, skyBackground } from './sun.js'
 import { requiredCache, bindTransport } from './lighting.js'
@@ -56,15 +57,11 @@ fn directFill(p:vec3f, n:vec3f) -> vec3f {
           sq.z*fillFace(uv,select(5,4,n.z>0)))/3.14159265;
 }`
 const lampTerm = (separate, cached) =>
-  cached ? ' + textureSampleLevel(directMap,linearSampler,i.chart,0).rgb' : separate ? ' + direct(i.world,n)' : ''
+  cached ? 'textureSampleLevel(directMap,linearSampler,i.chart,0).rgb' : separate ? 'direct(i.world,n)' : 'vec3f(0)'
 const geometry = (image, separate = false, cached = false, sparse = false, shared = false, fill = false) =>
   lightTypes +
   `
-struct View {
-  eye:vec4f, right:vec4f, up:vec4f, forward:vec4f,
-  params:vec4f, contact:vec4f, skyFill:f32, clipNear:f32,
-}
-@group(0) @binding(0) var<uniform> v:View;
+${surfaceView}
 ${image ? '' : '@group(0) @binding(1) var light:texture_3d<f32>;'}
 @group(0) @binding(2) var linearSampler:sampler;
 @group(0) @binding(3) var<uniform> sources:Sources;
@@ -137,20 +134,26 @@ fn shade(i:Vertex, ambient:f32) -> vec4f {
   ${
     image
       ? `let sample = imageSample(i.world,n,i.clip.xy);
-  let illumination = sample.rgb${lampTerm(separate, cached)};
+  let indirect = sample.rgb;
   let contact = ambient*sample.a;`
       : `${sparse ? 'let bounce=textureSampleLevel(bounceMap,linearSampler,i.bounceUV,0);' : ''}
-  let illumination = lighting(i.world,n)/3.14159265${lampTerm(separate, cached)}${sparse ? ' + bounce.rgb' : ''};
+  let field = lighting(i.world,n)/3.14159265;
+  let indirect = ${sparse ? 'bounce.rgb' : 'field'};
   let contact = ambient;`
   }
-  let lit=illumination${fill ? ' + directFill(i.world,n)' : ''}+sunlightColor(sources.sun.y)*daylight(i.world,n);
+  // A sparse cache stores bounce separately. Its optional cone field
+  // carries direct lamps outside the map budget.
+  let directLight=${lampTerm(separate, cached)}${sparse ? ' + field' : ''}${fill ? ' + directFill(i.world,n)' : ''}+sunlightColor(sources.sun.y)*daylight(i.world,n);
   let sky = 0.15+0.68*max(0.0,dot(n,normalize(vec3f(-.4,1,.3))))+0.15*n.y;
   let base = vec3f(.17,.21,.3)*sky*v.skyFill${sparse && !cached ? '*bounce.a' : ''};
   let grain = 0.94+0.12*hash(floor(i.world*15));
   let surface = i.material*grain;
-  // The field combines direct and bounced radiance. Limit additional
-  // attenuation there and apply the full occlusion to the unshadowed sky.
+  let lit=directLight+indirect;
   var rgb = surface*(lit*mix(1.0,contact,.8)+base*contact);
+  if(v.effects.x>0.){
+    let visibility=contact*indirectContact(i.clip);
+    rgb=surface*(directLight+(indirect+base)*visibility);
+  }
   if (v.params.z==1) { rgb = lit; }
   return vec4f(rgb*v.params.y,1);
 }
@@ -253,27 +256,7 @@ fn tangent(a:vec3f,b:vec3f) -> vec3f {
   return vec2f(1-min(.55,2.6*sum/f32(taps)),pos.z);
 }
 
-// Reconstruct at full resolution without filtering foreground occlusion
-// across silhouettes. A pixel with no compatible neighbors stays lit.
-fn contact(pixel:vec2f) -> f32 {
-  let z = zAt(vec2i(pixel));
-  let uv = (pixel-1.5)*.5;
-  let center = vec2i(round(uv));
-  let size = vec2i(textureDimensions(occlusion));
-  var total = 0.0;
-  var weight = 0.0;
-  for (var y=-1;y<=1;y++) {
-    for (var x=-1;x<=1;x++) {
-      let q = center+vec2i(x,y);
-      let sample = textureLoad(occlusion,clamp(q,vec2i(0),size-1),0).rg;
-      let diff = vec2f(q)-uv;
-      let w = max(0.0,1-.32*dot(diff,diff))*(1-smoothstep(.04,.24,abs(sample.g-z)));
-      total += sample.r*w;
-      weight += w;
-    }
-  }
-  return (total+.001)/(weight+.001);
-}
+${filteredAO}
 fn film(x:vec3f) -> vec3f {
   let a = x*(2.51*x+.03)/(x*(2.43*x+.59)+.14);
   return pow(clamp(a,vec3f(0),vec3f(1)),vec3f(1.0/2.2));
@@ -289,7 +272,7 @@ fn sceneColor(i:Screen) -> vec3f {
   let pixel = textureLoad(tex,vec2i(i.clip.xy),0);
   let u = i.uv;
   var base = pixel.rgb;
-  if (pixel.a>0 && options[0].w>0) { base *= contact(i.clip.xy); }
+  if (pixel.a>0 && options[0].w>0) { base *= filteredAO(occlusion,i.clip.xy,zAt(vec2i(i.clip.xy))); }
   var glow = vec3f(0);
   if (settings.w>0 && options[3].w>0) {
     glow = textureSampleLevel(tex,linearSampler,u,2).rgb;
@@ -379,6 +362,15 @@ export class Renderer {
         layout: 'auto',
         vertex: { module: moduleOverride, entryPoint: vertex, buffers },
         fragment: { module: moduleOverride, entryPoint: fragment, targets: [{ format: hdr }] },
+        depthStencil: { format: 'depth24plus', depthWriteEnabled: true, depthCompare: 'less' },
+        multisample: { count: 4 },
+      })
+    // The optional indirect-only SSAO path reuses the 4x depth buffer.
+    // No second HDR attachment and no prepass on the standard path.
+    renderer.createDepth = () =>
+      device.createRenderPipeline({
+        layout: 'auto',
+        vertex: { module, entryPoint: 'vertex', buffers: meshBuffers },
         depthStencil: { format: 'depth24plus', depthWriteEnabled: true, depthCompare: 'less' },
         multisample: { count: 4 },
       })
@@ -513,7 +505,7 @@ export class Renderer {
         fullscreen('composeRays', format),
       ]),
     )
-    renderer.options = device.createBuffer({ size: 112, usage: GPUBufferUsage.UNIFORM | GPUBufferUsage.COPY_DST })
+    renderer.options = device.createBuffer({ size: 128, usage: GPUBufferUsage.UNIFORM | GPUBufferUsage.COPY_DST })
     renderer.sampler = device.createSampler({ magFilter: 'linear', minFilter: 'linear' })
     renderer.balls = renderer.upload(sphere())
     renderer.detailed = renderer.upload(sphere(24))
@@ -525,6 +517,18 @@ export class Renderer {
     resources[11] = this.shadows?.environment?.view ?? this.sources.sunView
     resources[12] = this.sunSampler
     if (this.image) resources[13] = this.image.receivers
+    // Headless benchmarks may bind scene data before creating a viewport.
+    resources[17] =
+      this.occlusion ??
+      (this.emptyAO ??= this.device
+        .createTexture({
+          size: [1, 1],
+          format: 'rg16float',
+          usage: GPUTextureUsage.TEXTURE_BINDING,
+        })
+        .createView())
+    // Reuse a bound array for the unused slot on models without an AO map.
+    if (pipeline === this.modelDraw && this.scene.model) resources[18] = this.scene.model.ao ?? this.scene.model.maps[1]
     return this.bind(pipeline, ...resources)
   }
   bind(pipeline, ...resources) {
@@ -566,6 +570,7 @@ export class Renderer {
 
   setScene(scene, volume, sources, preset) {
     sources.cacheLayout = requiredCache(scene, volume)
+    this.depthGroup = null
     this.prepareDirectScene(scene, sources)
     bindTransport(this, scene, volume, sources, preset)
     this.fillDraw = sources.fill ? this[fillKey(scene.columns, sources.fill.order)] : null
@@ -768,10 +773,60 @@ export class Renderer {
     })
     this.compositeInputs = [hdr.createView(), this.sampler, this.depth, { buffer: this.options }, this.occlusion]
     this.final = this.bind(this.compose, ...this.compositeInputs)
+    if (this.resources && !this.image) this.bindLighting(this.resources[1])
+    if (this.image) this.resources = null
   }
-  encode(encoder, view, lights, settings, ssao = false, smoothBloom = false, meshStrength = 0, imageOptions, timing) {
+  // A direct-only comparison must never attenuate visible lamps or sun.
+  // Compute occlusion before shading, using the same cutouts as the main draw.
+  depthPrepass(encoder, model, voxels, timestampWrites) {
+    const pass = encoder.beginRenderPass({
+      label: 'Depth for indirect SSAO',
+      timestampWrites,
+      colorAttachments: [],
+      depthStencilAttachment: { view: this.depth, depthClearValue: 1, depthLoadOp: 'clear', depthStoreOp: 'store' },
+    })
+    if (this.depthModel !== model) {
+      this.depthGroup = null
+      this.depthModel = model
+    }
+    const camera = { buffer: this.options }
+    if (model) {
+      const pipeline = this.materials.cameraDepth
+      const [base, , sampler] = model.maps
+      pass.setPipeline(pipeline)
+      this.depthGroup ??= this.bind(pipeline, camera, null, null, null, null, null, null, null, base, null, sampler)
+      pass.setBindGroup(0, this.depthGroup)
+      pass.setVertexBuffer(0, model.vertex)
+      pass.setIndexBuffer(model.index, 'uint32')
+      pass.drawIndexed(model.indices.length)
+    } else {
+      this.depthPipeline ??= this.createDepth()
+      pass.setPipeline(this.depthPipeline)
+      this.depthGroup ??= this.bind(this.depthPipeline, camera, null, null, { buffer: this.sources.lights })
+      pass.setBindGroup(0, this.depthGroup)
+      const mesh = voxels ? this.voxels : this.mesh
+      pass.setVertexBuffer(0, mesh)
+      pass.draw(mesh.size / 36)
+    }
+    pass.end()
+  }
+
+  encode(
+    encoder,
+    view,
+    lights,
+    settings,
+    ssao = false,
+    smoothBloom = false,
+    meshStrength = 0,
+    imageOptions,
+    timing,
+    display = {},
+  ) {
     const mapped = meshStrength > 0 && settings[2] === 0 && this.map
     const enableAO = !mapped && ssao && settings[2] !== 1
+    const indirectAO = !!display.indirectAO && settings[2] !== 1
+    const earlyAO = enableAO && indirectAO
     const uniforms = [
       ...view.data,
       ...settings,
@@ -783,8 +838,13 @@ export class Renderer {
       view.clipNear ?? (this.scene.model?.name ? 0.07 : 4),
       this.scene.sun?.[1] ?? 0,
       this.scene.sun?.[3] ?? 0,
+      Number(indirectAO),
+      Number(earlyAO),
+      // The reference has diffuse secondary paths only.
+      display.capture || settings[2] !== 0 ? -1 : Number(!!display.environment),
+      Number(!!display.materialAO && !!this.scene.model?.ao && settings[2] === 0),
     ]
-    uniforms[3] = Number(enableAO) // eye.w is unused by geometry
+    uniforms[3] = Number(enableAO && !earlyAO) // eye.w is unused by geometry
     uniforms[15] = Number(smoothBloom)
     uniforms[16] = this.receiverOffset / settings[0]
     this.device.queue.writeBuffer(this.options, 0, new Float32Array(uniforms))
@@ -801,11 +861,26 @@ export class Renderer {
     }
     const draw = this.activeDraw
     const drawTime = timing?.pass('draw')
+    const post = (target, pipeline, group, timestampWrites) => {
+      const pass = encoder.beginRenderPass({
+        timestampWrites,
+        colorAttachments: [{ view: target, clearValue: [0, 0, 0, 0], loadOp: 'clear', storeOp: 'store' }],
+      })
+      pass.setPipeline(pipeline)
+      pass.setBindGroup(0, group)
+      pass.draw(3)
+      pass.end()
+    }
+    const start = drawTime && {
+      querySet: drawTime.querySet,
+      beginningOfPassWriteIndex: drawTime.beginningOfPassWriteIndex,
+    }
+    if (earlyAO) {
+      this.depthPrepass(encoder, settings[2] !== 2 && this.scene.model, settings[2] === 2, start)
+      post(this.occlusion, this.ao, this.aoGroup)
+    }
     const main = encoder.beginRenderPass({
-      timestampWrites: drawTime && {
-        querySet: drawTime.querySet,
-        beginningOfPassWriteIndex: drawTime.beginningOfPassWriteIndex,
-      },
+      timestampWrites: earlyAO ? undefined : start,
       colorAttachments: [
         { view: this.msaa, resolveTarget: this.mips[0], clearValue: [0, 0, 0, 0], loadOp: 'clear', storeOp: 'discard' },
       ],
@@ -835,19 +910,9 @@ export class Renderer {
     main.setVertexBuffer(0, lamps)
     if (lights.length) main.draw(lamps.size / 36, lights.length)
     main.end()
-    const post = (target, pipeline, group, timestampWrites) => {
-      const pass = encoder.beginRenderPass({
-        timestampWrites,
-        colorAttachments: [{ view: target, clearValue: [0, 0, 0, 0], loadOp: 'clear', storeOp: 'store' }],
-      })
-      pass.setPipeline(pipeline)
-      pass.setBindGroup(0, group)
-      pass.draw(3)
-      pass.end()
-    }
     if (this.showPreview && this.previewContext && !document.fullscreenElement)
       post(this.previewContext.getCurrentTexture().createView(), this.previewPipeline, this.previewGroup)
-    if (enableAO) post(this.occlusion, this.ao, this.aoGroup)
+    if (enableAO && !earlyAO) post(this.occlusion, this.ao, this.aoGroup)
     if (settings[3] > 0) {
       this.blur.forEach((g, i) => post(this.mips[i + 1], this.reduce, g))
       if (smoothBloom) post(this.mips[2], this.smooth, this.smoothGroup)

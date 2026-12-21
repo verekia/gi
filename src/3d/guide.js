@@ -31,7 +31,14 @@ export function updatePipeline(
   const occlusion = screen.meshStrength ? 'Mesh AO' : screen.ssao ? 'SSAO' : screen.contacts ? 'Horizon AO' : ''
   write(
     'surface',
-    [view === 1 ? 'Light without surface color' : 'Material response', occlusion].filter(Boolean).join(' + '),
+    [
+      view === 1 ? 'Light without surface color' : 'Material response',
+      screen.environment && 'Sky reflections',
+      screen.materialAO && 'Material AO',
+      occlusion && (screen.indirectAO ? occlusion + ' (indirect)' : occlusion),
+    ]
+      .filter(Boolean)
+      .join(' + '),
   )
   write('output', viewName + ' view')
   write(

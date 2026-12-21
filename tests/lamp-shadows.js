@@ -95,6 +95,49 @@ export async function checkLampShadows(device, kernels, check) {
           )
         }
         if (choice === 'mesh') {
+          if (method === 'image' || method === 'sweep') {
+            // A fully occluded atlas isolates the target from the bake.
+            if (!image) {
+              const texture = device.createTexture({
+                size: [1, 1],
+                format: 'r8unorm',
+                usage: GPUTextureUsage.TEXTURE_BINDING,
+              })
+              renderer.map = {
+                texture,
+                uv: renderer.upload(new Float32Array((scene.mesh.length / 9) * 2)),
+                group: renderer.mapGroup(texture),
+              }
+            }
+            const shaded = (ao, indirectAO, ambient) => {
+              const encoder = device.createCommandEncoder()
+              renderer.skyFill = ambient
+              renderer.encode(
+                encoder,
+                view,
+                [],
+                [n, 1, 0, 0],
+                false,
+                false,
+                !image && ao ? 1 : 0,
+                { bounce: false, contacts: image && ao },
+                null,
+                { indirectAO },
+              )
+              device.queue.submit([encoder.finish()])
+              ctx.drawImage(canvas, 0, 0)
+              return ctx.getImageData(0, 0, width, height).data
+            }
+            const label = image ? 'Horizon' : 'Mesh AO'
+            const lamps = shaded(false, false, 0)
+            check(label + ' affects direct in All lighting', delta(lamps, shaded(true, false, 0)) > 0.01)
+            check(label + ' preserves direct in Indirect only', delta(lamps, shaded(true, true, 0)) === 0)
+            check(
+              label + ' attenuates ambient in Indirect only',
+              delta(shaded(false, false, 1), shaded(true, true, 1)) > 0.01,
+            )
+            renderer.skyFill = 0
+          }
           const bounced = frame(true)
           const cleared = frame(false)
           check(method + ' clears previous GI after disabling bounce', delta(cleared, direct) < tolerance)
@@ -119,8 +162,14 @@ export async function checkLampShadows(device, kernels, check) {
       { position: [64, 42, 56], radius: 4, color: [0, 0, 35] },
     ]
     let reference
-    for (const method of ['cones', 'sweep', 'image', 'links', 'sh', 'apv', 'surface']) {
-      const plan = lightingPlan('citadel', { solver: method, visibility: 'budget', budget: 1 })
+    for (const method of ['cones', 'sweep', 'image', 'links', 'sh', 'apv', 'surface', 'selective']) {
+      const selective = method === 'selective'
+      const plan = lightingPlan('citadel', {
+        solver: selective ? 'cones' : method,
+        visibility: 'budget',
+        budget: 1,
+        indirectAO: selective,
+      })
       const city = buildScene('citadel', n, method === 'image', 0, plan.independentFill)
       const solver = createTransport(device, renderer, kernels, imageK, n, transportSettings(plan, n))
       bindLighting(renderer, emit, city, solver, plan, kernels)
@@ -137,6 +186,16 @@ export async function checkLampShadows(device, kernels, check) {
       device.queue.submit([encoder.finish()])
       ctx.drawImage(canvas, 0, 0)
       const pixels = ctx.getImageData(0, 0, width, height).data
+      if (selective) {
+        const render = indirectAO => {
+          const frame = device.createCommandEncoder()
+          renderer.encode(frame, cityView, [], [n, 1, 0, 0], indirectAO, false, 0, null, null, { indirectAO })
+          device.queue.submit([frame.finish()])
+          ctx.drawImage(canvas, 0, 0)
+          return ctx.getImageData(0, 0, width, height).data
+        }
+        check('Indirect SSAO preserves both ranked lamp groups', delta(render(false), render(true)) === 0)
+      }
       reference ??= pixels
       const error = delta(pixels, reference)
       check(method + ' matches ranked direct lighting (error ' + error.toFixed(3) + ')', error < 0.02)

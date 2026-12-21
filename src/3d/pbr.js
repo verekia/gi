@@ -1,5 +1,6 @@
 import { surfaces } from './normals.js'
-import { solarFlux, sunMaterial } from './sun.js'
+import { surfaceView } from './occlusion.js'
+import { solarFlux, sunMaterial, skyBackground } from './sun.js'
 import { lightTypes } from './lights.js'
 import { mappedVisibility, gridVisibility } from './shadows.js'
 
@@ -22,13 +23,13 @@ fn surface(base:vec4f,packed:vec4f,normal:vec3f,tangent:vec4f)->Surface{
   // Keep the vertex normal instead of normalizing a zero-length vector.
   let axis=tangent.xyz-n*dot(tangent.xyz,n);
   if(!(dot(axis,axis)>1e-6) || abs(tangent.w)<.01){
-    return Surface(pow(base.rgb,vec3f(2.2)),n,packed.b,max(.12,packed.a));
+    return Surface(base.rgb,n,packed.b,max(.12,packed.a));
   }
   let t=normalize(axis);
   let b=cross(n,t)*sign(tangent.w);
   let xy=packed.xy*2.-1.;
   let ns=normalize(mat3x3f(t,b,n)*vec3f(xy,sqrt(max(0.,1.-dot(xy,xy)))));
-  return Surface(pow(base.rgb,vec3f(2.2)),ns,packed.b,max(.12,packed.a));
+  return Surface(base.rgb,ns,packed.b,max(.12,packed.a));
 }
 fn diffuse(s:Surface)->vec3f{return s.color*(1.-s.metal);}
 fn fresnel(s:Surface,cosine:f32)->vec3f{
@@ -76,10 +77,7 @@ const cameraView =
   materialCode +
   input +
   `
-struct View {
- eye:vec4f,right:vec4f,up:vec4f,forward:vec4f,params:vec4f,contact:vec4f,skyFill:f32,clipNear:f32
-}
-@group(0) @binding(0) var<uniform> v:View;
+${surfaceView}
 @group(0) @binding(3) var<uniform> sources:Sources;
 
 @vertex fn draw(i:Input)->V{
@@ -144,11 +142,25 @@ export async function materialPipelines(device, volumeLighting) {
   const code = (separate, imageLighting, shared = false) =>
     cameraView +
     sunMaterial +
+    skyBackground +
     (shared ? gridVisibility : mappedVisibility) +
     (imageLighting || volumeLighting + depthPass + '@group(0) @binding(1) var light:texture_3d<f32>;') +
     `
 @group(0) @binding(2) var linearSampler:sampler;
+@group(0) @binding(18) var materialAO:texture_2d_array<f32>;
+// Approximate a rough sky reflection. The sky gradient contains no sun
+// disk, so the explicitly shadowed direct sun remains a separate term.
+fn reflectedSky(s:Surface,eye:vec3f,f:vec3f)->vec3f {
+ let ray=reflect(-eye,s.normal);
+ let blur=s.rough*s.rough;
+ let direction=normalize(mix(ray,s.normal,blur*.45));
+ let sky=outdoorSky(direction,v.sunHeight,v.skyFill,v.sunPower);
+ let average=outdoorSky(vec3f(0.,.45,0.),v.sunHeight,v.skyFill,v.sunPower);
+ return mix(sky,average,.7*blur)*f*(1.-.65*blur);
+}
 fn shade(i:V)->vec4f{
+ let uvX=dpdx(i.uv);
+ let uvY=dpdy(i.uv);
 ${readMaterial}
  if(v.params.z==1.){s=Surface(vec3f(1),normal,0.,1.);}
  let n=s.normal;
@@ -156,7 +168,10 @@ ${readMaterial}
  let sky=select(skyLight(n,v.skyFill*2.5),vec3f(0),v.params.z==1.);
  var color=diffuse(s)*(sky+indirect);
  let f=fresnel(s,dot(n,eye));
- color+=f*(sky+indirect)*(.5-.3*s.rough);
+ if(v.effects.z>0.){color+=reflectedSky(s,eye,f);}
+ else if(v.effects.z==0.){color+=f*(sky+indirect)*(.5-.3*s.rough);}
+ if(v.effects.w>0.){color*=textureSampleGrad(materialAO,repeatSampler,i.uv,i.layer,uvX,uvY).r;}
+ if(v.effects.x>0.){color*=contact*indirectContact(i.clip);}
 ${separate ? direct : ''}
  let sun=sources.sun;
  if(sun.w>0.&&dot(n,sun.xyz)>0.){
@@ -167,7 +182,7 @@ ${separate ? direct : ''}
      color+=sunlightColor(sun.y)*(visibility*dot(n,sun.xyz))*brdf(s,eye,sun.xyz);
    }
  }
- return vec4f(color*v.params.y*mix(1.,contact,.8),1);
+ return vec4f(color*v.params.y*select(mix(1.,contact,.8),1.,v.effects.x>0.),1);
 }
 @fragment fn material(i:V)->@location(0) vec4f{return shade(i);}
 `
@@ -192,22 +207,24 @@ ${separate ? direct : ''}
         format: 'depth24plus',
         depthWriteEnabled: true,
         depthCompare: 'less',
-        depthBiasSlopeScale: depth ? 1.2 : 0,
+        depthBiasSlopeScale: depth && depth !== 'draw' ? 1.2 : 0,
       },
-      multisample: { count: depth || record ? 1 : 4 },
+      multisample: { count: (depth && depth !== 'draw') || record ? 1 : 4 },
     })
   }
-  const [draw, shadowed, depth, sun] = await Promise.all([
+  const [draw, shadowed, depth, sun, cameraDepth] = await Promise.all([
     make(code(false)),
     make(code(true)),
     make(code(true), 'depthVertex'),
     make(code(false), 'sunVertex'),
+    make(code(false), 'draw'),
   ])
   return {
     draw,
     shadowed,
     depth,
     sun,
+    cameraDepth,
     async prepareGrid() {
       this.grid ??= await make(code(true, null, true))
     },

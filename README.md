@@ -64,7 +64,9 @@ Next.js exports the Pages Router views as static HTML. Each page loads the rende
 Run `bun run test:gpu` and open [the GPU tests](http://127.0.0.1:4173/tests/gpu.html) in a WebGPU browser. Check that the log ends with `PASS 3D GPU validation` and `Done`. For the larger scenes, run the following in the console on that page, one scene at a time.
 
 ```js
-const { checkImportedShadows } = await import('./imported.js')
+const { checkImportedShadows, checkMaterialResponse } = await import('./imported.js')
 console.table(await checkImportedShadows('sponza'))
 console.table(await checkImportedShadows('bistro'))
+console.table(await checkMaterialResponse('sponza'))
+console.table(await checkMaterialResponse('bistro'))
 ```

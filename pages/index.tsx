@@ -272,6 +272,24 @@ export default function Lab({ initialScene = 'citadel' }: { initialScene?: strin
                 <i data-icon="down" />
               </div>
             </div>
+            <div className="row" id="aoTargetRow" hidden>
+              <label htmlFor="aoTarget">AO target</label>
+              <div className="picker small">
+                <select id="aoTarget">
+                  <option value="all">All lighting</option>
+                  <option value="indirect">Indirect only</option>
+                </select>
+                <i data-icon="down" />
+              </div>
+            </div>
+            <label id="materialAORow" hidden className="row">
+              Material AO
+              <input id="materialAO" type="checkbox" role="switch" defaultChecked />
+            </label>
+            <label id="reflectionRow" hidden className="row">
+              Sky reflections
+              <input id="skyReflections" type="checkbox" role="switch" />
+            </label>
             <label id="meshControl" hidden className="range">
               AO strength<output htmlFor="strength"></output>
               <input id="strength" type="range" min="0" max="200" defaultValue="100" />
@@ -537,6 +555,17 @@ export default function Lab({ initialScene = 'citadel' }: { initialScene?: strin
           <p>
             <strong>Ambient lighting</strong> adds cool light to the scene, especially on upward-facing surfaces. Set it
             to zero to see how the lamps and reflected light illuminate the shadows.
+          </p>
+          <p>
+            <strong>AO target</strong> controls which light gets darker in creases. All lighting keeps the original
+            contrast. Indirect only leaves the sun and lamps alone. Try turning off bounce and ambient lighting to see
+            the difference. Indirect SSAO needs an extra depth pass. Ranked maps with Voxel cones can also need a
+            separate pass for lower-ranked lamps.
+          </p>
+          <p>
+            <strong>Sky reflections</strong> lets smooth metal and polished stone pick up the sky gradient in Sponza and
+            Bistro. Rough materials soften the reflection. This approximation cannot reflect nearby buildings. Material
+            AO appears only for models that supply an occlusion map.
           </p>
           <p>
             <strong>Solver only</strong> keeps the shadows the lighting calculation already found.

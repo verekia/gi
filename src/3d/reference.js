@@ -9,6 +9,10 @@ const plain = `
 fn read3(i:u32)->vec3f{return bitcast<vec3f>(vec3u(vertices[i],vertices[i+1],vertices[i+2]));}
 fn vertex(i:u32)->vec3f{return read3(9*i);}
 fn opaque(ids:vec3u,b:vec3f)->bool{return true;}
+fn primaryNormal(ids:vec3u,b:vec3f,eye:vec3f)->vec3f{
+ let n=read3(9*ids.x+3);
+ return select(-n,n,dot(n,eye)>0.);
+}
 fn hitSurface(ids:vec3u,b:vec3f,eye:vec3f)->Surface{
  let i=9*ids.x;
  let n=read3(i+3);
@@ -106,8 +110,12 @@ fn samplePath(@builtin(global_invocation_id) tid:vec3u){
   var ng=normalize(cross(vertex(ids.y)-a,vertex(ids.z)-a));
   if(dot(ng,d)>0.){ng=-ng;}
   p+=d*hit.t+ng*.0006;
-  var s=hitSurface(ids,vec3f(1.-hit.uv.x-hit.uv.y,hit.uv),-d);
-  if(view.settings.w>0. && j==0){s.color=vec3f(1);s.metal=0.;s.rough=1.;}
+  let b=vec3f(1.-hit.uv.x-hit.uv.y,hit.uv);
+  var s:Surface;
+  // Match Lighting only in the rasterizer: no primary normal-map detail.
+  // Reflected light still sees the real material at secondary hits.
+  if(view.settings.w>0. && j==0){s=Surface(vec3f(1),primaryNormal(ids,b,-d),0.,1.);}
+  else{s=hitSurface(ids,b,-d);}
   var sky=skyLight(s.normal,view.settings.z);
   if(lights.info.w>0.&&lights.sun.y>0.&&view.settings.z>0.){
     let skyRay=cosineSample(s.normal);
@@ -209,7 +217,7 @@ export function createReference(device, canvas, scene, sources, { compute, show,
             height,
             step,
             bounces,
-            scene.model ? 0.07 : scene.extent / 8,
+            scene.model ? (view.clipNear ?? 0.07) : ((view.clipNear ?? 4) * scene.extent) / 32,
             exposure,
             lighting ? 0 : sky * (scene.model ? 2.5 : 1),
             unoccluded ? 2 : Number(lighting),

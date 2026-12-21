@@ -121,7 +121,11 @@ console.log(name, count, ix.length / 12, materials.length, v.length + ix.length)
 // One base/coverage map and one normal XY/metal/roughness map per
 // material. The low-resolution GI grids use mean diffuse reflectance.
 const maps = [],
-  colors = []
+  colors = [],
+  occlusion = []
+const hasAO = materials.some(({ mat }) => mat.occlusionTexture)
+const linear = x => (x <= 0.04045 ? x / 12.92 : ((x + 0.055) / 1.055) ** 2.4)
+const srgb = x => (x <= 0.0031308 ? 12.92 * x : 1.055 * x ** (1 / 2.4) - 0.055)
 for (const { mat, image } of materials) {
   const p = mat.pbrMetallicRoughness,
     f = p.baseColorFactor ?? [1, 1, 1, 1]
@@ -137,6 +141,17 @@ for (const { mat, image } of materials) {
   const a = await decodePixels(p.baseColorTexture, [255, 255, 255, 255]),
     b = await decodePixels(mat.normalTexture, [128, 128, 255, 255]),
     mr = await decodePixels(p.metallicRoughnessTexture, [255, 255, 255, 255])
+  if (hasAO) {
+    const ref = mat.occlusionTexture
+    if (ref?.texCoord || ref?.extensions?.KHR_texture_transform)
+      throw Error('Material AO requires untransformed TEXCOORD_0')
+    const layer = Buffer.alloc(size * size, 255)
+    if (ref) {
+      const data = await decodePixels(ref)
+      for (let i = 0; i < layer.length; i++) layer[i] = Math.round(255 - (255 - data[i * 4]) * (ref.strength ?? 1))
+    }
+    occlusion.push(layer)
+  }
   const avg = [0, 0, 0]
   let weight = 0
   for (let i = 0; i < a.length; i += 4) {
@@ -144,8 +159,8 @@ for (const { mat, image } of materials) {
     b[i + 2] = Math.round(mr[i + 2] * (p.metallicFactor ?? 1))
     b[i + 3] = Math.max(24, Math.round(mr[i + 1] * (p.roughnessFactor ?? 1)))
     for (let j = 0; j < 3; j++) {
-      a[i + j] = Math.min(255, Math.round(a[i + j] * f[j] ** (1 / 2.2)))
-      avg[j] += (a[i + j] / 255) ** 2.2 * a[i + 3] * (1 - b[i + 2] / 255)
+      a[i + j] = Math.min(255, Math.round(255 * srgb(linear(a[i + j] / 255) * f[j])))
+      avg[j] += linear(a[i + j] / 255) * a[i + 3] * (1 - b[i + 2] / 255)
     }
     weight += a[i + 3]
   }
@@ -157,9 +172,16 @@ for (const { mat, image } of materials) {
     maps.push(Buffer.from(new Uint32Array([bytes.length]).buffer), bytes)
   }
 }
-const header = new Uint32Array([0x31494352, count, ix.length / 4, materials.length, size])
+const header = new Uint32Array([hasAO ? 0x32494352 : 0x31494352, count, ix.length / 4, materials.length, size])
 const bytes = gzipSync(
-  Buffer.concat([Buffer.from(header.buffer), Buffer.from(new Float32Array(colors).buffer), v, ix, ...maps]),
+  Buffer.concat([
+    Buffer.from(header.buffer),
+    Buffer.from(new Float32Array(colors).buffer),
+    v,
+    ix,
+    ...maps,
+    ...occlusion,
+  ]),
   { level: 9 },
 )
 fs.writeFileSync(name + '-v2.rcz', bytes)

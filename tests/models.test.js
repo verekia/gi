@@ -172,3 +172,17 @@ for (const [name, level] of Object.entries(models)) {
     }
   })
 }
+
+test('RCI2 adds one linear occlusion plane for every material', () => {
+  const base = sample()
+  assert.equal(unpack(base).ao, null)
+  const bytes = new Uint8Array(base.byteLength + 256 * 256)
+  bytes.set(new Uint8Array(base))
+  new DataView(bytes.buffer).setUint32(0, 0x32494352, true)
+  bytes.fill(89, base.byteLength)
+  const { ao, maps } = unpack(bytes.buffer)
+  assert.equal(ao.length, 256 * 256)
+  assert.equal(ao[0], 89)
+  assert.equal(maps.length, 2)
+  assert.throws(() => unpack(bytes.buffer.slice(0, -1)))
+})

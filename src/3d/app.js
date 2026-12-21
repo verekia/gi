@@ -26,10 +26,17 @@ const algorithm = $('#solver')
 const budget = $('#budget')
 const reflections = $('#reflections')
 const visibility = $('#visibility')
+const aoTarget = $('#aoTarget')
+const skyReflections = $('#skyReflections')
+const materialAO = $('#materialAO')
+const selectiveAO = () => aoTarget.value === 'indirect' && $('#ao').value !== 'solver'
+skyReflections.checked = params.get('skyReflections') === 'on'
+materialAO.checked = params.get('materialAO') !== 'off'
 const planForControls = () =>
   lightingPlan($('#scene').value, {
     solver: algorithm.value,
     visibility: visibility.value,
+    indirectAO: selectiveAO(),
     budget: +budget.value,
     adaptive: $('#priority').value === 'adaptive',
   })
@@ -43,6 +50,7 @@ const initialControls = [
   $('#grid'),
   $('#bloom'),
   $('#ao'),
+  aoTarget,
   $('#size'),
 ]
 const bounceMargin = $('#margin')
@@ -427,6 +435,9 @@ function displaySettings() {
     sky: +$('#sky').value / 100,
     ao: $('#ao').value,
     strength: +$('#strength').value / 100,
+    indirectAO: selectiveAO(),
+    materialAO: !!model?.ao && materialAO.checked,
+    environment: !!model && skyReflections.checked,
     meshReady: !!renderer?.map,
     image: algorithm.value === 'image',
     bloom: $('#bloom').value,
@@ -509,6 +520,7 @@ function frame(time) {
         }
       : null,
     stamp,
+    display,
   )
   if (image) {
     const info = solver.width + ' × ' + solver.height + ' · ~' + (solver.bytes / 1048576).toFixed(1) + ' MiB solver'
@@ -865,6 +877,9 @@ async function syncOcclusion() {
     status = $('#aoStatus'),
     viewMode = $('#view').value
   ao.disabled = viewMode === '1'
+  $('#aoTargetRow').hidden = ao.disabled || ao.value === 'solver' || (viewMode === '2' && ao.value !== 'ssao')
+  $('#reflectionRow').hidden = !model || viewMode !== '0'
+  $('#materialAORow').hidden = !model?.ao || viewMode !== '0'
   status.hidden = true
   $('#meshControl').hidden = ao.value !== 'mesh' || viewMode !== '0'
   $('#skyControl').hidden = viewMode === '1'
@@ -888,6 +903,7 @@ async function syncOcclusion() {
     console.warn(error)
     status.textContent = 'Mesh AO unavailable. Using solver only.'
     ao.value = 'solver'
+    $('#aoTargetRow').hidden = true
     $('#meshControl').hidden = true
     redraw()
   }
@@ -1119,7 +1135,13 @@ function interaction() {
   $('#strength').addEventListener('input', e => updatePercent(e.target))
   $('#sky').addEventListener('input', updateSky)
   updateSky()
-  $('#ao').addEventListener('change', syncOcclusion)
+  for (const control of [$('#ao'), aoTarget]) {
+    control.addEventListener('change', () => {
+      if (planForControls().independentFill !== !!sources.fill) build(false).catch(fail)
+      else syncOcclusion()
+    })
+  }
+  for (const control of [skyReflections, materialAO]) control.addEventListener('change', () => redraw())
   $('#markers').addEventListener('change', () => redraw())
   $('#bloom').addEventListener('change', () => redraw())
   $('#size').addEventListener('change', () => redraw())

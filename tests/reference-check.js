@@ -21,6 +21,26 @@ export async function checkReference(device, check) {
   try {
     sources.upload([red])
     await job.sample(view, 0, 0, 1, 0, false)
+    // A harbor preset overrides the normal overview clip distance.
+    // A plane six world units away should survive the street-level view.
+    const nearView = camera(0, 0, 6, 1, [16, 16, 16])
+    nearView.clipNear = 0.1
+    const tiny = document.createElement('canvas')
+    tiny.width = tiny.height = 8
+    const close = createReference(
+      device,
+      tiny,
+      { mesh: new Float32Array(room.vertices), extent: 96 },
+      sources,
+      pipeline,
+    )
+    await close.sample(nearView, 0, 0, 1, 0, true)
+    const nearPixels = await close.read()
+    check(
+      'Reference honors the close-up camera clip',
+      nearPixels.some((x, i) => i % 4 === 0 && x > 0.2),
+    )
+    close.dispose()
     const first = await job.read()
     check(
       'Reference records only the red direct lamp',

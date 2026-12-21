@@ -329,7 +329,7 @@ export class ImageSweep {
     this.count = rays.length
     this.table = this.buffer('Sweep directions', rays.length * 32)
     device.queue.writeBuffer(this.table, 0, new Float32Array(rays.flat()))
-    this.camera = this.buffer('Light image projection', 112, GPUBufferUsage.UNIFORM)
+    this.camera = this.buffer('Light image projection', 128, GPUBufferUsage.UNIFORM)
     this.params = this.buffer('Image sweep', 16, GPUBufferUsage.UNIFORM)
     this.bins = this.buffer('Slice counts', 3 * n * 12)
     // Each demo lamp overlaps at most five columns along each axis.

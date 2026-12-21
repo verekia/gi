@@ -17,11 +17,15 @@ fn opaque(ids:vec3u,b:vec3f)->bool{
 fn interpolateVertex(ids:vec3u,b:vec3f,k:u32)->vec4f{
  return unpack4x8snorm(vertices[6*ids.x+k])*b.x+unpack4x8snorm(vertices[6*ids.y+k])*b.y+unpack4x8snorm(vertices[6*ids.z+k])*b.z;
 }
+fn primaryNormal(ids:vec3u,b:vec3f,eye:vec3f)->vec3f{
+ let n=normalize(interpolateVertex(ids,b,2).xyz);
+ return select(-n,n,dot(n,eye)>0.);
+}
 fn hitSurface(ids:vec3u,b:vec3f,eye:vec3f)->Surface{
- let n=interpolateVertex(ids,b,2).xyz;
+ let n=primaryNormal(ids,b,eye);
  let tc=texCoord(ids,b);
  return surface(textureSampleLevel(base,filtering,tc,layer(ids),0.),textureSampleLevel(details,filtering,tc,layer(ids),0.),
-    select(-n,n,dot(n,eye)>0.),interpolateVertex(ids,b,3));
+    n,interpolateVertex(ids,b,3));
 }
 fn reflectance(s:Surface,v:vec3f,l:vec3f)->vec3f{return brdf(s,v,l);}
 `

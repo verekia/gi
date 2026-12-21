@@ -8,6 +8,10 @@ The repository includes both packages in `public/scenes/`. Next copies them into
 
 Each file contains a gzip stream that the browser decompresses. Nginx serves the bytes as `application/octet-stream` without HTTP compression. When changing a package, update the version in the converter, [assetStem](../../src/3d/routes.js), Docker build checks and fingerprints below. [Rebake the matching APV file](../../src/3d/README.md#what-the-apv-file-saves) so that the lighting uses the new geometry.
 
+## Material occlusion
+
+The bundled files use RCI1. Neither source asset declares a glTF occlusion texture. When any material supplies one, the converter writes RCI2 with the same layout plus one raw 8-bit plane per material after the WebP blocks, inside the gzip stream. It uses the red channel, applies the authored strength and fills missing layers with white. Only untransformed TEXCOORD_0 is supported. The loader builds a linear R8 texture array with mipmaps, adding about 1.33 bytes per base texel across all layers. RCI1 skips that allocation.
+
 ## Mesh reduction
 
 The converter targets 5.4% of Sponza’s original triangle count and 18% of Bistro’s for dense detail. Applying those targets to the entire scene stretched floor textures and opened cracks between adjacent pieces. Even with locked borders, the reduced arches cut through the ceiling and the red awning showed dark patches at grazing angles.
