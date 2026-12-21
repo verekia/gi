@@ -1,7 +1,7 @@
 import { test } from 'node:test'
 import assert from 'node:assert/strict'
 import { assetStem } from '../src/3d/routes.js'
-import { hierarchy } from '../src/3d/bvh.js'
+import { branchDepth, hierarchy } from '../src/3d/bvh.js'
 import { terrainBatches, visibleBatches } from '../src/3d/deferred.js'
 import { camera } from '../src/3d/render.js'
 import { buildScene } from '../src/3d/scene.js'
@@ -134,6 +134,35 @@ function loadPackage(name) {
   const raw = gunzipSync(readFileSync(new URL('../public/scenes/' + assetStem(name) + '.rcz', import.meta.url)))
   return unpack(raw.buffer.slice(raw.byteOffset, raw.byteOffset + raw.byteLength))
 }
+
+test('Paired patch BVH preserves the reference bounds, leaf ranges and triangle order', () => {
+  for (const model of [unpack(sample()), loadPackage('alpine-river')]) {
+    const reference = hierarchy({ model })
+    const paired = hierarchy({ model }, { paired: true })
+    const original = new Uint32Array(reference.nodes.buffer, 0, reference.nodes.length)
+    const nodes = new Uint32Array(paired.nodes.buffer, 0, paired.nodes.length)
+    assert.deepEqual(paired.triangles, reference.triangles)
+    assert.equal(nodes.length, original.length)
+    let visited = 0
+    function check(i, depth) {
+      if (depth > branchDepth || i >= nodes.length / 8) throw Error('Invalid child or stack depth')
+      const j = visited++
+      for (const k of [0, 1, 2, 4, 5, 6]) {
+        if (nodes[8 * i + k] !== original[8 * j + k]) throw Error('Bounds changed at node ' + j)
+      }
+      const child = nodes[8 * i + 3]
+      const leaf = original[8 * j + 7]
+      if (leaf) {
+        if (!(child >>> 31) || (child & 0x7fffffff) !== leaf) throw Error('Leaf range changed at node ' + j)
+        return
+      }
+      check(child, depth + 1)
+      check(child + 1, depth + 1)
+    }
+    check(0, 0)
+    assert.equal(visited, nodes.length / 8)
+  }
+})
 
 test('Alpine river identifies water and two-sided foliage independently of camera depth', () => {
   const { vertices, colors } = loadPackage('alpine-river')

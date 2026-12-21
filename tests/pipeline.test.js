@@ -11,7 +11,7 @@ import { comparisonLevel, prepareComparison } from './benchmark3d.js'
 test('Every supported combination routes to one bounce solver and one lamp method', () => {
   assert.deepEqual(
     giMethods.map(m => m.id),
-    giIds.filter(id => supportsGI('citadel', id)),
+    giIds,
   )
   assert.deepEqual(
     lampBenchmarks.map(m => m.id),
@@ -50,10 +50,10 @@ test('Every supported combination routes to one bounce solver and one lamp metho
   }
 })
 
-test('Surface Patches is opt-in on Alpine river and uses a separate ray budget', () => {
+test('Surface Patches is opt-in everywhere and uses a separate ray budget', () => {
   assert.deepEqual(
     Object.keys(scenes).filter(name => supportsGI(name, 'patches')),
-    ['alpine-river'],
+    Object.keys(scenes),
   )
   assert.equal(lightingDefaults('alpine-river').gi, 'cones')
   const plan = lightingPlan('alpine-river', { solver: 'patches' })

@@ -69,16 +69,30 @@ export function prepareLighting(renderer, plan, n, options = {}) {
   } else if (links && (!renderer.linkPipelines || (imported && !renderer.linkPipelines.model))) {
     steps.push(() => renderer.prepareLinks(imported))
   }
+  if (patches) {
+    const layout = scene === 'alpine-river' ? 'terrain' : imported ? 'model' : scene === 'harbor' ? 'harbor' : 'faces'
+    const variants = (renderer.patchVariants ??= {})
+    const pipelines = (variants[layout] ??= {})
+    renderer.patchPipelines = pipelines
+    if (!pipelines[direct.shared ? 'grid' : 'mesh'])
+      steps.push(() => patchKernels(renderer.device, direct.shared, pipelines, layout))
+  }
   if (scene === 'alpine-river') {
-    if (patches && !renderer.patchPipelines?.[direct.shared ? 'grid' : 'mesh']) {
-      steps.push(async () => {
-        renderer.patchPipelines = await patchKernels(renderer.device, direct.shared, renderer.patchPipelines)
-      })
-    }
     const key = terrainKey(image, direct.shared, patches)
     if (!renderer.materials[key])
       steps.push(() =>
         renderer.materials.prepareTerrain(
+          key,
+          direct.shared,
+          patches ? patchLighting : image ? imageLighting : null,
+          patches,
+        ),
+      )
+  } else if (imported && (patches || renderer.renderMode === 'deferred')) {
+    const key = terrainKey(image, direct.shared, patches, true)
+    if (!renderer.materials[key])
+      steps.push(() =>
+        renderer.materials.prepareModelDeferred(
           key,
           direct.shared,
           patches ? patchLighting : image ? imageLighting : null,

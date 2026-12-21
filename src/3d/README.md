@@ -16,7 +16,12 @@ Open **Info** for a diagram of the current scene. The diagram reads the selected
 4. The GI method estimates reflected light. Most methods can reuse their result while only the camera moves. [Image sweep](image-sweep.js) first needs receivers from the new camera. Baked APV resolves stored lamp light and excludes bounced sunlight.
 5. [The renderer](render.js) shades geometry with direct light, bounce and ambient fill. Ambient light never enters a bounce solver. [Display settings](display.js) select contact shading and effects for the current view. Mesh and horizon occlusion affect surface shading. SSAO works on the rendered depth buffer. The post-processing passes finish the frame with the selected effects and tone mapping.
 
-Alpine river [records visible materials](deferred.js) before shading. The renderer skips cells outside the view and shades each visible surface once per pixel, preserving its four-sample edge coverage. With a stationary camera at Dusk, it [reuses direct sunlight and stationary lamp lighting](performance.md#alpine-river-at-dusk) while moving lamps and indirect light update. In Daytime, the final pass can animate water over the cached HDR frame.
+Use **Rendering → Renderer** to switch paths without resetting the camera or lighting. **Auto** chooses Deferred in Alpine river and Forward in every other scene. Use `?renderer=forward` or `?renderer=deferred` for a particular path on load. The Voxels diagnostic draws its own geometry with Forward.
+
+- **Forward** evaluates material and lighting together while rasterizing. Surface Patches still needs a receiver pass for GI.
+- **Deferred** records visible surfaces at 4× MSAA, then evaluates lighting in a fullscreen pass. [Procedural scenes](geometry-buffer.js) store triangle IDs, world positions and interpolation weights. [Textured scenes](deferred.js) store material properties, normals and depth. A fixed view can reuse these records while lighting changes. Harbor refreshes geometry for the ferry. The character and lamp markers draw forward in the lighting pass.
+
+In Deferred mode, Alpine river [records visible materials](deferred.js) before shading. The renderer skips cells outside the view and shades each visible surface once per pixel, preserving its four-sample edge coverage. With a stationary camera at Dusk, it [reuses direct sunlight and stationary lamp lighting](performance.md#alpine-river-at-dusk) while moving lamps and indirect light update. In Daytime, the final pass can animate water over the cached HDR frame.
 
 **Lamp shadows** times shadow atlas updates. **Lamps** times other direct-light passes such as clustering and surface cache updates. Shared grid and Clearance test visibility inside lighting shaders. The overlay shows **inline** for these methods. **Draw** includes per-pixel lighting and effects. GPU passes may overlap.
 
@@ -32,7 +37,7 @@ In short Chrome runs on an Apple M3 at 640 × 480, switching from All lighting t
 
 Under **Global illumination**, choose how surfaces reflect light. Under **Direct lamp lighting**, choose how lamps cast shadows. Switching GI in the sidebar or comparison table keeps your direct lighting choice. To isolate direct light, turn off **Diffuse bounce** or **Screen bounce**. The sun uses its own shadow map. The path tracer tests visibility against the triangles.
 
-The Citadel starts with **Shared grid** for all GI methods. Alpine river starts with **Clearance shadows**. The rest start with **Mesh maps**. Harbor needs the surface cache for its moving ferry. Old links still work. In earlier measurements, **Hybrid** means Sweep RC with mesh maps. **Split** means voxel cones with ranked maps in the Citadel and mesh maps elsewhere. Some earlier experiments combined direct light and bounce in the solver. The live site always separates the two choices.
+The Citadel starts with **Shared grid** for all GI methods. Alpine river starts with **Clearance shadows**. The rest start with **Mesh maps**. Harbor defaults to Surface cache and also supports Surface Patches. Old links still work. In earlier measurements, **Hybrid** means Sweep RC with mesh maps. **Split** means voxel cones with ranked maps in the Citadel and mesh maps elsewhere. Some earlier experiments combined direct light and bounce in the solver. The live site always separates the two choices.
 
 - **Ranked maps** selects lamps for detailed depth maps by power or camera priority. The [Citadel](https://gi.verekia.com/citadel/?solver=sweep&visibility=budget&budget=64) fills in the remaining lamps with voxel cones. Other scenes test those lamps with the shared grid, keeping their usual material response. The starting budget is 64 maps in the Citadel, eight in Harbor, four in Alpine river, Sponza and Bistro and one in each smaller scene. Choose **All lights** to give every lamp a map.
 - **Clearance shadows** shares a field of distances to nearby surfaces across all lamps. Filtering this field helps thin edges cast shadows. The shader samples up to 16 points per ray in the two-lamp scenes and eight elsewhere. Long rays can still skip blockers.
@@ -343,28 +348,29 @@ Try `/citadel/?solver=surface&visibility=budget&priority=adaptive`. Surface cach
 
 Open `/harbor/` and change **Time of day**. This 96-unit scene uses the surface cache with mesh maps, 24 lamps and a moving ferry. A 2048² directional depth map and six 160² faces per lamp supply direct shadows at each visible pixel. A five-texel tent filter combines nine bilinear depth comparisons for the sun. Routing direct sunlight through the coarser bounce atlas broke the mast shadow into dots and blurred crate edges. The [GPU regression](../../tests/harbor.js) checks 40 points along the projected mast before and after moving the ferry.
 
-Only the ferry's vertex range changes each frame. Lamp caster lists cover its entire path. Direct shadows track the current triangles. The bounce pass samples the current direct lighting and uses upward rays that escape the scene to estimate sky visibility. It conservatively refreshes the scheduled groups throughout the harbor. Bounce connections use the static mesh, so the ferry receives approximate bounce from its setup pose and cannot block or reflect indirect paths. **Trace frame** freezes the actual ferry geometry and traces its shadow and bounce. Harbor has no baked APV or mesh AO file.
+Only the ferry's vertex range changes each frame. Lamp caster lists cover its entire path. Direct shadows track the current triangles. The bounce pass samples the current direct lighting and uses upward rays that escape the scene to estimate sky visibility. It conservatively refreshes the scheduled groups throughout the harbor. With Surface cache, bounce connections use the static mesh, so the ferry receives approximate bounce from its setup pose and cannot block or reflect indirect paths. With Surface Patches, the ferry moves in a separate branch of the ray hierarchy. Rays crossing its swept bounds are retraced when it moves, including previous misses. **Trace frame** freezes the actual ferry geometry and traces its shadow and bounce. Harbor has no baked APV or mesh AO file.
 
 ### Fidelity in Compare methods
 
-The GI table reports **still-image fidelity** for three Citadel views. We keep the 128 lamps at their original positions so the shipped Baked APV can take part. All eight GI methods use the Game budget, 32³, one diffuse bounce, Shared grid lamp shadows and the same camera and exposure as the path tracer. We compare the lighting-only view with no ambient lighting, sun, bloom, fog, lamp markers or extra AO. Each view is 192 × 144, including the Image sweep light image. The separate GPU timing run uses 1280 × 720.
+The GI table reports **still-image fidelity** for three Citadel views. We keep the 128 lamps at their original positions so the shipped Baked APV can take part. All nine GI methods use the Game budget, 32³, one diffuse bounce, Shared grid lamp shadows and the same camera and exposure as the path tracer. We compare the lighting-only view with no ambient lighting, sun, bloom, fog, lamp markers or extra AO. Each view is 192 × 144, including the Image sweep light image. The still test captures each solver’s first frame. With Shared grid in Citadel, Surface Patches starts each patch with two rays and adds one per update until it has 16. The separate GPU timing run uses 1280 × 720.
 
-| Method         | Stairs | Terraces | Arches | Fidelity |
-| -------------- | -----: | -------: | -----: | -------: |
-| Sweep RC       |  87.68 |    86.76 |  83.53 |       86 |
-| Voxel cones    |  87.47 |    86.16 |  82.92 |       86 |
-| Live SH probes |  88.25 |    87.57 |  83.52 |       86 |
-| Baked APV      |  88.31 |    87.79 |  83.78 |       87 |
-| Surface links  |  88.15 |    87.41 |  84.24 |       87 |
-| Image sweep    |  85.44 |    85.63 |  81.53 |       84 |
-| Surface cache  |  88.19 |    87.56 |  84.80 |       87 |
-| Compact GI     |  88.25 |    87.72 |  85.36 |       87 |
+| Method          | Stairs | Terraces | Arches | Fidelity |
+| --------------- | -----: | -------: | -----: | -------: |
+| Sweep RC        |  87.68 |    86.76 |  83.53 |       86 |
+| Voxel cones     |  87.47 |    86.16 |  82.92 |       86 |
+| Live SH probes  |  88.25 |    87.57 |  83.52 |       86 |
+| Baked APV       |  88.31 |    87.79 |  83.78 |       87 |
+| Surface links   |  88.15 |    87.41 |  84.24 |       87 |
+| Image sweep     |  85.44 |    85.63 |  81.53 |       84 |
+| Surface cache   |  88.19 |    87.56 |  84.80 |       87 |
+| Compact GI      |  88.25 |    87.72 |  85.36 |       87 |
+| Surface Patches |  86.07 |    84.56 |  80.58 |       84 |
 
 Each entry is 100 times the [structural similarity index](https://ece.uwaterloo.ca/~z70wang/publications/ssim.pdf) averaged over the three displayed RGB channels. [The implementation](../../tests/ssim.js) uses all complete 11 × 11 Gaussian windows with σ = 1.5, K1 = 0.01 and K2 = 0.03 after tone mapping. We average the three views equally and round to the nearest point. Identical images score 100. The score describes similarity, so 80 points does not mean that 80% of the light is physically correct.
 
 The [reference](reference.js) traces triangles at 2,048 samples per pixel. Treat one-point gaps cautiously. This benchmark includes direct shadows, indirect light and sampling differences at geometry edges. It says nothing about flicker, other levels or changing lights. The sequence test below measures changes between frames.
 
-To reproduce a single view, run `bun run test:gpu`, open `http://127.0.0.1:4173/tests/` and run the following in the console. Repeat with `terraces` and `arches`. The benchmark reuses one reference for all eight GI methods in each view.
+To reproduce a single view, run `bun run test:gpu`, open `http://127.0.0.1:4173/tests/` and run the following in the console. Repeat with `terraces` and `arches`. The benchmark reuses one reference for all nine GI methods in each view.
 
 ```js
 const { fidelityView } = await import('./quality3d.js')
@@ -373,7 +379,7 @@ console.table(await fidelityView('stairs'))
 
 ### Light leaks, bounce error and flicker
 
-Open **Methods → Light leaks, bounce error and flicker**. With Shared grid held fixed, every method scored 18.30 on the direct light leak test. The table compares bounce error and flicker separately.
+Open **Methods → Light leaks, bounce error and flicker**. With Shared grid held fixed, every method scored 18.30 on the direct light leak test. The table compares bounce error and flicker separately. Surface Patches measured 16.97 for bounce error, 1.54 for lamp flicker and 8.66 for camera flicker. The eight-frame motion tests include initial convergence.
 
 **Historical comparison.** The first four metrics are errors in displayed RGB levels out of 255. Lower is better within a column. The last column uses the higher-is-better fidelity test above. These are paired results before and after the range, shadow and reconstruction changes, with [009bcf3](https://github.com/verekia/gi/commit/009bcf3) as the baseline.
 
@@ -557,7 +563,7 @@ Run `bun run test:gpu` and open `http://127.0.0.1:4173/tests/` in a browser with
 ```js
 const { benchmarkHybrid, lampMethods } = await import('./benchmark3d.js')
 const { lampFidelityView } = await import('./quality3d.js')
-const gi = ['sweep', 'cones', 'sh', 'apv', 'links', 'image', 'surface', 'compact'].map(solver => ({
+const gi = ['sweep', 'cones', 'sh', 'apv', 'links', 'image', 'surface', 'compact', 'patches'].map(solver => ({
   solver,
   visibility: 'grid',
 }))
@@ -569,7 +575,7 @@ console.table(await lampFidelityView('stairs'))
 console.table(await lampFidelityView('pillar', 64, 'arcade'))
 ```
 
-RAM estimates retained CPU typed arrays for lighting. VRAM estimates allocated lighting buffers and textures, counting four bytes per depth texel. The estimates include lighting caches, shadows and voxel preview data. They exclude shared scene geometry, screen targets, temporary setup allocations, driver padding and browser overhead. On unified memory systems both use the same physical memory pool. The GI file column covers only the baked lighting download. Citadel's optional Mesh AO adds 132 KiB for any solver.
+RAM estimates retained CPU typed arrays for lighting. VRAM estimates allocated lighting buffers and textures, counting four bytes per depth texel. The estimates include lighting caches, shadows and voxel preview data. Surface Patches also counts its ray hierarchy and dedicated half-resolution receiver and depth targets in Forward. They exclude shared scene geometry, screen targets, temporary setup allocations, driver padding and browser overhead. On unified memory systems both use the same physical memory pool. The GI file column covers only the baked lighting download. Citadel's optional Mesh AO adds 132 KiB for any solver.
 
 Green numbers indicate low cost, yellow medium cost and red high cost. The dialog lists our cutoffs for GPU time, RAM, VRAM and GI downloads. The GI file column shows the download size or a slash if there is no file. These ratings describe the cost of this workload. They do not measure image quality or predict phone performance.
 
@@ -681,14 +687,18 @@ console.table(await compareProbeReference(64))
 
 ## Surface Patches
 
-Select **Surface Patches** under Global illumination in Alpine river, or open `/alpine-river/?solver=patches`. Choose Dusk to see the moving lamps. The [solver](patches.js) is an experiment inspired by [Unity’s GPC talk](https://www.youtube.com/watch?v=m15_Quyb4hw). It requires the Alpine deferred material buffer and static triangle hierarchy. It leaves direct lighting, the four coverage samples, the character and river passes in place.
+Select **Surface Patches** under Global illumination in any scene. Try `/citadel/?solver=patches` or `/harbor/?solver=patches`. The [solver](patches.js) is an experiment inspired by [Unity’s GPC talk](https://www.youtube.com/watch?v=m15_Quyb4hw). It works with both Forward and Deferred and leaves the selected direct lighting and material shading in place.
 
-1. Pick a visible surface at one pixel per 2 × 2 block. Group receivers by world position, distance cascade and geometric normal. Fast and Fine provide 16,384 and 32,768 slots. Near the camera the cell width is 1/8 scene unit. Fine keeps smaller cells farther away. A randomized priority chooses one origin for each occupied key. Unused keys expire after 12 missed updates.
-2. Trace 1, 2 or 4 new hemisphere rays per patch per update in Game, Quality or Full. Cache up to 16 updates of intersections, albedo and directions. Relight these samples using current sunlight and the selected lamp visibility method. Once the camera settles, the default variant also reuses the active patch list.
-3. Store four spherical harmonic coefficients per color. **Filter patches** applies two five-tap passes guided by depth and surface normals. The final reconstruction weights neighboring patches for each surface and uses its mapped normal. Turning the filter off keeps the final upsampling step.
+The three textured scenes reconstruct receiver positions from depth and decode geometric normals from their [material buffers](deferred.js). Procedural scenes read world positions and triangle IDs from the [geometry buffer](geometry-buffer.js). Forward uses a smaller receiver pass with one sample per 2 × 2 block. The final image still uses four coverage samples per pixel. Ray hits use the same [triangle and material decoders](mesh-trace.js) as the path reference.
+
+1. Pick a visible surface at one pixel per 2 × 2 block. Group receivers by world position, distance cascade and geometric normal. Fast and Fine provide 16,384 and 32,768 slots. The finest cell spans 1/256 of the scene extent, or 0.125 units indoors and 0.375 in Citadel and Harbor. Fine keeps smaller cells farther away. A randomized priority chooses one origin for each occupied key. Unused keys expire after 12 missed updates.
+2. Trace 1, 2 or 4 hemisphere rays per batch in Game, Quality or Full. Keep up to 16 batches per patch. The default single-bounce solver accumulates an unfiltered sum of spherical harmonics. When only the camera moves, each patch adds its new samples to that sum. When lighting changes, the solver reevaluates its saved hits. A patch returning from offscreen also checks for edits it missed. Once the camera settles, the solver reuses the active patch list.
+3. Store four spherical harmonic coefficients per color. **Filter patches** applies a five-tap filter in each direction guided by depth and surface normals. A workgroup computes both directions for a 16 × 12 tile, sharing the intermediate results in local memory. The final reconstruction weights neighboring patches for each surface and uses its mapped normal. Turning the filter off keeps the final upsampling step.
 4. **Secondary patches** (`patchBounce=on`) lets a visible patch request a receiver at a previous ray hit. Offscreen patches can feed later bounces through the previous frame’s light. **Sample from lamps** (`patchLamps=on`) emits 32 paths per point lamp and samples 16 candidates per patch, with one connection visibility test. A distance weight divides the lamp contribution between the two sampling directions. Both options default off. Use `patchFilter=off` to inspect the unfiltered result.
 
-Small or thin surfaces can miss a receiver. Lighting can change as a surface changes distance level or a new patch fills. The character is outside the static tracing hierarchy. See the [measurements and reproduction commands](performance.md#surface-patches-in-alpine-river).
+For static procedural geometry with grid-based lighting, single-bounce patches use two batches on their first update. A scrambled Sobol sequence distributes sample directions, giving more weight to directions near the normal. For each front-facing hit the solver stores a UV coordinate in the existing direct lighting atlas. One filtered lookup gives current lamp irradiance, including shadows. Direct sunlight is evaluated at the actual intersection. Reverse-facing hits use world-space lighting because the atlas covers only the authored side. Mesh shadows, imported models, Harbor and the optional secondary and lamp sampling modes retain world-space hits throughout.
+
+Small or thin surfaces can miss a receiver. Lighting can change as a surface changes distance level or a new patch fills. The character is outside the tracing hierarchy. See the [measurements and reproduction commands](performance.md#surface-patches-in-alpine-river).
 
 ## Surface links
 

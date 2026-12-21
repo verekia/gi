@@ -1,12 +1,33 @@
 import { test } from 'node:test'
 import assert from 'node:assert/strict'
-import { FrameTiming, queriesPerFrame, updateMedian } from '../src/3d/frame-timing.js'
+import { scenes } from '../src/3d/routes.js'
+import { renderPath } from '../src/3d/geometry-buffer.js'
+import { formatDraw, FrameTiming, queriesPerFrame, updateMedian } from '../src/3d/frame-timing.js'
 import { createElement } from 'react'
 import { renderToStaticMarkup } from 'react-dom/server'
 import { SolverComparison, citadelBenchmarks, lampBenchmarks } from '../src/3d/SolverComparison'
 import { shadowScores } from '../src/3d/shadow-scores'
 import { shadowViews, lampFidelityView, lampTimingView } from './quality3d.js'
 import { lampMethods } from './benchmark3d.js'
+
+test('Every scene supports explicit renderer overrides and retains its original default', () => {
+  for (const scene of Object.keys(scenes)) {
+    assert.equal(renderPath(scene), scene === 'alpine-river' ? 'deferred' : 'forward')
+    for (const mode of ['forward', 'deferred']) assert.equal(renderPath(scene, mode), mode)
+  }
+  assert.throws(() => renderPath('room', 'unknown'), RangeError)
+})
+
+test('Draw attributes overlap once and adds both lighting and post intervals', () => {
+  const time = new FrameTiming({})
+  for (const detail of ['geometry', 'post', 'lighting', 'lighting', 'post']) time.pass('draw', detail)
+  const sample = time.read([0, 3, 2, 4, 3, 5, 4, 7, 3, 9].map(ms => BigInt(ms * 1e6)))
+  assert.equal(sample.draw, 9)
+  assert.equal(sample.geometry + sample.lighting + sample.post, sample.draw)
+  assert.equal(formatDraw(sample, true), 'Geometry 3.00 ms · Lighting 3.00 ms\nPost FX 3.00 ms')
+  assert.equal(formatDraw({ forward: 2, post: 0 }, false), 'Geometry + lighting 2.00 ms\nPost FX ≈0 ms')
+  assert.match(formatDraw({ lighting: 2, post: 1 }, true), /^Geometry cached/)
+})
 
 test('Independent timestamps count overlapping passes once within each category', () => {
   const time = new FrameTiming({}, 1)
@@ -121,6 +142,23 @@ test('Median update time excludes cache hits but keeps measured zeros', () => {
   const frames = [null, null, null, 2, 0, 4].map(gi => ({ gi }))
   assert.equal(updateMedian(frames, 'gi'), 2)
   assert.equal(updateMedian(frames.slice(0, 2), 'gi'), null)
+})
+
+test('Surface Patches appears once in the GI table with a measured Citadel timing and its source', () => {
+  const html = renderToStaticMarkup(createElement(SolverComparison))
+  assert.equal(html.match(/data-solver="patches"/g)?.length, 1)
+  const table = html.split('<table aria-labelledby="gi-comparison">')[1].split('</table>')[0]
+  const row = table
+    .split('<tr>')
+    .find(text => text.includes('data-solver="patches"'))
+    ?.split('</tr>')[0]
+  assert.ok(row)
+  assert.equal(row.match(/<td /g)?.length, 10)
+  assert.ok(row.includes('timing-gi-patches') && row.includes('https://www.youtube.com/watch?v=m15_Quyb4hw'))
+  assert.doesNotMatch(row, /Alpine river only|Experimental|Unavailable in Citadel/)
+  assert.match(row, /<strong>\d+<\/strong><small>\/100/)
+  const diagnostics = html.split('<table aria-label="Lighting errors in Citadel">')[1].split('</table>')[0]
+  assert.ok(diagnostics.includes('Surface Patches'))
 })
 
 test('Full frame timings stay in tooltips, including cached APV', () => {

@@ -9,8 +9,8 @@ function imported(scene) {
 }
 
 export function supportsGI(scene, solver) {
+  if (solver === 'patches') return true
   if (scene === 'harbor') return solver === 'surface'
-  if (solver === 'patches') return scene === 'alpine-river'
   if (solver === 'compact') return scene === 'citadel'
   if (solver === 'surface') return !imported(scene)
   return giIds.includes(solver)
@@ -24,7 +24,7 @@ export function shadowBudget(scene) {
 
 // Resolve bookmarks and unavailable methods before planning any GPU work.
 export function lightingDefaults(scene, solver) {
-  if (scene === 'harbor') return { gi: 'surface', direct: 'mesh' }
+  if (scene === 'harbor') return { gi: solver === 'patches' ? solver : 'surface', direct: 'mesh' }
   if (solver === 'hybrid') return { gi: 'sweep', direct: 'mesh' }
   if (solver === 'split') return { gi: 'cones', direct: scene === 'citadel' ? 'budget' : 'mesh' }
   const fallback = imported(scene) || solver === 'compact' ? 'cones' : 'sweep'

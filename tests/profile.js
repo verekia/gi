@@ -26,6 +26,7 @@ export async function profile(name, cases, count = 25) {
   if (!Object.hasOwn(scenes, name)) throw RangeError('Expected a scene name')
   const adapter = await navigator.gpu.requestAdapter({ powerPreference: 'high-performance' })
   const device = await adapter.requestDevice({ requiredFeatures: ['timestamp-query'] })
+  device.addEventListener('uncapturederror', e => console.error(e.error.message), { once: true })
   const canvas = document.createElement('canvas')
   canvas.style.cssText = 'position:absolute;left:-3000px;top:0;width:1280px;height:720px'
   document.body.append(canvas)
@@ -52,14 +53,17 @@ export async function profile(name, cases, count = 25) {
     if (!Number.isInteger(count) || count < 8 || count > 360) throw RangeError('Expected 8 to 360 frames')
     // WebGPU caps each query set at 4096 slots. Resolve a batch before
     // reusing it and read once after the full camera path.
-    const batch = Math.min(120, count)
+    const batch = Math.min(80, count)
     const querySet = device.createQuerySet({ type: 'timestamp', count: queriesPerFrame * batch })
     const size = queriesPerFrame * count * 8
     const resolve = device.createBuffer({ size, usage: GPUBufferUsage.QUERY_RESOLVE | GPUBufferUsage.COPY_SRC })
     const copy = device.createBuffer({ size: size + 8, usage: GPUBufferUsage.COPY_DST | GPUBufferUsage.MAP_READ })
     const rows = []
     for (const label of cases) {
-      const [motion, visibility = 'auto', solver, lampCount, extra] = label.split(':')
+      const [scenario, mode = 'auto', unused] = label.split('@')
+      if (unused !== undefined) throw RangeError('Invalid renderer suffix')
+      await renderer.setRenderMode(mode)
+      const [motion, visibility = 'auto', solver, lampCount, extra] = scenario.split(':')
       const day = motion.startsWith('day')
       const lamps = sceneLamps(name)
       const lightCount = day ? 0 : Number(lampCount ?? defaultCount(name))
@@ -162,7 +166,21 @@ export async function profile(name, cases, count = 25) {
         ...s.read(times.subarray(Math.floor((i + warmup) / batch) * batch * queriesPerFrame)),
         cpu: cpu[i + warmup],
       }))
-      const stages = ['frame', 'gi', 'lamps', 'lampShadows', 'sun', 'draw', 'cpu']
+      const stages = [
+        'frame',
+        'gi',
+        'lamps',
+        'lampShadows',
+        'sun',
+        'draw',
+        'geometry',
+        'depth',
+        'lighting',
+        'forward',
+        'post',
+        'character',
+        'cpu',
+      ]
       if (volume.patches) stages.push('Patch allocation', 'Patch tracing', 'Patch reconstruction')
       rows.push({
         name,

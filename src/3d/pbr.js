@@ -1,4 +1,5 @@
-import { terrainRecord, terrainLighting } from './deferred.js'
+import { landscapeFormats, modelFormats } from './geometry-buffer.js'
+import { modelRecord, terrainRecord, terrainLighting } from './deferred.js'
 import { surfaces } from './normals.js'
 import { surfaceView } from './occlusion.js'
 import { solarFlux, sunMaterial, skyBackground } from './sun.js'
@@ -258,12 +259,14 @@ ${separate ? direct(clustered) : ''}
             targets: store
               ? [{ format: 'rgba32uint' }]
               : terrain === 'recordTerrain'
-                ? [{ format: 'rgba16uint' }, { format: 'r32float' }]
-                : depth
-                  ? []
-                  : record
-                    ? [{ format: 'rgba16float' }, { format: 'rgba8unorm' }]
-                    : [{ format: 'rgba16float' }],
+                ? landscapeFormats.map(format => ({ format }))
+                : terrain === 'recordModel'
+                  ? modelFormats.map(format => ({ format }))
+                  : depth
+                    ? []
+                    : record
+                      ? [{ format: 'rgba16float' }, { format: 'rgba8unorm' }]
+                      : [{ format: 'rgba16float' }],
           },
       depthStencil: store
         ? undefined
@@ -301,16 +304,35 @@ ${separate ? direct(clustered) : ''}
     depth,
     sun,
     cameraDepth,
+    async prepareModelDeferred(key, shared, lighting, patches = false) {
+      const shader = code(true, lighting, shared, false, false, patches) + (lighting ? '' : surfaces)
+      const [solid, cutout, deferred, forward, opaqueForward] = await Promise.all([
+        this.recordSolid ?? make(cameraView + surfaces + modelRecord(readMaterial(true)), '', 'recordModel'),
+        this.recordModel ?? make(cameraView + surfaces + modelRecord(readMaterial(false)), '', 'recordModel'),
+        make(shader + terrainLighting(false, true), '', 'lightTerrain'),
+        patches && make(shader),
+        patches && make(code(true, lighting, shared, false, true, true)),
+      ])
+      this.recordSolid = solid
+      this.recordModel = cutout
+      this[key] = deferred
+      if (patches) {
+        this['forward' + key] = forward
+        opaque.set(forward, opaqueForward)
+      }
+    },
     async prepareTerrain(key, shared, lighting, patches = false) {
       const baked = shared ? 'staticGrid' : 'staticMesh'
       const shader = code(true, lighting, shared, true, false, patches) + (lighting ? '' : surfaces)
-      const [record, relight, cache] = await Promise.all([
+      const [record, relight, cache, forward] = await Promise.all([
         this.terrain ?? make(cameraView + surfaces + terrainRecord, '', 'recordTerrain'),
         this[key] ?? make(shader + terrainLighting(false), '', 'lightTerrain'),
         this[baked] ?? make(shader + terrainLighting(true), '', 'storeTerrain'),
+        make(shader),
       ])
       this.terrain = record
       this[key] = relight
+      this['forward' + key] = forward
       this[baked] = cache
     },
     async prepareGrid() {

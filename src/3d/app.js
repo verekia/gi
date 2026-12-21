@@ -1,6 +1,6 @@
 import { updatePipeline } from './guide.js'
 import { displayPlan } from './display.js'
-import { FrameTiming, queriesPerFrame, formatGpuTime, formatLampShadows } from './frame-timing.js'
+import { formatDraw, FrameTiming, queriesPerFrame, formatGpuTime, formatLampShadows } from './frame-timing.js'
 import { sunlight, daylightPresets, rayPresets } from './sun.js'
 import { sceneFromURL, sceneURL, scenes } from './routes.js'
 import { models, loadModel, moveModelLight } from './models.js'
@@ -41,7 +41,9 @@ const planForControls = () =>
     budget: +budget.value,
     adaptive: $('#priority').value === 'adaptive',
   })
+const renderMode = $('#renderer')
 const initialControls = [
+  renderMode,
   reflections,
   budget,
   $('#priority'),
@@ -331,6 +333,13 @@ function fail(error) {
   console.error(error)
 }
 
+const usesDeferred = () => renderer.deferred && $('#view').value !== '2'
+function resetTimings() {
+  lastGpuSample = undefined
+  $('#cost').value = (usesDeferred() ? 'Deferred' : 'Forward') + (timer ? '' : ' · GPU timing unavailable')
+  $('#breakdown').value = ''
+}
+
 // Query a single frame at a time. The CPU never waits for this readback.
 function gpuTimer() {
   const querySet = device.createQuerySet({ type: 'timestamp', count: queriesPerFrame })
@@ -340,6 +349,7 @@ function gpuTimer() {
   let pending = false,
     last = -Infinity,
     revision,
+    deferred,
     skipped = false
   return {
     start(time, relight) {
@@ -352,6 +362,7 @@ function gpuTimer() {
       last = time
       pending = true
       revision = buildId
+      deferred = usesDeferred()
       return new FrameTiming(querySet)
     },
     end(encoder) {
@@ -361,7 +372,7 @@ function gpuTimer() {
     async read(volume, timing) {
       try {
         await copy.mapAsync(GPUMapMode.READ)
-        if (solver !== volume || revision !== buildId) return
+        if (solver !== volume || revision !== buildId || deferred !== usesDeferred()) return
         const sample = timing.read(new BigUint64Array(copy.getMappedRange()))
         const { gi, lamps, lampShadows, draw, frame: frameMs } = sample
         lastGpuSample = sample
@@ -374,7 +385,7 @@ function gpuTimer() {
                 ? 'Surface'
                 : volume.n + '³'
         const label = volume.baked && gi !== null ? (volume.fileKey !== undefined ? 'Resolve' : 'Bake') : 'GI'
-        $('#cost').value = grid + ' · ' + frameMs.toFixed(1) + ' ms frame'
+        $('#cost').value = (deferred ? 'Deferred' : 'Forward') + ' · ' + grid + ' · ' + frameMs.toFixed(1) + ' ms frame'
         const lampTime = lights.length ? formatGpuTime(lamps) : 'off'
         const shadowTime = lights.length ? formatLampShadows(lampShadows, sources.direct.method) : 'off'
         $('#breakdown').value =
@@ -386,11 +397,16 @@ function gpuTimer() {
           '\nLamps ' +
           lampTime +
           ' · Lamp shadows ' +
-          shadowTime
+          shadowTime +
+          '\n' +
+          formatDraw(sample, deferred)
       } finally {
         copy.unmap()
         pending = false
-        if (skipped && !animating() && !solver.baked) redraw(true)
+        if (!loading && !animating()) {
+          if (revision !== buildId || deferred !== usesDeferred()) redraw()
+          else if (skipped && !solver.baked) redraw(true)
+        }
       }
     },
   }
@@ -987,11 +1003,6 @@ async function build(reset) {
     (scene?.blockerSize ?? 0) !== blockerSize ||
     (image && !!scene?.cells !== plan.independentFill)
   const next = updateTransport(solver, device, renderer, kernels, renderer.imageKernels, n, config)
-  lastGpuSample = undefined
-  if (timer || next !== solver) {
-    $('#cost').value = patchMode() ? 'Patches' : n + (image ? ' slices' : '³ grid')
-    $('#breakdown').value = ''
-  }
   solver = next
   if (reset || resize) {
     scene = model ? model.scene(n, image, blockerSize) : buildScene(name, n, image, blockerSize, plan.independentFill)
@@ -999,6 +1010,7 @@ async function build(reset) {
     if (+sun.value || harbor()) scene.sun = currentSun(name)
   }
   bindLighting(renderer, sources, scene, solver, plan, kernels, mode.value, preset)
+  resetTimings()
   if (solver.surface)
     $('#memory').value =
       solver.surface.count.toLocaleString() + ' samples · ' + (solver.surface.bytes / 1048576).toFixed(1) + ' MiB cache'
@@ -1022,7 +1034,7 @@ function updatePercent(bar) {
 
 let aoRequest = 0
 async function syncOcclusion() {
-  referenceButton.disabled = $('#view').value === '2'
+  renderMode.disabled = referenceButton.disabled = $('#view').value === '2'
   const request = ++aoRequest
   const ao = $('#ao'),
     status = $('#aoStatus'),
@@ -1365,7 +1377,24 @@ function interaction() {
       build(false).catch(fail)
     })
   }
+  renderMode.addEventListener('change', async () => {
+    if (capture) leaveReference()
+    const revision = ++buildId
+    $('main').inert = true
+    try {
+      await renderer.setRenderMode(renderMode.value)
+      if (revision !== buildId) return
+      resetTimings()
+      previous = performance.now()
+      redraw()
+    } catch (error) {
+      fail(error)
+    } finally {
+      if (revision === buildId) $('main').inert = false
+    }
+  })
   $('#view').addEventListener('change', () => {
+    resetTimings()
     samplingControls()
     syncOcclusion()
   })
@@ -1421,6 +1450,7 @@ async function init() {
     LightPass.create(device),
     Renderer.create(device, canvas, preview),
   ])
+  await renderer.setRenderMode(renderMode.value)
   await changeScene(true)
   interaction()
   $('main').inert = false

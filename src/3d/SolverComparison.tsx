@@ -4,6 +4,7 @@ import { shadowScores } from './shadow-scores'
 import { giNames, lampNames } from './methods'
 
 const sources = {
+  'GPC 2026 talk': 'https://www.youtube.com/watch?v=m15_Quyb4hw',
   'Radiance sweeping': 'https://jason.today/src-explainer',
   'Discrete ordinates': 'https://diglib.eg.org/bitstreams/ea50d01a-aee8-49f0-98ea-e3507eee38d6/download#page=2',
   'Voxel cone tracing (VCT)':
@@ -71,28 +72,36 @@ export const giMethods = [
     weakness: 'Longer setup. Citadel only.',
     sources: ['Illumination composition', 'Stratified resampling'],
   },
+  {
+    id: 'patches',
+    name: giNames.patches,
+    strength: 'Reuses ray hits as the camera moves.',
+    weakness: 'New patches need time to converge.',
+    sources: ['GPC 2026 talk'],
+  },
 ] as const
 
 // Citadel, Game, shared grid, 128 lamps. Each row uses the same direct pass.
 // Ranges cover four run medians, rotating the starting solver each time.
 export const citadelBenchmarks = {
-  sweep: { gi: 1.18, giRange: [1.11, 1.18], ms: 2.42, range: [2.42, 2.42], ram: 12.78, vram: 35.34 },
-  cones: { gi: 0.36, giRange: [0.33, 0.39], ms: 1.64, range: [1.64, 1.64], ram: 12.78, vram: 29.62 },
-  sh: { gi: 0.2, giRange: [0.2, 0.2], ms: 1.44, range: [1.44, 1.44], ram: 12.78, vram: 27.35 },
+  sweep: { gi: 1.21, giRange: [1.18, 1.31], ms: 2.69, range: [2.62, 2.88], ram: 12.78, vram: 35.34 },
+  cones: { gi: 0.49, giRange: [0.46, 0.52], ms: 2, range: [1.9, 2.03], ram: 12.78, vram: 29.62 },
+  sh: { gi: 0.2, giRange: [0.2, 0.2], ms: 1.64, range: [1.57, 1.7], ram: 12.78, vram: 27.35 },
   apv: {
     gi: null,
     giRange: undefined,
-    ms: 0.52,
-    range: [0.52, 0.72],
+    ms: 0.59,
+    range: [0.59, 0.59],
     ram: 12.78,
     vram: 24.04,
-    firstFrame: 1.57,
+    firstFrame: 1.84,
     download: 159276,
   },
-  links: { gi: 0.13, giRange: [0.13, 0.13], ms: 1.38, range: [1.38, 1.38], ram: 12.78, vram: 29.96 },
-  image: { gi: 1.57, giRange: [1.57, 1.84], ms: 2.82, range: [2.82, 3.21], ram: 6.8, vram: 25.11 },
-  surface: { gi: 0.13, giRange: [0.13, 0.13], ms: 1.38, range: [1.38, 1.38], ram: 12.78, vram: 29.11 },
-  compact: { gi: 0.13, giRange: [0.13, 0.13], ms: 1.38, range: [1.38, 1.38], ram: 12.78, vram: 29.11 },
+  links: { gi: 0.13, giRange: [0.13, 0.2], ms: 1.64, range: [1.57, 1.64], ram: 12.78, vram: 29.96 },
+  image: { gi: 1.77, giRange: [1.7, 1.84], ms: 3.34, range: [3.28, 3.74], ram: 6.8, vram: 25.11 },
+  surface: { gi: 0.13, giRange: [0.13, 0.13], ms: 1.51, range: [1.51, 1.57], ram: 12.78, vram: 29.11 },
+  compact: { gi: 0.13, giRange: [0.13, 0.13], ms: 1.54, range: [1.51, 1.57], ram: 12.78, vram: 29.11 },
+  patches: { gi: 0.66, giRange: [0.59, 0.66], ms: 2.29, range: [2.23, 2.29], ram: 12.78, vram: 51.59 },
 } as const
 
 // Sweep RC for timing. Direct-only RGB SSIM with bounce disabled.
@@ -156,6 +165,7 @@ const fidelity: Record<(typeof giMethods)[number]['id'], [number, number, number
   image: [85.44, 85.63, 81.53],
   surface: [88.19, 87.56, 84.8],
   compact: [88.25, 87.72, 85.36],
+  patches: [86.07, 84.56, 80.58],
 }
 
 function Fidelity({
@@ -288,6 +298,7 @@ const errors: Record<(typeof giMethods)[number]['id'], [number, number | null, n
   image: [41.67, 1.41, 7.82],
   surface: [12.31, 1.41, 7.25],
   compact: [11.5, 1.4, 7.23],
+  patches: [16.97, 1.54, 8.66],
 }
 
 function LightingErrors() {
@@ -420,6 +431,18 @@ function LampComparison() {
   )
 }
 
+function CitadelMetrics({ id }: { id: (typeof giMethods)[number]['id'] }) {
+  const { gi, giRange, ms, range, ram, vram } = citadelBenchmarks[id]
+  return (
+    <>
+      <Fidelity views={fidelity[id]} />
+      <Timing id={id} topic="gi" value={gi} range={giRange} frame={ms} frameRange={range} />
+      <Metric topic="ram" value={ram} />
+      <Metric topic="vram" value={vram} />
+    </>
+  )
+}
+
 export function SolverComparison() {
   return (
     <dialog className="guide comparison" id="comparison" aria-labelledby="comparison-title">
@@ -446,15 +469,6 @@ export function SolverComparison() {
         <br />
         <strong>GI time</strong> covers the bounce update. Hover over or tap a timing for the full frame, including
         Shared grid lamp shadows, drawing and post-processing.
-      </p>
-      <p className="feature-key">
-        <button type="button" data-solver="patches">
-          {giNames.patches}
-        </button>{' '}
-        · Experimental, Alpine river only. Traces rays from visible surfaces and reuses lighting across camera moves.{' '}
-        <a href="https://www.youtube.com/watch?v=m15_Quyb4hw" target="_blank" rel="noreferrer">
-          GPC 2026 talk ↗
-        </a>
       </p>
       <table aria-labelledby="gi-comparison">
         <caption>
@@ -495,41 +509,35 @@ export function SolverComparison() {
           </tr>
         </thead>
         <tbody>
-          {giMethods.map(solver => {
-            const { gi, giRange, ms, range, ram, vram } = citadelBenchmarks[solver.id]
-            return (
-              <tr key={solver.id}>
-                <th scope="row">
-                  <button type="button" data-solver={solver.id}>
-                    {solver.name}
-                  </button>
-                </th>
-                <Fidelity views={fidelity[solver.id]} />
-                <Timing id={solver.id} topic="gi" value={gi} range={giRange} frame={ms} frameRange={range} />
-                <Metric topic="ram" value={ram} />
-                <Metric topic="vram" value={vram} />
-                <Metric topic="file" value={solver.id === 'apv' ? citadelBenchmarks.apv.download / 1024 : 0} />
-                <Feature label="Moving lamps" enabled={solver.id !== 'apv'} />
-                <Feature
-                  label="Offscreen bounce"
-                  enabled={solver.id === 'image' ? 'partial' : true}
-                  detail={solver.id === 'image' ? 'Edges only' : undefined}
-                  description={
-                    solver.id === 'image' ? 'Optional bounce from a 16-pixel margin outside the frame' : undefined
-                  }
-                />
-                <td className="strength">{solver.strength}</td>
-                <td className="weakness">{solver.weakness}</td>
-                <td className="references">
-                  {solver.sources.map(source => (
-                    <a key={source} href={sources[source]} target="_blank" rel="noopener noreferrer">
-                      {source}
-                    </a>
-                  ))}
-                </td>
-              </tr>
-            )
-          })}
+          {giMethods.map(solver => (
+            <tr key={solver.id}>
+              <th scope="row">
+                <button type="button" data-solver={solver.id}>
+                  {solver.name}
+                </button>
+              </th>
+              <CitadelMetrics id={solver.id} />
+              <Metric topic="file" value={solver.id === 'apv' ? citadelBenchmarks.apv.download / 1024 : 0} />
+              <Feature label="Moving lamps" enabled={solver.id !== 'apv'} />
+              <Feature
+                label="Offscreen bounce"
+                enabled={solver.id === 'image' ? 'partial' : true}
+                detail={solver.id === 'image' ? 'Edges only' : undefined}
+                description={
+                  solver.id === 'image' ? 'Optional bounce from a 16-pixel margin outside the frame' : undefined
+                }
+              />
+              <td className="strength">{solver.strength}</td>
+              <td className="weakness">{solver.weakness}</td>
+              <td className="references">
+                {solver.sources.map(source => (
+                  <a key={source} href={sources[source]} target="_blank" rel="noopener noreferrer">
+                    {source}
+                  </a>
+                ))}
+              </td>
+            </tr>
+          ))}
         </tbody>
       </table>
       <p className="bake-note">
@@ -543,7 +551,8 @@ export function SolverComparison() {
         <p>
           <strong>GI fidelity</strong> uses three Citadel views with 128 fixed lamps and one diffuse bounce.{' '}
           <strong>Shadow fidelity</strong> turns off bounce and averages three views per scene across four scenes. Each
-          view gets equal weight. Selecting a scene or view changes only the lamp scores.
+          view gets equal weight. The GI test uses the first frame, before Surface Patches has accumulated its history.
+          Selecting a scene or view changes only the lamp scores.
         </p>
         <p>
           <strong>Shadow edges</strong> focuses on places where the traced image changes sharply when a surface blocks a
@@ -594,7 +603,8 @@ export function SolverComparison() {
         <p>
           One bounce, Smooth bloom, AO and sun off. Daylight adds a shared shadow map of about 16 MiB. Download sizes
           cover the default baked lighting for this scene. APV file transfer and decoding are excluded from GPU times.
-          Image sweep uses a 512 × 288 bounce image. Surface cache and Compact GI update every frame.
+          Image sweep uses a 512 × 288 bounce image. Surface cache and Compact GI update every frame. Surface Patches
+          starts each patch with two rays and adds one per update up to 16. Draw includes the receiver pass.
         </p>
         <p>
           RAM counts the lighting data held in CPU typed arrays. VRAM estimates GPU lighting buffers and textures. Both

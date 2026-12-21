@@ -3,10 +3,12 @@ import { landscape } from './alpine-river.js'
 import { HikerDraw, hikerShadow } from './hiker.js'
 import { LightShafts, rayShader } from './rays.js'
 import { SunMap, sunPipeline, sunMaterial, skyBackground } from './sun.js'
+import { patchLighting } from './patches.js'
 import { requiredCache, bindTransport } from './lighting.js'
 import { surfacePipelines } from './surface-bounce.js'
 import { probePipelines } from './probes.js'
-import { TerrainBuffer, terrainKey } from './deferred.js'
+import { FaceBuffer, faceRecord, faceFormats, faceLighting, renderPath } from './geometry-buffer.js'
+import { drawModel, prepareLandscape, TerrainBuffer, terrainKey } from './deferred.js'
 import { materialPipelines } from './pbr.js'
 import { modelLinkPipelines } from './model-links.js'
 import { linkPipelines } from './links.js'
@@ -61,11 +63,19 @@ fn directFill(p:vec3f, n:vec3f) -> vec3f {
 }`
 const lampTerm = (separate, cached) =>
   cached ? 'textureSampleLevel(directMap,linearSampler,i.chart,0).rgb' : separate ? 'direct(i.world,n)' : 'vec3f(0)'
-const geometry = (image, separate = false, cached = false, sparse = false, shared = false, fill = false) =>
+const geometry = (
+  image,
+  separate = false,
+  cached = false,
+  sparse = false,
+  shared = false,
+  fill = false,
+  patches = false,
+) =>
   lightTypes +
   `
 ${surfaceView}
-${image ? '' : '@group(0) @binding(1) var light:texture_3d<f32>;'}
+${image || patches ? '' : '@group(0) @binding(1) var light:texture_3d<f32>;'}
 @group(0) @binding(2) var linearSampler:sampler;
 @group(0) @binding(3) var<uniform> sources:Sources;
 struct Vertex {
@@ -104,9 +114,9 @@ fn project(pos:vec3f, normal:vec3f, m:vec3f, index:u32) -> Vertex {
     (z-v.clipNear)*160.0/(160.-v.clipNear),z);
   return Vertex(clip,p,normal,color,vec2f(0)${cached ? ',vec2f(0)' : ''}${sparse ? ',vec2f(0)' : ''});
 }
-${image ? imageLighting : volumeLighting}
+${image ? imageLighting : patches ? patchLighting : volumeLighting}
 ${fill ? fillLighting(fill) : ''}
-${cached ? cachedLighting : shared ? sharedLighting : separate ? directLighting : ''}
+${cached ? cachedLighting() : shared ? sharedLighting : separate ? directLighting : ''}
 ${sparse ? '@group(0) @binding(' + (cached ? 7 : 9) + ') var bounceMap:texture_2d<f32>; @group(0) @binding(8) var<storage,read> receiverUV:array<vec2f>;' : ''}
 ${sunMaterial}
 fn hash(p:vec3f) -> f32 {
@@ -115,13 +125,16 @@ fn hash(p:vec3f) -> f32 {
   return fract((q.x+q.y)*q.z);
 }
 @group(0) @binding(4) var visibility:texture_2d<f32>;
-@fragment fn mappedMaterial(i:Vertex) -> @location(0) vec4f {
-  let open = textureSampleLevel(visibility,linearSampler,i.uv,0).r;
+fn meshContact(uv:vec2f)->f32 {
+  let open = textureSampleLevel(visibility,linearSampler,uv,0).r;
   // Preserve the original 0–100% response. Above 100% blend toward
   // squared visibility so even fully occluded corners stay nonnegative.
   let strength=clamp(v.contact.x,0.,2.);
   let first=1.-min(strength,1.)*(1.-open);
-  return shade(i,first*(1.-max(strength-1.,0.)*(1.-open)));
+  return first*(1.-max(strength-1.,0.)*(1.-open));
+}
+@fragment fn mappedMaterial(i:Vertex) -> @location(0) vec4f {
+  return shade(i,meshContact(i.uv));
 }
 @fragment fn material(i:Vertex) -> @location(0) vec4f {
   return shade(i,1);
@@ -139,7 +152,10 @@ fn shade(i:Vertex, ambient:f32) -> vec4f {
       ? `let sample = imageSample(i.world,n,i.clip.xy);
   let indirect = sample.rgb;
   let contact = ambient*sample.a;`
-      : `${sparse ? 'let bounce=textureSampleLevel(bounceMap,linearSampler,i.bounceUV,0);' : ''}
+      : patches
+        ? `let indirect=patchSample(i.world,n,n,i.clip.xy);
+  let contact=ambient;`
+        : `${sparse ? 'let bounce=textureSampleLevel(bounceMap,linearSampler,i.bounceUV,0);' : ''}
   let field = lighting(i.world,n)/3.14159265;
   let indirect = ${sparse ? 'bounce.rgb' : 'field'};
   let contact = ambient;`
@@ -353,6 +369,74 @@ export function camera(yaw, pitch, distance, aspect, target = [16, 7.3, 16]) {
 
 export class Renderer {
   skyFill = 1
+  renderMode = 'auto'
+  facePipelines = new Map()
+
+  get deferred() {
+    return renderPath(this.scene.name ?? this.scene.model?.name, this.renderMode) === 'deferred'
+  }
+
+  // Only the final draw bindings change. Keep the scene, transport
+  // history, light animation, and current camera intact across switches.
+  async setRenderMode(mode) {
+    const model = this.scene?.model
+    if (renderPath(this.scene?.name, mode) === 'deferred' && model && model.name !== 'alpine-river') {
+      const key = terrainKey(this.image, this.shadows.shared, this.patches, true)
+      if (!this.materials[key])
+        await this.materials.prepareModelDeferred(key, this.shadows.shared, this.image ? imageLighting : null)
+    }
+    this.renderMode = mode
+    if (this.resources) this.bindLighting(this.resources[1])
+  }
+
+  bindFaces(mapped) {
+    const cache = this.shadows?.cache
+    const cached = !!cache && !this.shadows.environment
+    const sparse = this.shadows?.cacheLayout === 'receivers'
+    const shared = !!this.shadows?.shared && !cached
+    const fill = this.fillDraw ? (this.sources.fill.order === 2 ? 0.4 : 0.6) : 0
+    const deferred = this.deferred
+    const key = [!!this.image, !!this.shadows, cached, sparse, shared, fill, !!mapped, !!this.patches, deferred].join()
+    let pipeline = this.facePipelines.get(key)
+    if (!pipeline) {
+      const code =
+        geometry(!!this.image, !!this.shadows, cached, sparse, shared, fill, !!this.patches) +
+        (deferred ? faceLighting(cached, sparse, mapped) : '')
+      const module = this.device.createShaderModule({ code })
+      pipeline = this.device.createRenderPipeline({
+        label: deferred ? 'Deferred face lighting' : 'Forward patch lighting',
+        layout: 'auto',
+        vertex: deferred
+          ? { module, entryPoint: 'triangle' }
+          : { module, entryPoint: mapped ? 'mapped' : 'vertex', buffers: mapped ? this.uvBuffers : this.meshBuffers },
+        fragment: {
+          module,
+          entryPoint: deferred ? 'lightFaces' : mapped ? 'mappedMaterial' : 'material',
+          targets: [{ format: 'rgba16float' }],
+        },
+        depthStencil: { format: 'depth24plus', depthWriteEnabled: true, depthCompare: 'less' },
+        multisample: { count: 4 },
+      })
+      this.facePipelines.set(key, pipeline)
+    }
+    const inputs = [
+      ...this.resources,
+      mapped ? this.map.texture.createView() : null,
+      ...(cache ? this.cacheResources : this.extras),
+    ]
+    if (this.patches) {
+      inputs[1] = this.patches.output
+      if (!mapped && !cached && !fill) inputs[2] = null
+    }
+    if (deferred) {
+      this.faces.views.forEach((view, index) => (inputs[19 + index] = view))
+      inputs[22] = { buffer: this.mesh }
+      if (mapped) inputs[23] = { buffer: this.map.uv }
+    }
+    this.faceGroup = this.bindScene(pipeline, ...inputs)
+    this.faceDraw = pipeline
+    this.faceMapped = mapped
+  }
 
   static async create(device, canvas, previewCanvas) {
     const renderer = new Renderer()
@@ -394,6 +478,31 @@ export class Renderer {
         depthStencil: { format: 'depth24plus', depthWriteEnabled: true, depthCompare: 'less' },
         multisample: { count: 4 },
       })
+    renderer.prepareFaces = () => {
+      if (renderer.recordFaces) return
+      const faceModule = device.createShaderModule({
+        code: lightTypes + surfaceView + '@group(0) @binding(3) var<uniform> sources:Sources;' + faceRecord,
+      })
+      const record = half =>
+        device.createRenderPipeline({
+          layout: 'auto',
+          vertex: {
+            module: faceModule,
+            entryPoint: 'projectFace',
+            buffers: meshBuffers,
+            constants: { receiversOnly: +half },
+          },
+          fragment: {
+            module: faceModule,
+            entryPoint: half ? 'recordReceiver' : 'recordFace',
+            targets: (half ? ['rgba32uint'] : faceFormats).map(target => ({ format: target })),
+          },
+          depthStencil: { format: 'depth24plus', depthCompare: 'less', depthWriteEnabled: true },
+          multisample: { count: half ? 1 : 4 },
+        })
+      renderer.recordFaces = record(false)
+      renderer.recordReceivers = record(true)
+    }
     renderer.draw = await pipeline('vertex', 'material', meshBuffers)
     renderer.sunDepth = await sunPipeline(device, lightTypes)
     renderer.sunSampler = device.createSampler({ compare: 'less-equal', magFilter: 'linear', minFilter: 'linear' })
@@ -401,6 +510,8 @@ export class Renderer {
       ...meshBuffers,
       { arrayStride: 8, attributes: [{ shaderLocation: 3, offset: 0, format: 'float32x2' }] },
     ]
+    renderer.meshBuffers = meshBuffers
+    renderer.uvBuffers = uvBuffers
     renderer.createMapped = () => pipeline('mapped', 'mappedMaterial', uvBuffers)
     renderer.prepareDirect = async () => {
       if (renderer.directDraw) return
@@ -570,13 +681,17 @@ export class Renderer {
         })
         .createView())
     // Reuse a bound array for the unused slot on models without an AO map.
-    if (pipeline === this.modelDraw && this.terrain) {
-      if (this.patches) {
-        resources[1] = this.patches.output
-        resources[2] = null
-      }
+    if ((pipeline === this.modelDraw || pipeline === this.solidDraw) && this.patches) {
+      resources[1] = this.patches.output
+      resources[2] = null
+    }
+    if (pipeline === this.modelDraw && this.terrain && this.deferred) {
       resources[19] = this.terrain.views[0]
       resources[20] = this.terrain.views[1]
+      if (!this.terrain.landscape) {
+        resources[22] = this.terrain.views[2]
+        return this.bind(pipeline, ...resources)
+      }
       this.emptyStatic ??= this.device
         .createTexture({
           size: [1, 1],
@@ -596,7 +711,7 @@ export class Renderer {
   upload(data) {
     const buf = this.device.createBuffer({
       size: data.byteLength,
-      usage: GPUBufferUsage.VERTEX | GPUBufferUsage.COPY_DST,
+      usage: GPUBufferUsage.VERTEX | GPUBufferUsage.COPY_DST | GPUBufferUsage.STORAGE,
       mappedAtCreation: true,
     })
     new Float32Array(buf.getMappedRange()).set(data)
@@ -636,6 +751,8 @@ export class Renderer {
       this.terrain.destroy()
       this.terrain = null
     }
+    this.faces?.destroy()
+    this.faces = null
     if (this.scene !== scene) {
       this.mesh?.destroy()
       this.voxels?.destroy()
@@ -688,6 +805,20 @@ export class Renderer {
     this.staticFrame = null
     this.relightGroup = null
     this.resources = [{ buffer: this.options }, view, this.sampler, { buffer: this.sources.lights }]
+    this.patches?.resize(this.canvas)
+    if (!this.scene.model && (this.deferred || this.patches)) {
+      this.prepareFaces()
+      if (this.faces && this.faces.half === this.deferred) {
+        this.faces.destroy()
+        this.faces = null
+        this.patches.reset = true
+      }
+      this.faces ??= new FaceBuffer(this)
+    } else if (this.faces) {
+      this.faces.destroy()
+      this.faces = null
+    }
+    this.faceGroup = null
     const shared = this.shadows?.shared
     this.activeDraw = shared
       ? this.image
@@ -715,17 +846,17 @@ export class Renderer {
           : this.shadows
             ? 'shadowed'
             : 'draw'
-      const deferred =
-        this.scene.model.name === 'alpine-river' &&
-        this.shadows &&
-        this.materials[terrainKey(this.image, this.shadows.shared, this.patches)]
-      this.patches?.resize(this.canvas)
-      if (deferred) this.terrain ??= new TerrainBuffer(this, this.scene.model)
+      const alpine = this.scene.model.name === 'alpine-river'
+      if (alpine) prepareLandscape(this.device, this.scene.model)
+      const key = terrainKey(this.image, shared, this.patches, !alpine)
+      const deferred = this.deferred && this.materials[key]
+      if (deferred || this.patches) this.terrain ??= new TerrainBuffer(this, this.scene.model)
       else if (this.terrain) {
         this.terrain.destroy()
         this.terrain = null
       }
-      this.modelDraw = deferred || this.materials[material]
+      const forward = this.materials['forward' + key]
+      this.modelDraw = deferred || forward || this.materials[material]
       const visibility = this.shadows?.resources ?? []
       const materialGroup = pipeline =>
         this.bindScene(
@@ -734,8 +865,8 @@ export class Renderer {
           null,
           visibility[0],
           visibility[1],
-          this.terrain ? visibility[2] : null,
-          ...(this.terrain ? [] : maps),
+          alpine && forward ? visibility[2] : null,
+          ...(deferred ? [] : maps),
         )
       this.modelGroup = materialGroup(this.modelDraw)
       if (this.terrain) this.terrain.staticKey = null
@@ -838,6 +969,8 @@ export class Renderer {
       this.targets.push(t)
       return t
     }
+    this.faces?.destroy()
+    this.faces = null
     this.terrain?.destroy()
     this.terrain = null
     this.msaa = texture('rgba16float', 4).createView()
@@ -955,8 +1088,14 @@ export class Renderer {
       if (this.image.encode(encoder, this.mesh, uniforms, bounce, contacts, timing, stamp)) this.staticFrame = null
     }
     const draw = this.activeDraw
-    let drawTime = timing?.pass('draw')
+    // Span all post passes with one timestamp pair. The early AO
+    // pass has its own interval because it runs before shading.
+    let postTime
     const post = (target, pipeline, group, timestampWrites, loadOp = 'clear') => {
+      if (timing && !timestampWrites && !postTime) {
+        postTime = timing.pass('draw', 'post')
+        timestampWrites = { querySet: postTime.querySet, beginningOfPassWriteIndex: postTime.beginningOfPassWriteIndex }
+      }
       const pass = encoder.beginRenderPass({
         timestampWrites,
         colorAttachments: [{ view: target, clearValue: [0, 0, 0, 0], loadOp, storeOp: 'store' }],
@@ -965,10 +1104,6 @@ export class Renderer {
       pass.setBindGroup(0, group)
       pass.draw(3)
       pass.end()
-    }
-    let start = drawTime && {
-      querySet: drawTime.querySet,
-      beginningOfPassWriteIndex: drawTime.beginningOfPassWriteIndex,
     }
     // With only the river in motion we can reuse the shaded HDR frame,
     // depth, occlusion and bloom. The final pass still animates reflections.
@@ -981,22 +1116,20 @@ export class Renderer {
       pose === this.staticPose &&
       uniforms.every((value, i) => value === this.staticFrame[i])
     ) {
-      post(this.context.getCurrentTexture().createView(), this.compose, this.final, drawTime)
+      post(this.context.getCurrentTexture().createView(), this.compose, this.final, timing?.pass('draw', 'post'))
       return
     }
     this.staticFrame = staticView ? uniforms : null
     this.staticPose = pose
-    const deferred = this.terrain && settings[2] !== 2
+    const buffer = settings[2] !== 2 && (this.faces ?? this.terrain)
+    const deferred = !!buffer && this.deferred
+    // Forward Surface Patches still needs a visibility pass to find
+    // receivers. Its final material lighting runs on the triangles.
     const recorded =
-      deferred && this.terrain.record(encoder, this.depth, view, uniforms[25], patchUpdate ? drawTime : start, earlyAO)
-    if (deferred && patchUpdate) {
-      this.patches.encode(encoder, this, timing)
-      // End the material timer before GI and restart Draw for shading.
-      if (recorded && timing) {
-        drawTime = timing.pass('draw')
-        start = { querySet: drawTime.querySet, beginningOfPassWriteIndex: drawTime.beginningOfPassWriteIndex }
-      }
-    }
+      buffer &&
+      (deferred || patchUpdate || earlyAO) &&
+      buffer.record(encoder, this.depth, view, uniforms[25], timing, earlyAO, this.mesh, this.scene.motion)
+    if (buffer && patchUpdate) this.patches.encode(encoder, this, timing)
     const runEarlyAO = earlyAO && (!deferred || recorded)
     // Image-space Horizon AO may attenuate direct light differently
     // at each sample. Leave that combination on the fused shader.
@@ -1006,18 +1139,26 @@ export class Renderer {
       landscapeView &&
       this.sources.data[0] > 0 &&
       !(this.image && imageOptions.contacts && !indirectAO)
-    const builtDirect = cachedDirect && this.terrain.prepareStatic(this, encoder, start, settings[1])
+    if (cachedDirect) this.terrain.prepareStatic(this, encoder, timing, settings[1])
     if (cachedDirect && !this.relightGroup) {
       const inputs = [...this.resources, null, ...this.shadows.resources]
       inputs[21] = this.terrain.directView
       this.relightGroup = this.bindScene(this.modelDraw, ...inputs)
     }
     if (runEarlyAO) {
-      if (!deferred) this.depthPrepass(encoder, settings[2] !== 2 && this.scene.model, settings[2] === 2, start)
-      post(this.occlusion, this.ao, this.aoGroup, recorded && patchUpdate ? start : undefined)
+      if (!recorded || this.faces?.half)
+        this.depthPrepass(
+          encoder,
+          settings[2] !== 2 && this.scene.model,
+          settings[2] === 2,
+          timing?.pass('draw', 'depth'),
+        )
+      post(this.occlusion, this.ao, this.aoGroup, timing?.pass('draw', 'post'))
     }
+    if (this.faces && buffer && (!this.faceGroup || this.faceMapped !== mapped)) this.bindFaces(mapped)
     const main = encoder.beginRenderPass({
-      timestampWrites: runEarlyAO || (recorded && !patchUpdate) || builtDirect ? undefined : start,
+      label: deferred ? 'Deferred lighting' : 'Forward shading',
+      timestampWrites: timing?.pass('draw', deferred ? 'lighting' : 'forward'),
       colorAttachments: [
         { view: this.msaa, resolveTarget: this.mips[0], clearValue: [0, 0, 0, 0], loadOp: 'clear', storeOp: 'discard' },
       ],
@@ -1025,30 +1166,30 @@ export class Renderer {
     })
     const cache = settings[2] !== 2 && this.shadows?.cache
     const model = settings[2] !== 2 && this.scene.model
-    if (model) {
-      main.setPipeline(this.modelDraw)
-      main.setBindGroup(0, cachedDirect ? this.relightGroup : this.modelGroup)
+    if (this.faces && buffer) {
+      main.setPipeline(this.faceDraw)
+      main.setBindGroup(0, this.faceGroup)
       if (deferred) main.draw(3)
       else {
-        main.setVertexBuffer(0, model.vertex)
-        main.setIndexBuffer(model.index, 'uint32')
-        if (this.solidDraw) {
-          for (const run of model.runs) {
-            main.setPipeline(run.solid ? this.solidDraw : this.modelDraw)
-            main.setBindGroup(0, run.solid ? this.solidGroup : this.modelGroup)
-            main.drawIndexed(run.count, 1, run.start)
-          }
-        } else main.drawIndexed(model.indices.length)
+        main.setVertexBuffer(0, this.mesh)
+        if (mapped) main.setVertexBuffer(1, this.map.uv)
+        main.draw(this.mesh.size / 36)
       }
+    } else if (model) {
+      if (deferred) {
+        main.setPipeline(this.modelDraw)
+        main.setBindGroup(0, cachedDirect ? this.relightGroup : this.modelGroup)
+        main.draw(3)
+      } else drawModel(main, model, view, this.modelDraw, this.modelGroup, this.solidDraw, this.solidGroup)
     } else {
       main.setPipeline(mapped ? this.activeMapped : cache ? this.cacheDraw : draw)
       main.setBindGroup(0, mapped ? this.map.group : cache ? cache.drawGroup : this.group)
       if (mapped) main.setVertexBuffer(1, this.map.uv)
-      const buffer = settings[2] === 2 ? this.voxels : this.mesh
-      main.setVertexBuffer(0, buffer)
-      main.draw(buffer.size / 36)
+      const vertices = settings[2] === 2 ? this.voxels : this.mesh
+      main.setVertexBuffer(0, vertices)
+      main.draw(vertices.size / 36)
     }
-    if (mapped || cache || model) {
+    if (buffer || mapped || cache || model) {
       main.setPipeline(draw)
       main.setBindGroup(0, this.group)
     }
@@ -1059,10 +1200,13 @@ export class Renderer {
     main.end()
     if (this.showPreview && this.previewContext && !document.fullscreenElement)
       post(this.previewContext.getCurrentTexture().createView(), this.previewPipeline, this.previewGroup)
-    if (this.terrain && !deferred) this.terrain.earlyAO = false
+    if (!buffer || !earlyAO) {
+      if (this.terrain) this.terrain.earlyAO = false
+      if (this.faces) this.faces.earlyAO = false
+    }
     if (this.terrain && (!deferred || earlyAO || !enableAO)) this.terrain.markerDepth.reset()
     if (enableAO && !earlyAO) {
-      const marks = deferred && this.terrain.markerDepth
+      const marks = deferred && this.terrain?.markerDepth
       const update = marks ? marks.update(view.data, this.canvas.width, this.canvas.height, lights, pose) : 'full'
       if (update === 'partial') {
         this.device.queue.writeBuffer(this.safeDistance, 0, marks.distances)
@@ -1078,7 +1222,9 @@ export class Renderer {
       this.context.getCurrentTexture().createView(),
       shafts ? this.shafts.compose : this.compose,
       shafts ?? this.final,
-      drawTime && { querySet: drawTime.querySet, endOfPassWriteIndex: drawTime.endOfPassWriteIndex },
+      postTime
+        ? { querySet: postTime.querySet, endOfPassWriteIndex: postTime.endOfPassWriteIndex }
+        : timing?.pass('draw', 'post'),
     )
   }
 }

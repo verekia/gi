@@ -1,25 +1,10 @@
 import { sunColor, skyBackground } from './sun.js'
-import { imported, traversal } from './mesh-trace.js'
+import { imported, plain, traversal } from './mesh-trace.js'
 import { hierarchy } from './bvh.js'
 import { upload } from './models.js'
 import { materialCode } from './pbr.js'
 import { lightTypes } from './lights.js'
 
-const plain = `
-fn read3(i:u32)->vec3f{return bitcast<vec3f>(vec3u(vertices[i],vertices[i+1],vertices[i+2]));}
-fn vertex(i:u32)->vec3f{return read3(9*i);}
-fn opaque(ids:vec3u,b:vec3f)->bool{return true;}
-fn primaryNormal(ids:vec3u,b:vec3f,eye:vec3f)->vec3f{
- let n=read3(9*ids.x+3);
- return select(-n,n,dot(n,eye)>0.);
-}
-fn hitSurface(ids:vec3u,b:vec3f,eye:vec3f)->Surface{
- let i=9*ids.x;
- let n=read3(i+3);
- return Surface(read3(i+6),select(-n,n,dot(n,eye)>0.),0.,1.);
-}
-fn reflectance(s:Surface,v:vec3f,l:vec3f)->vec3f{return s.color;}
-`
 const trace = `
 struct View {eye:vec4f,right:vec4f,up:vec4f,forward:vec4f,params:vec4f,settings:vec4f}
 @group(0) @binding(0) var<uniform> view:View;

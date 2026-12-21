@@ -290,7 +290,7 @@ export class HikerDraw {
     this.shadowLights = uniforms.slice(40, 48)
     const pass = encoder.beginRenderPass({
       label: 'Character shadows',
-      timestampWrites: timing?.pass('draw'),
+      timestampWrites: timing?.pass('draw', 'character'),
       colorAttachments: [],
       depthStencilAttachment: {
         view: this.view,

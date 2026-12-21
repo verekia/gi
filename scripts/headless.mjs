@@ -39,6 +39,7 @@ try {
   await page.route('**/*', route => {
     const { origin, pathname } = new URL(route.request().url())
     if (origin !== 'http://127.0.0.1') return route.abort()
+    if (/^\/ao\/[a-f0-9]+\.png$/.test(pathname)) return route.fulfill({ path: './public' + pathname })
     if (pathname === '/tests/') return route.fulfill({ contentType: 'text/html', body: '<title>GI checks</title>' })
     if (
       /^\/(tests|src\/3d)\/[a-z0-9-]+\.js$/.test(pathname) ||
@@ -72,13 +73,16 @@ try {
     console.log(log.match(/PASS /g).length, 'GPU checks passed')
   } else {
     const result = await page.evaluate(
-      async ({ job, arg, offset }) => {
+      async ({ job, arg, offset, referencePauseMs }) => {
+        globalThis.referencePauseMs = referencePauseMs
         if (['imported', 'imported-shadows'].includes(job) && ['sponza', 'bistro'].includes(arg)) {
           const tests = await import('./imported.js')
           if (job === 'imported-shadows') return tests.checkImportedShadows(arg, offset === '0' ? undefined : offset)
           return tests.checkImported(arg)
         }
         if (job === 'patches') return (await import('./patches.js')).patchCheck(arg === undefined ? 32 : Number(arg))
+        if (job === 'renderers' || job === 'patch-scenes')
+          return (await import('./renderers.js')).checkRenderers(arg?.split(','), job === 'patch-scenes')
         if (job === 'terrain') return (await import('./terrain.js')).checkTerrain()
         const b = await import('./benchmark3d.js')
         if (job === 'profile' || job === 'sustained')
@@ -126,12 +130,13 @@ try {
         }
         if (job === 'fidelity') return q.fidelityView(arg)
         if (job === 'lighting') return q.lightingView(arg)
+        if (job === 'settled') return q.lightingView(arg, 256, ['patches'], 19)
         if (job === 'motion') return q.motionView(arg)
         throw Error(
-          'Choose smoke, terrain, patches, sustained, profile, imported, imported-shadows, timing, gi, lamps, shadows, shadow-timing, fidelity, lighting or motion',
+          'Choose smoke, terrain, renderers, patches, patch-scenes, sustained, profile, imported, imported-shadows, timing, gi, lamps, shadows, shadow-timing, fidelity, lighting, settled or motion',
         )
       },
-      { job: command, arg: option, offset: rotation },
+      { job: command, arg: option, offset: rotation, referencePauseMs: Number(process.env.REFERENCE_PAUSE_MS ?? 0) },
     )
     console.log(JSON.stringify(result))
   }

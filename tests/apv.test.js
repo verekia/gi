@@ -8,6 +8,7 @@ import { models, unpack, voxelize } from '../src/3d/models.js'
 import { assetStem, bakedScenes } from '../src/3d/routes.js'
 import { probeLayout } from '../src/3d/probes.js'
 import { buildScene } from '../src/3d/scene.js'
+import { supportsGI } from '../src/3d/lamp-shadows.js'
 import { citadelBenchmarks, giMethods } from '../src/3d/SolverComparison'
 import { lightingMemory } from './benchmark3d.js'
 
@@ -38,14 +39,14 @@ for (const name of bakedScenes)
 test('GI dropdown lists the available transport methods', () => {
   assert.deepEqual(
     giMethods.map(m => m.id),
-    ['sweep', 'cones', 'sh', 'apv', 'links', 'image', 'surface', 'compact'],
+    ['sweep', 'cones', 'sh', 'apv', 'links', 'image', 'surface', 'compact', 'patches'],
   )
 })
 
-test('Comparison includes every GI method and the packaged GI download size', () => {
+test('Citadel benchmarks include every supported GI method and the packaged GI download size', () => {
   assert.deepEqual(
     Object.keys(citadelBenchmarks),
-    giMethods.map(s => s.id),
+    giMethods.map(s => s.id).filter(id => supportsGI('citadel', id)),
   )
   assert.equal(citadelBenchmarks.apv.download, statSync(filename('citadel')).size)
   for (const { ms, ram, vram } of Object.values(citadelBenchmarks)) assert.ok(ms > 0 && ram > 0 && vram > 0)

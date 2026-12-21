@@ -273,6 +273,17 @@ export default function Lab({ initialScene = defaultScene }: { initialScene?: st
           <section>
             <h2>Rendering</h2>
             <div className="row">
+              <label htmlFor="renderer">Renderer</label>
+              <div className="picker small">
+                <select id="renderer" defaultValue="auto">
+                  <option value="auto">Auto</option>
+                  <option value="forward">Forward</option>
+                  <option value="deferred">Deferred</option>
+                </select>
+                <i data-icon="down" />
+              </div>
+            </div>
+            <div className="row">
               <label htmlFor="reference">Path reference</label>
               <button id="reference" aria-pressed="false">
                 Trace frame
@@ -468,7 +479,8 @@ export default function Lab({ initialScene = defaultScene }: { initialScene?: st
         <p>
           Drag the time slider to move the sun. Watch the ferry cast a shadow across the water. The sun and 24 lamps
           cast shadows at each visible pixel. The direct pass updates the shadows as the ferry moves. The surface cache
-          traces paths through the fixed buildings, so the ferry can receive bounce but cannot block those paths.
+          traces paths through the fixed buildings. Switch to Surface Patches to let the ferry block and reflect bounced
+          light as it moves.
         </p>
         <h3>Live SH probes</h3>
         <p>
@@ -486,9 +498,20 @@ export default function Lab({ initialScene = defaultScene }: { initialScene?: st
         </p>
         <h3>Surface Patches</h3>
         <p>
-          This experimental Alpine river method traces diffuse rays from groups of nearby surfaces and reuses their
-          light as you move. Secondary patches let hidden surfaces contribute additional bounces. Sample from lamps adds
-          paths starting at the lights. Turn off Filter patches to inspect boundaries.
+          Surface Patches traces diffuse rays from nearby surfaces and reuses their intersections as you move. Secondary
+          patches let hidden surfaces contribute additional bounces. Sample from lamps adds paths starting at the
+          lights. Turn off Filter patches to inspect boundaries.
+        </p>
+        <h3>Renderer</h3>
+        <p>
+          Auto uses Deferred in Alpine river and Forward elsewhere. Forward shades triangles as it draws them. Deferred
+          records visible surfaces first, then lights them. With a fixed camera it can reuse geometry while lamps move.
+          Try both with the same view, then while orbiting.
+        </p>
+        <p>
+          Draw includes post effects and character shadows. The overlay assigns overlapping GPU time to the earlier
+          pass. Cached means the frame reused previous work. Forward combines geometry and lighting in one pass, so they
+          share a timer.
         </p>
         <h3>Path reference</h3>
         <p>

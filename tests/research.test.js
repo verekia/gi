@@ -1,6 +1,7 @@
 import { expect, test } from 'bun:test'
 import { lightingErrors, qualityMetrics, summarizeLighting } from './quality3d.js'
 import { rgbSSIM, shadowEdges } from './ssim.js'
+import { hierarchy } from '../src/3d/bvh.js'
 import { buildScene } from '../src/3d/scene.js'
 import { adaptiveScore, rangeSettings, shadowMask } from '../src/3d/lights.js'
 import { camera } from '../src/3d/render.js'
@@ -112,6 +113,35 @@ test('RGB SSIM distinguishes opposite patterns with the same mean and contrast',
   expect(rgbSSIM(a, a, 16)).toBeCloseTo(1, 10)
   expect(rgbSSIM(a, b, 16)).toBeLessThan(0)
   expect(rgbSSIM(a, b, 16)).toBeCloseTo(rgbSSIM(b, a, 16), 10)
+})
+
+test('Paired ray bounds follow the ferry without moving the quay', () => {
+  const scene = buildScene('harbor', 16)
+  scene.motion.move(-3)
+  const origin = scene.motion.offset
+  const { nodes, triangles, movingStart } = hierarchy(scene, { paired: true })
+  const words = new Uint32Array(nodes.buffer)
+  expect(words[3]).toBe(1)
+  expect(words[19]).toBe(movingStart)
+  let checked = 0
+  for (const time of [0, 10, 29]) {
+    scene.motion.move(time)
+    const dx = scene.motion.offset - origin
+    for (let i = 1; i < nodes.length / 8; i++) {
+      const moving = i === 2 || i >= movingStart
+      const data = words[i * 8 + 3]
+      if (data < 0x80000000) continue
+      const first = (data & 0x7fffffff) >>> 3
+      for (let j = first * 3; j < (first + (data & 7)) * 3; j++) {
+        const k = triangles[j] * 9
+        if (k >= scene.motion.start !== moving) throw Error('Mixed moving and static triangles')
+        const x = scene.mesh[k] - (moving ? dx : 0)
+        if (x < nodes[8 * i] || x > nodes[8 * i + 4]) throw Error('Triangle outside its translated bounds')
+        checked++
+      }
+    }
+  }
+  expect(checked).toBe(3 * triangles.length)
 })
 
 test('Harbor animates a rigid suffix without altering the static ray geometry', () => {

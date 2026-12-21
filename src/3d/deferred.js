@@ -1,3 +1,4 @@
+import { attachments, fullScreen, materialPass, modelFormats, landscapeFormats } from './geometry-buffer.js'
 import { upload, models } from './models.js'
 import { MarkerDepth } from './occlusion.js'
 
@@ -63,11 +64,15 @@ export function visibleBatches(batches, view) {
 // Alpine river's materials are dielectric. Store the colour in gamma space, with
 // two reserved roughness codes for foliage and the river. Pack both the
 // geometric and mapped normals using octahedral coordinates.
-export const terrainRecord = `
+const octahedral = `
 fn oct(n:vec3f)->vec2f {
   let p=n.xy/dot(abs(n),vec3f(1));
   return select(p,fold(p),n.z<0.)*.5+.5;
 }
+`
+export const terrainRecord =
+  octahedral +
+  `
 struct Terrain { @location(0) data:vec4u, @location(1) distance:f32 }
 @fragment fn recordTerrain(i:V)->Terrain {
   let base=textureSample(baseMap,repeatSampler,i.uv,i.layer);
@@ -84,12 +89,28 @@ struct Terrain { @location(0) data:vec4u, @location(1) distance:f32 }
 }
 `
 
-const terrainInputs = `
+// Imported architecture also needs metalness and material occlusion.
+// Keep both normals at 16 bits per octahedral coordinate for highlights.
+export const modelRecord = read =>
+  octahedral +
+  `
+@group(0) @binding(18) var materialAO:texture_2d_array<f32>;
+struct ModelHit { @location(0) data:vec4u,@location(1) distance:f32,@location(2) normals:vec4u }
+@fragment fn recordModel(i:V)->ModelHit {
+ let ao=textureSample(materialAO,repeatSampler,i.uv,i.layer).r;
+ ${read}
+ let baseCode=pack4x8unorm(vec4f(sqrt(s.color),s.rough));
+ let data=vec4u(baseCode&65535u,baseCode>>16u,vec2u(round(saturate(vec2f(s.metal,ao))*65535.)));
+ let normals=vec4u(round(saturate(vec4f(oct(s.normal),oct(normal)))*65535.));
+ return ModelHit(data,1./i.clip.w,normals);
+}
+`
+
+const terrainInputs =
+  fullScreen +
+  `
 @group(0) @binding(19) var terrain:texture_multisampled_2d<u32>;
 @group(0) @binding(20) var distanceMap:texture_multisampled_2d<f32>;
-@vertex fn triangle(@builtin(vertex_index) id:u32)->@builtin(position) vec4f {
-  return vec4f(vec2f(f32((id<<1u)&2u),f32(id&2u))*2.-1.,0.,1.);
-}
 fn unprojectOct(uv:vec2f)->vec3f {
   let p=uv*2.-1.;
   let z=1.-abs(p.x)-abs(p.y);
@@ -128,12 +149,12 @@ export function staticLightingKey({ data, header, mask }, gain) {
 // Keep four-sample coverage in both passes. The cached sum holds only
 // direct RGB, leaving the water mask and depth to the live shader.
 // Bitcasting preserves f32 precision without float32 texture filtering.
-export const terrainLighting = bake =>
+export const terrainLighting = (bake, model = false) =>
   terrainInputs +
   `
 const movingMask=${movingMask}u;
 @group(0) @binding(21) var staticLight:texture_2d<u32>;
-struct Lit { @location(0) color:vec4f, @builtin(frag_depth) depth:f32 }
+${model ? '@group(0) @binding(22) var normalMap:texture_multisampled_2d<u32>;' : ''}
 fn terrainPass(clip:vec4f,cached:bool)->Lit {
   let pixel=vec2i(clip.xy);
   let ray=terrainRay(clip);
@@ -151,26 +172,36 @@ fn terrainPass(clip:vec4f,cached:bool)->Lit {
     z=select(z,vec4f(0),mask);
     let data=textureLoad(terrain,pixel,i32(k));
     let base=unpack4x8unorm(data.x|(data.y<<16u));
-    let packed=unpack4x8unorm(data.z|(data.w<<16u));
+    let packed=${model ? 'vec4f(textureLoad(normalMap,pixel,i32(k)))/65535.' : 'unpack4x8unorm(data.z|(data.w<<16u))'};
     let normal=unprojectOct(packed.zw);
     var i:V;
     i.world=v.eye.xyz+ray*d;
     i.clip=vec4f(clip.xy,0.,1./d);
+    ${
+      model
+        ? `
+    let s=Surface(base.rgb*base.rgb,unprojectOct(packed.xy),f32(data.z)/65535.,base.w);
+    let ao=select(1.,f32(data.w)/65535.,v.effects.w>0.);
+    `
+        : `
     i.kind=select(select(0.,-1.,base.w==1.),1.,base.w==0.);
     let rough=select(base.w,select(.824,.557,i.kind<0.),i.kind!=0.);
     let s=Surface(base.rgb*base.rgb,unprojectOct(packed.xy),0.,rough);
+    let ao=1.;
+    `
+    }
     ${
       bake
         ? `
       color+=weight*vec4f(directLight(i,s,normal,eye,vec3f(0),~movingMask,true)*v.params.y,0.);
     `
         : `
-      color+=weight*illuminate(i,s,normal,eye,1.,select(0xffffffffu,movingMask,cached),!cached);
+      color+=weight*illuminate(i,s,normal,eye,ao,select(0xffffffffu,movingMask,cached),!cached);
     `
     }
     nearZ=min(nearZ,d);
   }
-  return Lit(color,saturate((nearZ-v.clipNear)*160./((160.-v.clipNear)*nearZ)));
+  return Lit(color,resolveDepth(nearZ));
 }
 ${
   bake
@@ -178,7 +209,11 @@ ${
   return bitcast<vec4u>(terrainPass(clip,false).color);
 }
 `
-    : `@fragment fn lightTerrain(@builtin(position) clip:vec4f)->Lit {
+    : model
+      ? `@fragment fn lightTerrain(@builtin(position) clip:vec4f)->Lit {
+  return terrainPass(clip,false);
+}`
+      : `@fragment fn lightTerrain(@builtin(position) clip:vec4f)->Lit {
   let cached=textureDimensions(staticLight).x>1u;
   var lit=terrainPass(clip,cached);
   if(cached){
@@ -189,10 +224,38 @@ ${
 }
 `
 
-export function terrainKey(image, shared, patches = false) {
+export function terrainKey(image, shared, patches = false, model = false) {
+  if (model) return 'deferredModel' + (patches ? 'Patches' : image ? 'Image' : '') + (shared ? 'Grid' : 'Mesh')
   if (patches) return shared ? 'terrainPatchGrid' : 'terrainPatchMesh'
   if (image) return shared ? 'terrainImageGrid' : 'terrainImageMesh'
   return shared ? 'terrainGrid' : 'terrainMesh'
+}
+
+export function prepareLandscape(device, model) {
+  if (model.batches) return
+  const { ordered, batches } = terrainBatches(model)
+  model.batchIndex = upload(device, ordered, GPUBufferUsage.INDEX)
+  model.batches = batches
+}
+
+// Both paths use identical culling and opaque runs, so comparisons
+// measure the shading strategy with the same visible geometry.
+export function drawModel(pass, model, camera, pipeline, group, solid, solidGroup) {
+  pass.setVertexBuffer(0, model.vertex)
+  pass.setIndexBuffer(model.batchIndex ?? model.index, 'uint32')
+  if (solid && model.runs) {
+    for (const run of model.runs) {
+      pass.setPipeline(run.solid ? solid : pipeline)
+      pass.setBindGroup(0, run.solid ? solidGroup : group)
+      pass.drawIndexed(run.count, 1, run.start)
+    }
+    return
+  }
+  pass.setPipeline(pipeline)
+  pass.setBindGroup(0, group)
+  if (model.batches) {
+    for (const cell of visibleBatches(model.batches, camera.data)) pass.drawIndexed(cell.count, 1, cell.start)
+  } else pass.drawIndexed(model.indices.length)
 }
 
 // Resize and model switches discard both the material and lighting targets.
@@ -200,37 +263,22 @@ export class TerrainBuffer {
   markerDepth = new MarkerDepth()
   constructor(renderer, model) {
     const { device, materials, options, canvas } = renderer
-    if (!model.batches) {
-      const { ordered, batches } = terrainBatches(model)
-      model.batchIndex = upload(device, ordered, GPUBufferUsage.INDEX)
-      model.batches = batches
-    }
+    this.landscape = model.name === 'alpine-river'
     this.model = model
-    this.pipeline = materials.terrain
-    const target = format =>
-      device.createTexture({
-        size: [canvas.width, canvas.height],
-        sampleCount: 4,
-        format,
-        usage: GPUTextureUsage.RENDER_ATTACHMENT | GPUTextureUsage.TEXTURE_BINDING,
-      })
-    this.data = target('rgba16uint')
-    this.depth = target('r32float')
-    this.views = [this.data.createView(), this.depth.createView()]
-    this.group = renderer.bind(
-      this.pipeline,
-      { buffer: options },
-      null,
-      null,
-      null,
-      null,
-      null,
-      null,
-      null,
-      ...model.maps,
-    )
+    this.pipeline = this.landscape ? materials.terrain : materials.recordModel
+    this.targets = attachments(device, canvas, this.landscape ? landscapeFormats : modelFormats)
+    this.views = this.targets.map(t => t.createView())
+    const inputs = [{ buffer: options }]
+    model.maps.forEach((map, i) => (inputs[8 + i] = map))
+    if (!this.landscape) {
+      inputs[3] = { buffer: renderer.sources.lights }
+      inputs[18] = model.ao ?? model.maps[1]
+      this.solid = materials.recordSolid
+      this.solidGroup = renderer.bind(this.solid, ...inputs)
+    }
+    this.group = renderer.bind(this.pipeline, ...inputs)
   }
-  record(encoder, depth, camera, clipNear, timestampWrites, earlyAO) {
+  record(encoder, depth, camera, clipNear, timing, earlyAO) {
     const key = [...camera.data, clipNear]
     // Indirect-only SSAO reads the original terrain depth. The main
     // pass overwrites that depth, but the resulting AO can be reused.
@@ -240,28 +288,14 @@ export class TerrainBuffer {
     this.camera = key
     this.staticKey = null
     this.markerDepth.reset()
-    const pass = encoder.beginRenderPass({
-      label: 'Terrain materials',
-      timestampWrites,
-      colorAttachments: this.views.map(view => ({ view, loadOp: 'clear', storeOp: 'store', clearValue: [0, 0, 0, 0] })),
-      depthStencilAttachment: {
-        view: depth,
-        depthLoadOp: 'clear',
-        depthClearValue: 1,
-        depthStoreOp: earlyAO ? 'store' : 'discard',
-      },
-    })
-    pass.setPipeline(this.pipeline)
-    pass.setBindGroup(0, this.group)
-    pass.setVertexBuffer(0, this.model.vertex)
-    pass.setIndexBuffer(this.model.batchIndex, 'uint32')
-    for (const cell of visibleBatches(this.model.batches, camera.data)) pass.drawIndexed(cell.count, 1, cell.start)
+    const pass = materialPass(encoder, this.views, depth, earlyAO, timing?.pass('draw', 'geometry'))
+    drawModel(pass, this.model, camera, this.pipeline, this.group, this.solid, this.solidGroup)
     pass.end()
     return true
   }
   // Build only on a second frame at the same viewpoint. A continuous
   // camera pan uses the existing single lighting pass instead.
-  prepareStatic(renderer, encoder, timestampWrites, gain) {
+  prepareStatic(renderer, encoder, timing, gain) {
     const { device, canvas, sources, options, sunSampler, materials } = renderer
     const key = staticLightingKey(sources, gain)
     if (this.staticKey?.every((v, i) => v === key[i])) return false
@@ -287,7 +321,7 @@ export class TerrainBuffer {
     const group = renderer.bind(pipeline, ...inputs)
     const pass = encoder.beginRenderPass({
       label: 'Cache static terrain lighting',
-      timestampWrites,
+      timestampWrites: timing?.pass('draw', 'lighting'),
       colorAttachments: [{ view: this.directView, loadOp: 'clear', clearValue: [0, 0, 0, 0], storeOp: 'store' }],
     })
     pass.setPipeline(pipeline)
@@ -299,7 +333,6 @@ export class TerrainBuffer {
   }
   destroy() {
     this.direct?.destroy()
-    this.data.destroy()
-    this.depth.destroy()
+    for (const t of this.targets) t.destroy()
   }
 }

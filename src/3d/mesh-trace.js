@@ -1,3 +1,5 @@
+import { branchDepth } from './bvh.js'
+
 // Shared by the frame reference and the one-time Surface links setup.
 // Keep vertex decoding, alpha tests and triangle intersections identical.
 export const meshBindings = (start = 6) => `
@@ -32,7 +34,23 @@ fn reflectance(s:Surface,v:vec3f,l:vec3f)->vec3f{return brdf(s,v,l);}
 
 export const imported = meshBindings()
 
-export const traversal = `
+export const plain = `
+fn read3(i:u32)->vec3f{return bitcast<vec3f>(vec3u(vertices[i],vertices[i+1],vertices[i+2]));}
+fn vertex(i:u32)->vec3f{return read3(9*i);}
+fn opaque(ids:vec3u,b:vec3f)->bool{return true;}
+fn primaryNormal(ids:vec3u,b:vec3f,eye:vec3f)->vec3f{
+ let n=read3(9*ids.x+3);
+ return select(-n,n,dot(n,eye)>0.);
+}
+fn hitSurface(ids:vec3u,b:vec3f,eye:vec3f)->Surface{
+ let i=9*ids.x;
+ let n=read3(i+3);
+ return Surface(read3(i+6),select(-n,n,dot(n,eye)>0.),0.,1.);
+}
+fn reflectance(s:Surface,v:vec3f,l:vec3f)->vec3f{return s.color;}
+`
+
+const rayStart = `
 struct Node {lo:vec3f,escape:u32,hi:vec3f,leaf:u32}
 struct RayHit { t:f32,id:u32,uv:vec2f }
 @group(0) @binding(1) var<storage,read> nodes:array<Node>;
@@ -42,18 +60,13 @@ fn tri(t:u32)->vec3u{return vec3u(triangles[t*3],triangles[t*3+1],triangles[t*3+
 fn intersect(origin:vec3f,dir:vec3f,tmin:f32,tmax:f32,shadow:bool)->RayHit{
  let inv=1./select(dir,vec3f(1e-12),abs(dir)<vec3f(1e-12));
  var best=RayHit(tmax,0xffffffffu,vec2f(0));
- var i=0u;
- while(i<nodes[0].escape){
-  let node=nodes[i];
-  let a=(node.lo-origin)*inv;
-  let b=(node.hi-origin)*inv;
-  let lo=min(a,b);let hi=max(a,b);
-  if(!(max(max(lo.x,lo.y),max(tmin,lo.z))<=min(min(hi.x,hi.y),min(best.t,hi.z)))){
-   i=node.escape;continue;
-  }
-  i++;
-  let first=node.leaf>>3;
-  for(var t=first;t<first+(node.leaf&7);t++){
+`
+
+// Both layouts perform identical alpha-tested triangle intersections.
+// Keep the earlier triangle for exact ties regardless of traversal order.
+const leafTest = `
+  let first=leaf>>3;
+  for(var t=first;t<first+(leaf&7);t++){
    let ids=tri(t);
    let v=vertex(ids.x);
    let e=vertex(ids.y)-v;let f=vertex(ids.z)-v;
@@ -66,11 +79,78 @@ fn intersect(origin:vec3f,dir:vec3f,tmin:f32,tmax:f32,shadow:bool)->RayHit{
    let w=dot(dir,q)/det;
    if(w<0.||w+u>1.){continue;}
    let distance=dot(f,q)/det;
-   if(distance<=tmin||distance>=best.t){continue;}
+   if(distance<=tmin||distance>best.t||(distance==best.t&&(best.id==0xffffffffu||t>=best.id))){continue;}
    if(!opaque(ids,vec3f(1.-u-w,u,w))){continue;}
    best=RayHit(distance,t,vec2f(u,w));
    if(shadow){return best;}
   }
+`
+export const traversal =
+  rayStart +
+  `
+ var i=0u;
+ while(i<nodes[0].escape){
+  let node=nodes[i];
+  let a=(node.lo-origin)*inv;
+  let b=(node.hi-origin)*inv;
+  let lo=min(a,b);let hi=max(a,b);
+  if(!(max(max(lo.x,lo.y),max(tmin,lo.z))<=min(min(hi.x,hi.y),min(best.t,hi.z)))){
+   i=node.escape;continue;
+  }
+  i++;
+  let leaf=node.leaf;
+  ${leafTest}
+ }
+ return best;
+}
+`
+
+// When both children intersect, defer the farther one. A closer opaque
+// triangle can then rule out the entire deferred branch, including leaves.
+export const pairedTraversal = moving =>
+  rayStart +
+  `
+ var stack:array<u32,${branchDepth}>;
+ var distances:array<f32,${branchDepth}>;
+ var top=0u;
+ var i=nodes[0].escape;
+ loop{
+  if(i<0x80000000u){
+   var a=nodes[i]; var b=nodes[i+1];
+   ${
+     moving
+       ? `
+   // At the root only the right child moves. Below it, sibling nodes
+   // share the rigid transform. The vertex buffer is already in world space.
+   if(i>=params.movingStart){a.lo.x+=params.shift; a.hi.x+=params.shift;}
+   if(i==1u || i>=params.movingStart){b.lo.x+=params.shift; b.hi.x+=params.shift;}`
+       : ''
+   }
+   let left=a.escape; let right=b.escape;
+   let l1=(a.lo-origin)*inv; let l2=(a.hi-origin)*inv;
+   let r1=(b.lo-origin)*inv; let r2=(b.hi-origin)*inv;
+   let l=min(l1,l2); let lh=max(l1,l2);
+   let r=min(r1,r2); let rh=max(r1,r2);
+   let ld=max(max(l.x,l.y),max(tmin,l.z));
+   let rd=max(max(r.x,r.y),max(tmin,r.z));
+   let hitL=ld<=min(min(lh.x,lh.y),min(best.t,lh.z));
+   let hitR=rd<=min(min(rh.x,rh.y),min(best.t,rh.z));
+   if(hitL && hitR){
+    stack[top]=select(left,right,ld<=rd);
+    distances[top]=max(ld,rd);
+    top++;
+   }
+   if(hitL || hitR){
+    i=select(right,left,hitL && (!hitR || ld<=rd));
+    continue;
+   }
+  }else{
+   let leaf=i&0x7fffffffu;
+   ${leafTest}
+  }
+  while(top>0u && distances[top-1u]>best.t){top--;}
+  if(top==0u){break;}
+  top--; i=stack[top];
  }
  return best;
 }

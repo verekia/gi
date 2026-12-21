@@ -242,7 +242,8 @@ async function hdrReader(device, renderer) {
   }
 }
 
-export function lightingView(shot = 'stairs', samples = 256, solvers = allSolvers) {
+export function lightingView(shot = 'stairs', samples = 256, solvers = allSolvers, warmup = 0) {
+  if (!Number.isInteger(warmup) || warmup < 0 || warmup > 64) throw RangeError('Invalid lighting warmup')
   if (!Object.hasOwn(angles, shot)) throw Error('Unknown Citadel view')
   return measureSequence(
     'citadel',
@@ -253,6 +254,7 @@ export function lightingView(shot = 'stairs', samples = 256, solvers = allSolver
     0,
     angles[shot],
     'lighting',
+    warmup,
   )
 }
 
@@ -308,7 +310,7 @@ export async function qualitySequence(
   return measureSequence(name, samples, frames, methods, width, yawStep, null)
 }
 
-async function measureSequence(name, samples, frames, methods, width, yawStep, fixedView, diagnostic) {
+async function measureSequence(name, samples, frames, methods, width, yawStep, fixedView, diagnostic, warmup = 0) {
   if (!Number.isInteger(samples) || samples < 1 || !Number.isInteger(frames) || frames < 1 || !methods.length)
     throw Error('Need positive sample and frame counts and at least one method')
   if (
@@ -376,6 +378,9 @@ async function measureSequence(name, samples, frames, methods, width, yawStep, f
     async function trace(view, bounces, count, open = false) {
       for (let s = 0; s < count; s++) {
         await job.sample(view, s, bounces, exposure, 0, true, undefined, open)
+        // Pace only untimed path references on thermally limited devices.
+        if ((s + 1) % 32 === 0 && globalThis.referencePauseMs)
+          await new Promise(resolve => setTimeout(resolve, globalThis.referencePauseMs))
         if (fixedView && !open && (!diagnostic || diagnostic === 'direct' || shadows) && s + 1 === count / 2)
           halfReference = displayPixels(await job.read(), s + 1)
       }
@@ -412,6 +417,8 @@ async function measureSequence(name, samples, frames, methods, width, yawStep, f
           device.queue.submit([enc.finish()])
         }
         const directOnly = diagnostic === 'direct' || shadows
+        // Converge on the same view without advancing the reference or lamps.
+        for (let j = 0; j < warmup; j++) render(!directOnly)
         render(!directOnly)
         images.push(pixels(canvas))
         if (!refs[i]) {

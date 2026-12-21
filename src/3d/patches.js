@@ -1,9 +1,9 @@
 import { hierarchy } from './bvh.js'
-import { meshBindings, traversal } from './mesh-trace.js'
+import { meshBindings, pairedTraversal, plain } from './mesh-trace.js'
 import { upload } from './models.js'
 import { materialCode } from './pbr.js'
 import { lightTypes, maxLights } from './lights.js'
-import { directLighting, sharedLighting } from './shadows.js'
+import { cachedLighting, directLighting, sharedLighting } from './shadows.js'
 import { solarFlux, sunColor } from './sun.js'
 import { surfaces } from './normals.js'
 
@@ -16,7 +16,9 @@ const lampPaths = maxLights * pathsPerLamp
 const common = `
 struct Params {
   frame:u32, rays:u32, halfSize:vec2u,
-  span:f32, secondary:u32, fromLamps:u32, flags:u32,
+  span:f32, secondary:u32, fromLamps:u32, reuse:u32,
+  extent:f32, moved:u32, shift:f32, movingStart:u32,
+  low:vec3f, relight:u32, high:vec3f,
 }
 struct Camera { eye:vec4f, right:vec4f, up:vec4f, forward:vec4f, params:vec4f, contact:vec4f }
 struct Origin { p:vec3f, code:u32 }
@@ -52,12 +54,12 @@ fn normalCode(n:vec3f)->u32{
  let p=n.xy/dot(abs(n),vec3f(1));
  return pack4x8unorm(vec4f(select(p,fold(p),n.z<0.)*.5+.5,0.,0.));
 }
-// All Alpine geometry fits in [0,32]. A world-aligned key uses 8 bits
+// Normalize 32- and 96-unit scenes before packing the key. Use 8 bits
 // per coordinate, 4 for the octahedral bin, and 3 for the cascade.
 fn keyFor(o:Origin)->u32 {
  let d=abs(o.p-camera.eye.xyz);
  let level=u32(clamp(floor(log2(max(1.,max(d.x,max(d.y,d.z))*16./params.span))),0.,7.));
- let xyz=vec3u(clamp(o.p*(8./f32(1u<<level)),vec3f(0),vec3f(255)));
+ let xyz=vec3u(clamp(o.p*(256./params.extent/f32(1u<<level)),vec3f(0),vec3f(255)));
  let bin=((o.code>>6)&3u)|((o.code>>12)&12u);
  return 1u+dot(xyz,vec3u(1,256,65536))+(bin<<24)+(level<<28);
 }
@@ -68,14 +70,14 @@ fn locate(key:u32,create:bool)->u32{
  let h=hash(key);
  var free=missing;
  var retries=0u;
- for(var j=0u;j<16u;j++){
+ for(var j=0u;j<32u;j++){
    let i=(h+j)&mask;
    let old=atomicLoad(&slots[i].key);
    if(old==key){return i;}
    // Zero ends a chain. A tombstone can be reused only after checking
    // later entries, otherwise a cache hit can get two physical slots.
    if(old==missing && free==missing){free=i;}
-   if(old==0u || j==15u){
+   if(old==0u || j==31u){
      if(!create){break;}
      if(free==missing && old==0u){free=i;}
      if(free==missing){break;}
@@ -107,35 +109,80 @@ fn submit(o:Origin,index:u32,priority:u32)->u32{
 }
 `
 
-const allocation =
+const allocation = layout =>
   surfaces +
   common +
   `
+${
+  layout === 'forward'
+    ? `
+@group(0) @binding(19) var terrain:texture_2d<u32>;
+@group(0) @binding(3) var<storage,read> mesh:array<f32>;
+fn receiver(p:vec2i,size:vec2i)->Origin {
+ let point=textureLoad(terrain,p,0);
+ if(point.w==0u){return Origin(vec3f(0),missing);}
+ let j=(point.w-1u)*9u+3u;
+ return Origin(bitcast<vec3f>(point.xyz),normalCode(vec3f(mesh[j],mesh[j+1],mesh[j+2])));
+}
+`
+    : layout === 'faces'
+      ? `
+@group(0) @binding(19) var terrain:texture_multisampled_2d<u32>;
+@group(0) @binding(20) var worldZ:texture_multisampled_2d<u32>;
+@group(0) @binding(21) var faceIds:texture_multisampled_2d<f32>;
+@group(0) @binding(3) var<storage,read> mesh:array<f32>;
+fn original(bits:vec4u)->vec2u {return bits.xy|(bits.zw<<vec2u(16u));}
+fn receiver(p:vec2i,size:vec2i)->Origin {
+ var o=Origin(vec3f(0),missing);
+ var z=160.*(params.extent/32.);
+ for(var k=0;k<4;k++){
+   let id=u32(textureLoad(faceIds,p,k).x);
+   if(id==0u){continue;}
+   let xy=original(textureLoad(terrain,p,k));
+   let pos=bitcast<vec3f>(vec3u(xy,original(textureLoad(worldZ,p,k)).x));
+   let d=dot(pos-camera.eye.xyz,camera.forward.xyz);
+   if(d<z){
+     z=d;
+     let j=(id-1u)*9u+3u;
+     o=Origin(pos,normalCode(vec3f(mesh[j],mesh[j+1],mesh[j+2])));
+   }
+ }
+ return o;
+}
+`
+      : `
 @group(0) @binding(19) var terrain:texture_multisampled_2d<u32>;
 @group(0) @binding(20) var distanceMap:texture_multisampled_2d<f32>;
+fn receiver(p:vec2i,size:vec2i)->Origin {
+ var z=160.; var code=0u;
+ for(var k=0;k<4;k++){
+   let d=textureLoad(distanceMap,p,k).x;
+   if(d>0. && d<z){
+     z=d;
+     let data=textureLoad(terrain,p,k);
+     ${layout === 'model' ? 'let oct=vec2u(round(vec2f(data.zw)/257.)); code=oct.x|(oct.y<<8);' : 'code=data.w;'}
+   }
+ }
+ if(z>=160.){return Origin(vec3f(0),missing);}
+ let xy=((vec2f(p)+.5)/vec2f(size)*2.-1.)/vec2f(camera.right.w,-camera.up.w);
+ let ray=camera.forward.xyz+camera.right.xyz*xy.x+camera.up.xyz*xy.y;
+ return Origin(camera.eye.xyz+ray*z,code);
+}
+`
+}
 @compute @workgroup_size(8,8)
 fn allocate(@builtin(global_invocation_id) tid:vec3u){
  let q=tid.xy;
  if(any(q>=params.halfSize)){return;}
  let index=q.x+params.halfSize.x*q.y;
  let size=vec2i(textureDimensions(terrain));
- let p=min(2*vec2i(q)+1,size-1);
- var z=160.; var code=0u;
- for(var k=0;k<4;k++){
-   let d=textureLoad(distanceMap,p,k).x;
-   if(d>0. && d<z){z=d;code=textureLoad(terrain,p,k).w;}
- }
- if(z>=160.){
-   receivers[index]=Origin(vec3f(0),missing);
-   return;
- }
- let xy=((vec2f(p)+.5)/vec2f(size)*2.-1.)/vec2f(camera.right.w,-camera.up.w);
- let ray=camera.forward.xyz+camera.right.xyz*xy.x+camera.up.xyz*xy.y;
- let o=Origin(camera.eye.xyz+ray*z,code);
+ let p=${layout === 'forward' ? 'vec2i(q)' : 'min(2*vec2i(q)+1,size-1)'};
+ let o=receiver(p,size);
+ if(o.code==missing){receivers[index]=o;return;}
  // Elect a fresh ray origin independently of workgroup scheduling.
  let priority=0x80000000u|(hash(index^hash(params.frame))&0x7fe00000u);
  let id=submit(o,index,priority);
- receivers[index]=Origin(o.p,select(code|(id<<16),missing,id==missing));
+ receivers[index]=Origin(o.p,select(o.code|(id<<16),missing,id==missing));
 }
 @compute @workgroup_size(64)
 fn seedBounce(@builtin(global_invocation_id) tid:vec3u){
@@ -159,7 +206,7 @@ fn commit(@builtin(global_invocation_id) tid:vec3u){
    }
    return;
  }
- let value=work.rows[i].value;
+ let value=work.rows[i].value*(1./f32(work.rows[i].samples*params.rays));
  var weight=1.;
  if(slots[i].last>0u){
    let age=params.frame-slots[i].last;
@@ -173,16 +220,17 @@ fn commit(@builtin(global_invocation_id) tid:vec3u){
 }
 `
 
-const transport = shared =>
+const transport = (shared, faces, moving, cached = false) =>
   surfaces +
   common +
   lightTypes +
   materialCode +
-  meshBindings(8) +
-  traversal +
+  (faces ? plain : meshBindings(8)) +
+  pairedTraversal(moving) +
   solarFlux +
   sunColor +
   (shared ? sharedLighting : directLighting) +
+  (cached ? cachedLighting(23, 24) : '') +
   `
 @group(0) @binding(4) var<uniform> sources:Sources;
 struct LightHit { p:vec3f, code:u32, flux:vec3f }
@@ -196,9 +244,25 @@ fn hemisphere(n:vec3f,key:u32,k:u32)->vec3f{
  let t=normalize(cross(n,select(vec3f(0,1,0),vec3f(1,0,0),abs(n.y)>.9)));
  // Scramble a low-discrepancy sequence once per patch, so prefixes
  // cover the hemisphere even when only a few paths are available.
- let z=f32((reverseBits(k)^hash(key))>>8)*5.96046448e-8;
- let phase=f32(hash(key+1u)>>8)*5.96046448e-8;
- let d=direction(z,6.2831853*fract(phase+.618033989*f32(k)));
+ let z0=f32((reverseBits(k)^hash(key))>>8)*5.96046448e-8;
+ // On the patch normal the L1 cosine reconstruction is .5+z.
+ // Invert its CDF (z+z²)/2 here and store the reciprocal PDF at the hit.
+ let z=${cached ? '.5*(sqrt(1.+8.*z0)-1.)' : 'z0'};
+ ${
+   cached
+     ? `
+ // Second Sobol dimension. The first 64 samples use six direction numbers.
+ var azimuth=hash(key+1u);
+ var bit=0x80000000u;
+ for(var j=k;j!=0u;j>>=1u){
+   if((j&1u)!=0u){azimuth^=bit;}
+   bit^=bit>>1u;
+ }
+ let phase=f32(azimuth>>8)*5.96046448e-8;`
+     : `
+ let phase=fract(f32(hash(key+1u)>>8)*5.96046448e-8+.618033989*f32(k));`
+ }
+ let d=direction(z,6.2831853*phase);
  return d.x*t+d.y*cross(n,t)+d.z*n;
 }
 fn evaluate(coeff:SH,n:vec3f)->vec3f{
@@ -211,19 +275,53 @@ fn project(rgb:vec3f,d:vec3f)->SH{
  let basis=vec4f(.5,d);
  return SH(basis*rgb.r,basis*rgb.g,basis*rgb.b);
 }
-// Geometry is static. Cache the intersection, never the lamp shading.
-// 48 bits position, 16 each for direction and normal, 24 for albedo.
+// Grid-lit static faces already have current direct irradiance in UV space.
+// Other receivers retain world position and distance for exact relighting.
 fn tracePath(o:Origin,n:vec3f,key:u32,k:u32)->vec4u{
  let d=hemisphere(n,key,k);
  let start=o.p+n*.0008;
- let hit=intersect(start,d,.0004,64.,false);
+ let hit=intersect(start,d,.0004,2.*params.extent,false);
+ ${
+   moving
+     ? `
+ // Flag both hits and misses crossing the swept bounds. Only those
+ // rays can change when the ferry moves. The top byte holds the tag.
+ let inv=1./select(d,vec3f(1e-12),abs(d)<vec3f(1e-12));
+ let first=(params.low-start)*inv;
+ let last=(params.high-start)*inv;
+ let lo=min(first,last);
+ let hi=max(first,last);
+ let affected=max(0.,max(lo.x,max(lo.y,lo.z)))<=min(hit.t,min(hi.x,min(hi.y,hi.z)));
+ if(hit.id==missing){return vec4u(0,0,0,select(0u,0x01000000u,affected));}
+ let alpha=select(1.,.5,affected);`
+     : `
  if(hit.id==missing){return vec4u(0);}
+ let alpha=1.;`
+ }
  let ids=tri(hit.id);
  let b=vec3f(1.-hit.uv.x-hit.uv.y,hit.uv);
  let ng=primaryNormal(ids,b,-d);
  let p=start+hit.t*d;
  let s=hitSurface(ids,b,-d);
- return vec4u(pack2x16unorm(p.xy/32.),pack2x16unorm(vec2f(p.z/32.,hit.t/64.)),normalCode(ng)|(normalCode(d)<<16),pack4x8unorm(vec4f(sqrt(diffuse(s)),1.)));
+ let material=pack4x8unorm(vec4f(sqrt(diffuse(s)),alpha));
+ let code=normalCode(ng)|(normalCode(d)<<16);
+ ${
+   cached
+     ? `
+ let weight=1./(.5+dot(d,n));
+ // Charts represent the authored side only. Keep the world-space hit
+ // for reverse-facing triangles, tagged separately from misses.
+ if(dot(ng,read3(9u*ids.x+3u))<0.){
+   return vec4u(pack2x16unorm(p.xy/params.extent),
+     (pack2x16unorm(vec2f(p.z/params.extent,0.))|(pack2x16float(vec2f(0.,weight))&0xffff0000u)),
+     code,material&0x7fffffffu);
+ }
+ let uv=charts[ids.x].uv*b.x+charts[ids.y].uv*b.y+charts[ids.z].uv*b.z;
+ // A change to the sun resets the paths. Retain the exact sun test.
+ return vec4u(pack2x16unorm(uv),pack2x16float(vec2f(incidentSun(p,ng),weight)),code,material);`
+     : `
+ return vec4u(pack2x16unorm(p.xy/params.extent),pack2x16unorm(vec2f(p.z,hit.t*.5)/params.extent),code,material);`
+ }
 }
 // Partition lamp energy between two estimators. Near the emitter
 // light rays are dense. Near the receiver hemisphere rays are denser.
@@ -232,19 +330,37 @@ fn lampWeight(r2:f32,p:vec3f,index:u32)->f32{
  return r2/max(.000001,r2+2.*sources.info.x*dot(delta,delta));
 }
 fn bounce(path:vec4u,child:ptr<function,Origin>)->SH{
- if(path.w==0u){return SH();}
- let p=vec3f(unpack2x16unorm(path.x),unpack2x16unorm(path.y).x)*32.;
- let ng=normal(path.z);
+ if(path.w${moving ? '<0x02000000u' : '==0u'}){return SH();}
  let d=normal(path.z>>16);
- let surfacePoint=Origin(p,path.z&65535u);
  let a=unpack4x8unorm(path.w).xyz;
  let albedo=a*a;
+ ${
+   cached
+     ? `
+ let light=unpack2x16float(path.y);
+ var irradiance=vec3f(0);
+ if(path.w<0x80000000u){
+   let p=vec3f(unpack2x16unorm(path.x),unpack2x16unorm(path.y).x)*params.extent;
+   let n=normal(path.z);
+   irradiance=sunlightColor(sources.sun.y)*incidentSun(p,n);
+   for(var j=0u;j<u32(sources.info.x);j++){
+     irradiance+=lampAt(p,n,vec3f(0),j,params.extent<=32.);
+   }
+ }else{
+   irradiance=textureSampleLevel(directMap,filtering,unpack2x16unorm(path.x),0.).rgb+
+     sunlightColor(sources.sun.y)*light.x;
+ }
+ irradiance*=light.y;`
+     : `
+ let p=vec3f(unpack2x16unorm(path.x),unpack2x16unorm(path.y).x)*params.extent;
+ let ng=normal(path.z);
+ let surfacePoint=Origin(p,path.z&65535u);
  var irradiance=sunlightColor(sources.sun.y)*incidentSun(p,ng);
  if(params.fromLamps==0u){irradiance+=direct(p,ng);}
  else{
-   let dist=unpack2x16unorm(path.y).y*64.;
+   let dist=unpack2x16unorm(path.y).y*(2.*params.extent);
    for(var j=0u;j<u32(sources.info.x);j++){
-     irradiance+=lampAt(p,ng,vec3f(0),j,false)*(1.-lampWeight(dist*dist,p,j));
+     irradiance+=lampAt(p,ng,vec3f(0),j,arrayLength(&blocks)==1u)*(1.-lampWeight(dist*dist,p,j));
    }
  }
  if(params.secondary!=0u){
@@ -253,6 +369,8 @@ fn bounce(path:vec4u,child:ptr<function,Origin>)->SH{
    if(other!=missing && slots[other].last>0u){
      irradiance+=evaluate(slots[other].light,ng);
    }
+ }
+ `
  }
  return project(albedo*irradiance,d);
 }
@@ -319,30 +437,48 @@ fn estimate(@builtin(global_invocation_id) tid:vec3u){
  var child=Origin(vec3f(0),missing);
  let offset=i*params.rays*history;
  let age=select(0u,work.rows[i].samples,slots[i].last!=0u);
- if(age<history){
-   for(var r=0u;r<params.rays;r++){
-     cache.hits[offset+age*params.rays+r]=tracePath(o,n,key,age*params.rays+r);
-   }
+ // Seed a new chart-backed patch with two batches to reduce first-frame
+ // variance. Existing patches keep the original budget and path capacity.
+ let frames=min(history,${cached ? 'max(2u,age+1u)' : 'age+1u'});
+ for(var r=age*params.rays;r<frames*params.rays;r++){
+   cache.hits[offset+r]=tracePath(o,n,key,r);
  }
- let frames=min(history,age+1u);
  work.rows[i].samples=frames;
  let count=frames*params.rays;
  let start=select(0u,u32(rand(&seed)*f32(count)),params.secondary!=0u);
- for(var r=0u;r<count;r++){
-   value+=bounce(cache.hits[offset+(start+r)%count],&child);
+ // Preserve the unfiltered SH sum so a new sample adds exactly once.
+ // A patch returning from offscreen must catch up with any light edits.
+ var first=0u;
+ if(age>0u && slots[i].last>=params.relight && params.secondary==0u && params.fromLamps==0u){
+   value=work.rows[i].value;
+   first=age*params.rays;
  }
- value*=1./f32(count);
+ for(var r=first;r<count;r++){
+   let sampleIndex=(start+r)%count;
+   var path=cache.hits[offset+sampleIndex];
+   ${
+     moving
+       ? `
+   if((params.moved!=0u || slots[i].last+1u<params.frame) &&
+       sampleIndex<age*params.rays && path.w!=0u && path.w<0xff000000u){
+     path=tracePath(o,n,key,sampleIndex);
+     cache.hits[offset+sampleIndex]=path;
+   }`
+       : ''
+   }
+   value+=bounce(path,&child);
+ }
  if(params.fromLamps!=0u && sources.info.x>0.){
-   value+=reconnect(o.p+n*.0008,n,&seed);
- }
- // In a stationary single-bounce view all paths have settled and
- // no other invocation reads this patch. Skip the extra publish pass.
- if((params.flags&2u)!=0u){
-   slots[i].last=params.frame;
-   slots[i].light=value;
-   return;
+   value+=reconnect(o.p+n*.0008,n,&seed)*f32(count);
  }
  work.rows[i].value=value;
+ // In a stationary single-bounce view all paths have settled and
+ // no other invocation reads this patch. Skip the extra publish pass.
+ if(params.reuse!=0u){
+   slots[i].last=params.frame;
+   slots[i].light=value*(1./f32(count));
+   return;
+ }
  // Only a visible patch can request a new offscreen receiver.
  if(winner<0x80000000u){child.code=missing;}
  work.rows[i].spawn=child;
@@ -364,7 +500,6 @@ const reconstruction =
   common +
   spatial +
   `
-@group(0) @binding(21) var inputMap:texture_2d_array<f32>;
 @group(0) @binding(22) var outputMap:texture_storage_2d_array<rgba16float,write>;
 fn store(q:vec2i,c:SH,guide:vec4f){
  textureStore(outputMap,q,0,c[0]);
@@ -375,43 +510,57 @@ fn store(q:vec2i,c:SH,guide:vec4f){
 fn guideFor(o:Origin)->vec4f{
  return vec4f(normal(o.code),dot(o.p-camera.eye.xyz,camera.forward.xyz));
 }
-@compute @workgroup_size(8,8)
-fn horizontal(@builtin(global_invocation_id) tid:vec3u){
- let q=vec2i(tid.xy);
- if(any(tid.xy>=params.halfSize)){return;}
- let index=tid.x+tid.y*params.halfSize.x;
+// A 16 by 12 tile needs two extra rows at each end. The workgroup
+// holds the intermediate values in 16 KiB, including the unblurred guide.
+// Round the intermediate result to the original RGBA16F precision.
+struct RowValue { c:SH, guide:vec4f }
+var<workgroup> tile:array<RowValue,256>;
+fn halfRound(x:vec4f)->vec4f{
+ return vec4f(unpack2x16float(pack2x16float(x.xy)),unpack2x16float(pack2x16float(x.zw)));
+}
+fn horizontal(q:vec2i)->RowValue{
+ if(any(vec2u(q)>=params.halfSize)){return RowValue();}
+ let index=u32(q.x)+u32(q.y)*params.halfSize.x;
  let o=receivers[index];
- if(params.rays==0u || o.code==missing){ store(q,SH(),vec4f(0));return; }
+ if(params.rays==0u || o.code==missing){return RowValue();}
  let guide=guideFor(o);
  var value=slots[o.code>>16].light;
  var sum=1.;
- if((params.flags&1u)!=0u){
-   for(var dx=-2;dx<=2;dx++){
-     if(dx==0 || q.x+dx<0 || q.x+dx>=i32(params.halfSize.x)){continue;}
-     let other=receivers[u32(i32(index)+dx)];
-     if(other.code==missing){continue;}
-     let w=similarity(guide,guideFor(other))*select(.25,.66,abs(dx)==1);
-     value+=slots[other.code>>16].light*w;
-     sum+=w;
-   }
+ for(var dx=-2;dx<=2;dx++){
+   if(dx==0 || q.x+dx<0 || q.x+dx>=i32(params.halfSize.x)){continue;}
+   let other=receivers[u32(i32(index)+dx)];
+   if(other.code==missing){continue;}
+   let w=similarity(guide,guideFor(other))*select(.25,.66,abs(dx)==1);
+   value+=slots[other.code>>16].light*w;
+   sum+=w;
  }
- store(q,value*(1./sum),guide);
+ let v=value*(1./sum);
+ return RowValue(SH(halfRound(v[0]),halfRound(v[1]),halfRound(v[2])),halfRound(guide));
 }
-@compute @workgroup_size(8,8)
-fn vertical(@builtin(global_invocation_id) tid:vec3u){
- if(any(tid.xy>=params.halfSize)){return;}
- let q=vec2i(tid.xy);
- let guide=textureLoad(inputMap,q,3,0);
+@compute @workgroup_size(16,16)
+fn tiled(@builtin(workgroup_id) group:vec3u,@builtin(local_invocation_id) tid:vec3u,@builtin(local_invocation_index) i:u32){
+ let q=vec2i(group.xy*vec2u(16,12)+tid.xy)-vec2i(0,2);
+ tile[i]=horizontal(q);
+ workgroupBarrier();
+ if(tid.y<2 || tid.y>=14 || any(vec2u(q)>=params.halfSize)){return;}
+ let guide=tile[i].guide;
  var c=SH();
  var sum=0.;
  for(var dy=-2;dy<=2;dy++){
-   if(q.y+dy<0 || q.y+dy>=i32(params.halfSize.y)){continue;}
-   let p=q+vec2i(0,dy);
-   let w=similarity(guide,textureLoad(inputMap,p,3,0))*select(select(.25,.66,abs(dy)==1),1.,dy==0);
-   c+=SH(textureLoad(inputMap,p,0,0),textureLoad(inputMap,p,1,0),textureLoad(inputMap,p,2,0))*w;
+   let other=tile[u32(i32(i)+16*dy)];
+   let w=similarity(guide,other.guide)*select(select(.25,.66,abs(dy)==1),1.,dy==0);
+   c+=other.c*w;
    sum+=w;
  }
  store(q,c*(1./max(.001,sum)),guide);
+}
+@compute @workgroup_size(8,8)
+fn raw(@builtin(global_invocation_id) tid:vec3u){
+ if(any(tid.xy>=params.halfSize)){return;}
+ let q=vec2i(tid.xy);
+ let o=receivers[tid.x+tid.y*params.halfSize.x];
+ if(params.rays==0u || o.code==missing){store(q,SH(),vec4f(0));return;}
+ store(q,slots[o.code>>16].light,guideFor(o));
 }
 `
 
@@ -432,6 +581,7 @@ fn patchSample(p:vec3f,n:vec3f,ng:vec3f,pixel:vec2f)->vec3f{
    let q=start+vec2i(x,y);
    let at=clamp(q,vec2i(0),size-1);
    let delta=1.-abs(vec2f(q)-uv);
+   if(delta.x*delta.y==0.){continue;}
    let w=delta.x*delta.y*similarity(guide,textureLoad(patches,at,3,0));
    let coeff=mat3x4f(textureLoad(patches,at,0,0),textureLoad(patches,at,1,0),textureLoad(patches,at,2,0));
    light+=(vec4f(1,n)*coeff)*w;
@@ -442,7 +592,7 @@ fn patchSample(p:vec3f,n:vec3f,ng:vec3f,pixel:vec2f)->vec3f{
 }
 `
 
-export async function patchKernels(device, shared, existing) {
+export async function patchKernels(device, shared, result, layout) {
   const compile = async (source, names) => {
     const module = device.createShaderModule({ code: source })
     const errors = (await module.getCompilationInfo()).messages.filter(m => m.type === 'error')
@@ -453,15 +603,19 @@ export async function patchKernels(device, shared, existing) {
       ),
     )
   }
-  const result = existing ?? {}
-  const [base, filter, trace] = await Promise.all([
-    existing ? null : compile(allocation, ['allocate', 'seedBounce', 'commit']),
-    existing ? null : compile(reconstruction, ['horizontal', 'vertical']),
-    compile(transport(shared), ['estimate', 'emitLamp']),
+  const faces = layout === 'faces' || layout === 'harbor'
+  const [base, filter, trace, forward, cached] = await Promise.all([
+    result.allocate ? null : compile(allocation(faces ? 'faces' : layout), ['allocate', 'seedBounce', 'commit']),
+    result.raw ? null : compile(reconstruction, ['raw', 'tiled']),
+    compile(transport(shared, faces, layout === 'harbor'), ['estimate', 'emitLamp']),
+    faces && !result.forward ? compile(allocation('forward'), ['allocate']) : null,
+    shared && layout === 'faces' ? compile(transport(true, true, false, true), ['estimate']) : null,
   ])
+  if (cached) result.cached = cached[0]
+  if (forward) result.forward = forward[0]
   if (base) {
     ;[result.allocate, result.seed, result.commit] = base
-    ;[result.horizontal, result.vertical] = filter
+    ;[result.raw, result.tiled] = filter
   }
   result[shared ? 'grid' : 'mesh'] = trace[0]
   result.emit = trace[1]
@@ -479,12 +633,12 @@ export class SurfacePatches {
     this.n = n
     this.order = rays
     this.capacity = n === 16 ? 16384 : 32768
-    this.params = device.createBuffer({ size: 32, usage: GPUBufferUsage.UNIFORM | GPUBufferUsage.COPY_DST })
+    this.params = device.createBuffer({ size: 80, usage: GPUBufferUsage.UNIFORM | GPUBufferUsage.COPY_DST })
     this.slots = this.storage(this.capacity * 64)
     this.work = this.storage(16 + this.capacity * 80)
     this.pathCache = this.storage(lampPaths * 32 + this.capacity * historyFrames * rays * 16)
     // The ordinary marker shader shares the volume layout with all
-    // scenes. Only the deferred material pipeline consumes the SH image.
+    // scenes. Both material paths consume the reconstructed SH image.
     this.empty = device.createTexture({
       size: [1, 1, 1],
       dimension: '3d',
@@ -505,18 +659,32 @@ export class SurfacePatches {
         (v, b) => v + (b?.size ?? 0),
         8,
       ) +
-      (this.pixels ?? 0) * 64
+      (this.pixels ?? 0) * 32
     )
   }
   get pending() {
     return this.remaining > 0
   }
   setScene(scene, renderer) {
-    if (this.model !== scene.model) {
+    this.pipelines = renderer.patchPipelines
+    this.extent = scene.extent
+    this.motion = scene.motion
+    const geometry = scene.model ?? scene.mesh
+    if (this.geometry !== geometry) {
+      this.geometry = geometry
       this.nodes?.destroy()
       this.ids?.destroy()
       this.model = scene.model
-      const { nodes, triangles } = hierarchy(scene)
+      const { nodes, triangles, movingStart } = hierarchy(scene, { paired: true })
+      if (this.motion) {
+        this.movingStart = movingStart
+        this.initialOffset = this.motion.offset ?? 0
+        // Node two is the ferry's root at the pose used to build the tree.
+        this.low = nodes.slice(16, 19)
+        this.high = nodes.slice(20, 23)
+        this.low[0] -= this.motion.span + this.initialOffset
+        this.high[0] += this.motion.span - this.initialOffset
+      }
       this.nodes = upload(this.device, nodes, GPUBufferUsage.STORAGE)
       this.ids = upload(this.device, triangles, GPUBufferUsage.STORAGE)
     }
@@ -534,15 +702,13 @@ export class SurfacePatches {
     if (this.pixels + this.capacity > 2 ** 21) throw Error('Patch receiver limit exceeded')
     this.receivers?.destroy()
     this.receivers = this.storage(16 * (this.pixels + this.capacity))
-    this.maps?.forEach(t => t.destroy())
-    this.maps = Array.from({ length: 2 }, () =>
-      this.device.createTexture({
-        size: [w, h, 4],
-        format: 'rgba16float',
-        usage: GPUTextureUsage.STORAGE_BINDING | GPUTextureUsage.TEXTURE_BINDING | GPUTextureUsage.COPY_DST,
-      }),
-    )
-    ;[this.intermediate, this.output] = this.maps.map(t => t.createView({ dimension: '2d-array' }))
+    this.map?.destroy()
+    this.map = this.device.createTexture({
+      size: [w, h, 4],
+      format: 'rgba16float',
+      usage: GPUTextureUsage.STORAGE_BINDING | GPUTextureUsage.TEXTURE_BINDING,
+    })
+    this.output = this.map.createView({ dimension: '2d-array' })
     this.terrain = null
     this.reset = true
   }
@@ -553,6 +719,7 @@ export class SurfacePatches {
     // Compare the shadow bits as integers. A full mask is NaN as f32.
     if (!this.shadowMask || sources.mask.some((bits, i) => bits !== this.shadowMask[i])) {
       this.shadowMask = sources.mask.slice()
+      this.relight = this.frame + 1
       this.changed = true
     }
     if (
@@ -567,6 +734,7 @@ export class SurfacePatches {
     for (let i = header; i < end; i++) {
       if (data[i] === this.lighting[i]) continue
       this.changed = true
+      this.relight = this.frame + 1
       if ((i - header) % 8 >= 3 || Math.abs(data[i] - this.lighting[i]) > 0.4) this.reset = true
     }
     this.lighting.set(data.subarray(0, end))
@@ -579,8 +747,12 @@ export class SurfacePatches {
     this.controls = settings
     const camera = [...view.data, uniforms[25]]
     const moved = !this.camera || camera.some((x, i) => x !== this.camera[i])
-    if (moved) this.changed = true
-    if (moved || this.reset) this.stable = 0
+    const offset = this.motion?.offset ?? 0
+    this.moved = !!this.motion && this.offset !== offset
+    this.offset = offset
+    if (this.moved) this.relight = this.frame + 1
+    if (moved || this.moved) this.changed = true
+    if (moved || this.moved || this.reset) this.stable = 0
     if (this.camera && camera.slice(0, 3).some((v, i) => Math.abs(v - this.camera[i]) > 2)) this.reset = true
     this.camera = camera
     if (this.reset || this.changed) this.remaining = this.enabled ? 2 * historyFrames : 1
@@ -588,31 +760,33 @@ export class SurfacePatches {
     return this.pending
   }
   bind(renderer) {
-    const { terrain, shadows, sources } = renderer
+    const { shadows, sources } = renderer
+    const terrain = renderer.terrain ?? renderer.faces
+    const lighting = shadows.gridResources ?? shadows.resources
     this.terrain = terrain
     const { pipelines: p } = this
     const resources = {
       0: { buffer: this.params },
       1: { buffer: this.nodes },
       2: { buffer: this.ids },
-      3: { buffer: this.model.vertex },
+      3: { buffer: this.model?.vertex ?? renderer.mesh },
       4: { buffer: sources.lights },
-      5: shadows.resources[0],
-      6: shadows.resources[1],
-      7: shadows.resources[2],
-      8: this.model.maps[0],
-      9: this.model.maps[1],
-      10: this.model.maps[2],
+      5: lighting[0],
+      6: lighting[1],
+      7: lighting[2],
+      8: this.model?.maps[0],
+      9: this.model?.maps[1],
+      10: this.model?.maps[2],
       11: { buffer: this.slots },
       12: { buffer: this.work },
       13: { buffer: this.receivers },
-      14: sources.sunView,
+      14: shadows.environment?.view ?? sources.sunView,
       ...shadows.fallback,
       17: { buffer: this.pathCache },
       18: { buffer: renderer.options },
-      19: terrain.views[0],
+      19: terrain.views[this.model && !terrain.landscape ? 2 : 0],
       20: terrain.views[1],
-      21: this.intermediate,
+      21: terrain.views[2],
       22: this.output,
     }
     const make = (pipeline, ids, x, y = 1) => {
@@ -629,42 +803,53 @@ export class SurfacePatches {
     const gx = Math.ceil(this.w / 8),
       gy = Math.ceil(this.h / 8),
       groups = this.capacity / 64
-    this.allocate = make(p.allocate, [0, 11, 12, 13, 18, 19, 20], gx, gy)
+    const maps = this.model ? [8, 9, 10] : []
+    const receiverInputs = this.model ? [20] : terrain.half ? [3] : [3, 20, 21]
+    this.allocate = make(terrain.half ? p.forward : p.allocate, [0, 11, 12, 13, 18, 19, ...receiverInputs], gx, gy)
     this.seed = make(p.seed, [0, 11, 12, 13, 18], groups)
-    this.emit = make(p.emit, [0, 1, 2, 3, 4, 8, 9, 10, 17])
+    this.emit = make(p.emit, [0, 1, 2, 3, 4, ...maps, 17])
     this.estimate = make(
       shadows.shared ? p.grid : p.mesh,
-      [0, 1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12, 13, 14, ...(shadows.shared ? [] : [15, 16]), 17, 18],
+      [0, 1, 2, 3, 4, 5, 6, 7, ...maps, 11, 12, 13, 14, ...(shadows.shared ? [] : [15, 16]), 17, 18],
       groups,
     )
+    // Use chart vertices in place of the cluster list to stay within
+    // WebGPU's eight storage buffers per stage. Both paths share filtering.
+    if (shadows.shared && p.cached) {
+      resources[23] = shadows.cache.view
+      resources[24] = { buffer: shadows.cache.charts }
+      this.cached = make(p.cached, [0, 1, 2, 3, 4, 5, 6, 11, 12, 13, 14, 17, 23, 24], groups)
+    } else this.cached = null
     this.commit = make(p.commit, [0, 11, 12], groups)
-    this.vertical = make(p.vertical, [0, 21, 22], gx, gy)
-    this.raw = make(p.horizontal, [0, 11, 13, 18, 22], gx, gy)
-    resources[22] = this.intermediate
-    this.horizontal = make(p.horizontal, [0, 11, 13, 18, 22], gx, gy)
+    const inputs = [0, 11, 13, 18, 22]
+    this.raw = make(p.raw, inputs, gx, gy)
+    this.tiled = make(p.tiled, inputs, Math.ceil(this.w / 16), Math.ceil(this.h / 12))
   }
   encode(encoder, renderer, timing) {
     this.remaining--
     if (this.reset) {
       encoder.clearBuffer(this.slots)
       this.frame = 0
+      this.relight = 1
       this.reset = false
     }
-    if (this.terrain !== renderer.terrain) this.bind(renderer)
+    if (this.terrain !== (renderer.terrain ?? renderer.faces)) this.bind(renderer)
     const [secondary, fromLamps, filter] = this.controls
     const reuse = this.enabled && !secondary && !fromLamps && this.stable >= historyFrames
     this.stable++
-    const config = new Uint32Array([
-      ++this.frame,
-      this.enabled ? this.order : 0,
-      this.w,
-      this.h,
-      0,
-      +secondary,
-      +fromLamps,
-      +filter + (reuse ? 2 : 0),
-    ])
-    new Float32Array(config.buffer)[4] = this.n / 2
+    const config = new Uint32Array(20)
+    config.set([++this.frame, this.enabled ? this.order : 0, this.w, this.h, 0, +secondary, +fromLamps, +reuse])
+    const floats = new Float32Array(config.buffer)
+    floats[4] = this.model ? this.n / 2 : this.n * 4 * (this.extent / 32)
+    floats[8] = this.extent
+    config[15] = this.relight
+    if (this.motion) {
+      config[9] = +this.moved
+      floats[10] = this.offset - this.initialOffset
+      config[11] = this.movingStart
+      floats.set(this.low, 12)
+      floats.set(this.high, 16)
+    }
     this.device.queue.writeBuffer(this.params, 0, config)
     if (!reuse) encoder.clearBuffer(this.work, 0, 16)
     const begin = label => encoder.beginComputePass({ label, timestampWrites: timing?.pass('gi', label) })
@@ -677,15 +862,14 @@ export class SurfacePatches {
       }
       const pass = begin('Patch tracing')
       if (fromLamps && this.lampCount) this.emit(pass)
-      this.estimate(pass)
+      const estimate = this.cached && !secondary && !fromLamps ? this.cached : this.estimate
+      estimate(pass)
       if (!reuse) this.commit(pass)
       pass.end()
     }
     const pass = begin('Patch reconstruction')
-    if (filter) {
-      this.horizontal(pass)
-      this.vertical(pass)
-    } else this.raw(pass)
+    if (filter && this.enabled) this.tiled(pass)
+    else this.raw(pass)
     pass.end()
   }
   dispose() {
@@ -698,7 +882,7 @@ export class SurfacePatches {
       this.ids,
       this.empty,
       this.receivers,
-      ...(this.maps ?? []),
+      this.map,
     ])
       b?.destroy()
   }

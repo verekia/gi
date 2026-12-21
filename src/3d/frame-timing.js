@@ -1,7 +1,7 @@
 // Reserve pairs for optional injection, fill, lamp passes, sun, up to
-// four filtered surface bounces and the final draw through tone mapping.
+// four filtered bounces, character shadows, geometry, lighting and post.
 // Only the pairs used by this frame are read. A cached stage stays null.
-export const queriesPerFrame = 32
+export const queriesPerFrame = 48
 const stages = ['gi', 'lamps', 'lampShadows', 'sun', 'draw']
 
 // A cache hit has no update cost to sample. Keep a genuine zero when
@@ -39,6 +39,7 @@ export class FrameTiming {
     // within each stage, keeping the whole frame independent of the split.
     if (!this.stages.length) throw RangeError('No GPU passes recorded')
     const details = {}
+    let drawCovered = 0
     const intervals = { gi: [], lamps: [], lampShadows: [], sun: [], draw: [] }
     let first = stamps[this.base],
       last = first
@@ -48,7 +49,15 @@ export class FrameTiming {
         end = stamps[index + 1]
       if (start === undefined || end === undefined || end < start) throw RangeError('Invalid GPU timestamp pair')
       intervals[stage].push([start, end])
-      if (this.details?.[i]) details[this.details[i]] = Number(end - start) / 1e6
+      const label = this.details?.[i]
+      // On tile GPUs a later pass can begin vertex work long before its
+      // inputs are ready. Assign overlapping Draw time to the first pass
+      // submitted, so its breakdown always sums to the measured union.
+      if (stage === 'draw') {
+        const covered = elapsed(intervals.draw)
+        if (label) details[label] = (details[label] ?? 0) + (covered - drawCovered)
+        drawCovered = covered
+      } else if (label) details[label] = Number(end - start) / 1e6
       if (start < first) first = start
       if (end > last) last = end
     }
@@ -62,7 +71,7 @@ export class FrameTiming {
       // The method comparison reports all direct updates, counting overlap once.
       lampTotal: elapsed([...intervals.lamps, ...intervals.lampShadows]),
       sun: elapsed(intervals.sun),
-      draw: elapsed(intervals.draw),
+      draw: intervals.draw.length ? drawCovered : null,
     }
   }
 }
@@ -85,4 +94,22 @@ export function formatLampShadows(ms, method) {
   if (method === 'off') return 'off'
   if (method === 'grid') return 'inline'
   return formatGpuTime(ms)
+}
+
+export function formatDraw(sample, deferred) {
+  const parts = []
+  const add = (label, time) => parts.push(label + ' ' + formatGpuTime(time ?? null))
+  if (sample.depth !== undefined) add('Depth', sample.depth)
+  if (deferred) {
+    add('Geometry', sample.geometry)
+    add('Lighting', sample.lighting)
+  } else {
+    if (sample.geometry !== undefined) add('Receivers', sample.geometry)
+    add('Geometry + lighting', sample.forward)
+  }
+  const scene = parts.join(' · ')
+  parts.length = 0
+  if (sample.character !== undefined) add('Character shadow', sample.character)
+  add('Post FX', sample.post)
+  return scene + '\n' + parts.join(' · ')
 }

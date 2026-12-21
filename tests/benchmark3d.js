@@ -464,6 +464,8 @@ export function lightingMemory(scene, volume, renderer, emit) {
     (volume.surface?.bytes ?? 0) +
     (emit.fill?.bytes ?? 0) +
     volume.bytes +
+    // Forward patches need a dedicated half-resolution receiver and depth.
+    (renderer.faces?.half ? volume.pixels * (16 + 4) : 0) +
     emit.lights.size +
     (emit.solids?.size ?? 0) +
     (voxels?.size ?? 0)

@@ -1,7 +1,11 @@
 // Depth-first threading lets a GPU ray jump over an entire missed subtree
 // without a private stack. Each node stores min.xyz, escape, max.xyz, leaf.
 // A leaf encodes the first triangle and a count of up to six.
-export function hierarchy({ model, mesh }) {
+// Patches trace continuously. Put siblings together so each step can
+// test both bounds at once, storing either the child pair or a tagged
+// leaf in word 3. Keep the threaded layout for CPU walks and reference rays.
+export const branchDepth = 40
+export function hierarchy({ model, mesh, motion }, { paired = false } = {}) {
   const count = model ? model.indices.length / 3 : mesh.length / 27
   const pos = model ? new Float32Array(model.vertices.length / 2) : mesh
   const stride = model ? 3 : 9
@@ -32,9 +36,10 @@ export function hierarchy({ model, mesh }) {
   }
   const nodes = new Float32Array(count * 16),
     ints = new Uint32Array(nodes.buffer)
-  let next = 0
-  function build(start, end, depth) {
-    const node = next++ * 8
+  let next = 1,
+    movingStart
+  function build(start, end, depth, index) {
+    const node = index * 8
     let axis = 0,
       span = -1,
       cut = 0
@@ -59,6 +64,17 @@ export function hierarchy({ model, mesh }) {
         cut = (left + right) / 2
       }
     }
+    // Keep a rigid suffix in its own subtree. The ray shader translates
+    // its bounds by the same amount as the vertices, without rebuilding.
+    if (paired && motion && depth === 0) {
+      const split = motion.start / 27
+      ints[node + 3] = 1
+      next = 3
+      build(0, split, 1, 1)
+      movingStart = next
+      build(split, end, 1, 2)
+      return
+    }
     if (end - start <= 6) ints[node + 7] = start * 8 + (end - start)
     else {
       let mid = start
@@ -69,13 +85,23 @@ export function hierarchy({ model, mesh }) {
           ids[i] = t
         }
       if (mid === start || mid === end || depth > 36) mid = (start + end) >> 1
-      build(start, mid, depth + 1)
-      build(mid, end, depth + 1)
+      if (paired) {
+        // Bound the private GPU stack even for adversarial splits.
+        if (Math.max(mid - start, end - mid) > 6 * 2 ** (branchDepth - depth - 1)) mid = (start + end) >> 1
+        const pair = next
+        next += 2
+        ints[node + 3] = pair
+        build(start, mid, depth + 1, pair)
+        build(mid, end, depth + 1, pair + 1)
+        return
+      }
+      build(start, mid, depth + 1, next++)
+      build(mid, end, depth + 1, next++)
     }
-    ints[node + 3] = next
+    ints[node + 3] = paired ? 0x80000000 | ints[node + 7] : next
   }
-  build(0, count, 0)
+  build(0, count, 0, 0)
   const triangles = new Uint32Array(count * 3)
   for (let t = 0; t < count; t++) for (let j = 0; j < 3; j++) triangles[t * 3 + j] = indices[3 * ids[t] + j]
-  return { nodes: nodes.subarray(0, next * 8), triangles, positions: pos, stride }
+  return { nodes: nodes.subarray(0, next * 8), triangles, positions: pos, stride, movingStart }
 }

@@ -392,11 +392,11 @@ struct Surface {
 }
 `
 
-export const cachedLighting =
+export const cachedLighting = (map = 5, vertices = 6) =>
   chartType +
   `
-@group(0) @binding(5) var directMap:texture_2d<f32>;
-@group(0) @binding(6) var<storage,read> charts:array<Chart>;
+@group(0) @binding(${map}) var directMap:texture_2d<f32>;
+@group(0) @binding(${vertices}) var<storage,read> charts:array<Chart>;
 `
 
 class SurfaceCache {
@@ -687,7 +687,7 @@ export class Shadows {
       const resources = [gridView, filtering, { buffer: this.blocks }]
       this.gridResources = resources
       if (this.model || scene.motion) this.resources = resources
-      if (!this.model)
+      if (!this.model && (!scene.motion || this.cacheLayout))
         this.cache = new SurfaceCache(
           device,
           pipelines.gridCache,
@@ -726,7 +726,7 @@ export class Shadows {
       device.createSampler({ compare: 'less-equal', magFilter: 'linear', minFilter: 'linear' }),
       { buffer: this.blocks },
     ]
-    if (this.city || this.cacheLayout)
+    if ((this.city && !scene.motion) || this.cacheLayout)
       this.cache = new SurfaceCache(
         device,
         this.environment ? pipelines.outdoor : this.city ? pipelines.cache : pipelines.smallCache,

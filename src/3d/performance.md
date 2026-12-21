@@ -95,6 +95,9 @@ Follow the [headless setup](../../README.md#webgpu-checks). Run one command at a
 node scripts/headless.mjs gi
 node scripts/headless.mjs lamps
 node scripts/headless.mjs terrain
+node scripts/headless.mjs renderers
+node scripts/headless.mjs patch-scenes
+node scripts/headless.mjs profile alpine-river fixed@forward,fixed@deferred,pan@forward,pan@deferred
 node scripts/headless.mjs profile alpine-river day,day-pan,fixed,pan,walk,idle,pan:mesh,pan:off,pan:grid
 node scripts/headless.mjs profile alpine-river fixed:clearance:cones:0,fixed:clearance:cones:1,fixed:clearance:cones:18
 node scripts/headless.mjs profile sponza fixed,pan,walk,pan:off,pan:grid
@@ -102,15 +105,64 @@ node scripts/headless.mjs profile bistro fixed,pan,walk,pan:off,pan:grid
 node scripts/headless.mjs profile alpine-river fixed:clearance:image,pan:clearance:image,day:clearance:image
 ```
 
-Each profile case takes the form `motion[:visibility[:solver[:lampCount]]]`. The motion can be `fixed`, `pan`, `walk`, `idle`, `day`, `day-pan` or `day-idle`. Day disables lamps and takes no count override. The other Alpine river cases use the Dusk sun and sky even with a count of zero. Idle places a stationary character in the scene. Omitted fields use scene defaults. Use `auto` to select default visibility with a specific solver. See [method IDs](methods.js).
+The `renderers` check compares both paths in every scene, including a repeated view and a switch back to Forward. The `patch-scenes` check verifies that bounce changes the rendered image in every scene and both renderers, then exercises secondary patches and lamp sampling. Add a comma-separated scene list to limit either check.
+
+Each profile case takes the form `motion[:visibility[:solver[:lampCount]]][@renderer]`. The renderer can be `forward`, `deferred` or `auto` (the default). The motion can be `fixed`, `pan`, `walk`, `idle`, `day`, `day-pan` or `day-idle`. Day disables lamps and takes no count override. The other Alpine river cases use the Dusk sun and sky even with a count of zero. Idle places a stationary character in the scene. Omitted fields use scene defaults. Use `auto` to select default visibility with a specific solver. See [method IDs](methods.js).
+
+**Draw** counts the union of GPU pass intervals. Forward combines geometry and lighting in one timer. Deferred shows them separately, including any static lighting refresh in Lighting. Both include post effects, character shadow maps and any depth prepass. With Forward and Surface Patches, Geometry measures the GI receiver pass. Within Draw, time shared by overlapping passes goes to the earlier submitted pass. A single frame’s parts add to Draw before rounding. Independent profile medians can differ from that sum. Compare Draw and total frame time while moving as well as at rest to see the effect of geometry reuse.
 
 The profile uses 4× MSAA, SSAO, smooth bloom and visible lamp markers for controlled comparisons. This differs from some scene presets. It collects 25 frames and omits six warm-up frames from the medians. With 19 samples the nearest-rank p95 is the maximum. Repeat runs before judging small changes. A null stage indicates no timed update. GPU timestamps were quantized to about 0.066 ms, and CPU submission times can round to zero.
 
 `setup` includes scene construction and binding after asset loading and pipeline preparation. Later cases can reuse model data. `firstCPU` and `cpu` measure encoding through queue submission. `firstGPU` and `frame` report GPU time. The final canvas hash is captured outside the timed work. Compare hashes with the same browser, adapter, frame count and test harness on both revisions.
 
+## Surface Patches in Citadel
+
+With Forward, Shared grid and 128 moving lamps at 1280 × 720, the median Surface Patches update fell from **2.33 to 0.66 ms** on Apple M3 in headless Chrome 159. Full frame time fell from **3.93 to 2.29 ms**. The camera moved every frame. Four runs rotated the starting solver, each with six warmups and 13 measured frames.
+
+| Method                      | GI medians in rotation order (ms) | Frame medians in rotation order (ms) |
+| --------------------------- | --------------------------------- | ------------------------------------ |
+| Surface Patches before      | 2.29, 2.23, 2.36, 2.62            | 3.93, 3.93, 3.93, 4.39               |
+| Surface Patches after       | 0.66, 0.66, 0.66, 0.59            | 2.29, 2.23, 2.29, 2.29               |
+| Voxel cones in the new runs | 0.52, 0.46, 0.46, 0.52            | 2.03, 1.97, 1.90, 2.03               |
+
+The default patch shader reuses the direct lighting atlas for front-facing hits. The lamp pass still computes that atlas for direct shading. Moving lamps refresh the indirect contribution from all saved hits in the current frame. When lighting stays fixed, a running spherical harmonic sum lets the solver shade only new hits. Two initial rays cost more on the first frame but reduce noise on newly exposed surfaces. The first GI update took 0.79 ms at the median.
+
+| Citadel quality check                     | Before | After |
+| ----------------------------------------- | -----: | ----: |
+| First-frame RGB SSIM × 100, 2,048 samples |  80.83 | 83.74 |
+| First-frame bounce error, 256 samples     |  22.07 | 16.97 |
+| Frame 20 bounce error, 256 samples        |  11.36 | 11.22 |
+| Frame 20 RGB SSIM × 100, 256 samples      |  82.55 | 82.62 |
+| Lamp flicker                              |   1.62 |  1.54 |
+| Camera flicker                            |   9.43 |  8.66 |
+
+The three still views are weighted equally. The settled comparison paired both shaders with the same reference for each view. At frame 20 the Stairs score slipped from 84.30 to 84.27, Terraces rose from 83.25 to 83.44 and Arches rose from 80.11 to 80.14. Isolated bounce error fell in all three. Compare within each row because reference noise differs between sample counts. The atlas interpolates nearby lighting values, so individual pixels can differ at contacts and shadow edges.
+
+Lighting data used 12.78 MiB of CPU arrays and an estimated 51.59 MiB of GPU allocations. The GPU estimate includes 4.39 MiB for the half-resolution receiver and depth targets. The overlay counts that receiver pass under Draw.
+
+Run `node scripts/headless.mjs gi 0` and repeat with offsets 2, 4 and 6. For each of `stairs`, `terraces` and `arches`, run `node scripts/headless.mjs fidelity stairs` and `node scripts/headless.mjs lighting stairs`, substituting the view name. Use `node scripts/headless.mjs settled stairs` to isolate bounce error on frame 20 against the same 256-sample reference. Run `node scripts/headless.mjs motion lamps` and `node scripts/headless.mjs motion camera` for the flicker diagnostics. The optional `REFERENCE_PAUSE_MS` environment variable inserts a pause after each 32 samples of the untimed path reference. It leaves sample counts, random seeds and timed GPU passes unchanged.
+
 ## Surface Patches in Alpine river
 
 The [experimental solver](README.md#surface-patches) improves indirect lighting slightly in the tested view, with higher GPU time and setup cost. Alpine river still defaults to Voxel cones.
+
+### Camera motion after optimizing traversal and filtering
+
+The new ray traversal checks sibling bounds together and visits the closer subtree first. It skips a deferred subtree only when its entry is farther away than the closest opaque hit. Filtered lighting uses a single workgroup per 16 × 12 tile including two border rows on either side. This saves a 7.03 MiB intermediate texture at 720p, bringing total patch storage from 45.6 to 38.6 MiB. The final shader also skips neighbors with zero interpolation weight.
+
+One matched run on Apple M3 in Chrome 159 compared `b0ef9a4`, the optimized solver and Voxel cones in that order at 1280 × 720, Game, Fine, Dusk, 18 lamps and Clearance shadows. These are GPU medians in milliseconds over the last 60 of 120 frames per case. The shorter path samples different views from the 360-frame benchmark below. The thermal guard interrupted longer runs, which are excluded. Compare within this table only.
+
+| Camera | Previous GI | Optimized GI | Cones GI | Previous frame | Optimized frame | Cones frame |
+| ------ | ----------: | -----------: | -------: | -------------: | --------------: | ----------: |
+| Fixed  |        0.59 |         0.39 |     0.46 |           4.00 |            3.93 |        3.60 |
+| Pan    |        1.70 |         1.05 |     0.66 |          10.22 |            9.96 |        8.59 |
+| Walk   |        2.29 |         1.18 |     0.59 |          12.19 |           11.21 |        9.90 |
+
+Panning spent 0.33 ms allocating patches, 0.52 ms tracing and relighting, and 0.20 ms filtering. Walking spent 0.33, 0.66 and 0.20 ms respectively. Camera motion brings in new receivers that need triangle intersections. The solver also depends on the current frame’s material buffer and evaluates the filtered result per covered surface in Draw. The measured frame includes both costs.
+
+The traversal alone matched the previous final canvas hash on all three paths. The tiled filter rounds its intermediate values locally. Across the three final 720p frames the largest change was one 8-bit level, with fewer than 0.03% of RGB values changing in each frame. The 128-sample indirect reference check gave a linear mean absolute error of 0.00027360 versus 0.00027357 previously and SSIM of 0.93289 versus 0.93285. Ray counts, patch density, temporal history, filter support and MSAA stayed the same.
+
+### Original implementation at `b0ef9a4`
 
 Five paired runs on Apple M3, Chrome 159, 1280 × 720, Game, Fine, Dusk, 18 lamps and Clearance shadows. Each pair alternated method order. The table gives the median of five run medians and the median of five run p95 values, in GPU milliseconds. Each run discarded 60 warm-up frames and measured the next 300. The benchmark submits frames without waiting for display refresh.
 
