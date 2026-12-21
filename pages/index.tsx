@@ -1,13 +1,13 @@
 import { useEffect } from 'react'
 import { lightingDefaults } from '../src/3d/lamp-shadows'
-import { scenes } from '../src/3d/routes'
+import { defaultScene, scenes } from '../src/3d/routes'
 import { Pipeline } from '../src/3d/Pipeline'
 import { Guide } from '../src/Guide'
 import { giNames, lampNames } from '../src/3d/methods'
 import { SolverComparison } from '../src/3d/SolverComparison'
 import { Header } from '../src/Header'
 
-export default function Lab({ initialScene = 'citadel' }: { initialScene?: string }) {
+export default function Lab({ initialScene = defaultScene }: { initialScene?: string }) {
   const defaults = lightingDefaults(initialScene, '')
   useEffect(() => {
     void import('../src/3d/app.js')
@@ -15,7 +15,6 @@ export default function Lab({ initialScene = 'citadel' }: { initialScene?: strin
 
   return (
     <div className="lab">
-      <Header />
       <main>
         <section id="stage" aria-label="3D viewport">
           <canvas
@@ -54,8 +53,13 @@ export default function Lab({ initialScene = 'citadel' }: { initialScene?: strin
               <i data-icon="expand" />
             </button>
           </div>
+          <button id="walk" aria-pressed="false">
+            <i data-icon="walk" />
+            <span>Enter scene</span>
+          </button>
         </section>
         <aside>
+          <Header />
           <section className="scene-controls" aria-label="Scene">
             <div className="picker">
               <i data-icon="layers" />
@@ -73,6 +77,14 @@ export default function Lab({ initialScene = 'citadel' }: { initialScene?: strin
               Reset
             </button>
             <div id="dayControls" hidden>
+              <div id="alpinePresets" role="group" aria-label="Landscape lighting" hidden>
+                <button type="button" data-preset="daytime">
+                  <i data-icon="sun" /> Daytime
+                </button>
+                <button type="button" data-preset="dusk">
+                  <i data-icon="sunset" /> Dusk
+                </button>
+              </div>
               <label className="range">
                 Time of day<output htmlFor="hour"></output>
                 <input id="hour" type="range" min="6" max="18" step="0.1" defaultValue="16" />
@@ -317,9 +329,9 @@ export default function Lab({ initialScene = 'citadel' }: { initialScene?: strin
               <span>Show lamps</span>
               <input type="checkbox" role="switch" id="markers" />
             </label>
-            <label className="range" id="many" hidden>
+            <label className="range" id="many">
               Lights<output id="countLabel" htmlFor="count"></output>
-              <input type="range" id="count" min="1" max="256" defaultValue="128" />
+              <input type="range" id="count" min="0" max="256" defaultValue="128" />
             </label>
             <label className="range">
               Strength<output htmlFor="intensity">100%</output>
@@ -460,6 +472,10 @@ export default function Lab({ initialScene = 'citadel' }: { initialScene?: strin
           look grainy, especially with many lights. Move the camera or change a setting to return to the paused scene.
         </p>
         <h3>Textured scenes</h3>
+        <p>
+          Alpine river opens in Daytime with the lamps off. Dusk lowers the sun and turns on 18 lamps. Six move through
+          the valley when animation is on. Set Lights to zero to turn them all off at any time of day.
+        </p>
         <p>
           Sponza and Bistro download separately. Choose Mesh maps for detailed highlights on metal, fabric and stone.
           Adjust Lights to use up to 14 lamps. Outside Baked APV, two drift through open space and the rest stay put.

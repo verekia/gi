@@ -5,8 +5,8 @@ import { modelClearanceSize } from './lamp-shadows.js'
 import { Columns } from './columns.js'
 import { mesh } from './scene.js'
 
-// The first two lights drift in open space. The others light architectural
-// features and keep their shadow maps until the user moves them.
+// The first two lamps get full-resolution shadow tiles. Additional moving
+// lights in Alpine river use the smaller tiles below them.
 export const modelLightCount = 5
 export const movingLights = 2
 
@@ -15,14 +15,30 @@ function lamp(x, y, z, hex, power, radius = 0.32, drift = null) {
 }
 
 export const models = {
-  nature: {
+  'alpine-river': {
+    lampReach: 4.5,
     camera: [-0.065, 0.067, 5, [16.24, 4.84, 22]],
     lamps: [
-      lamp(15.4, 4.78, 24.7, '#ffe19b', 0.21, 0.041, [0.11, 0.24, 0.42]),
-      lamp(17.8, 4.44, 22.9, '#a2d8ff', 0.14, 0.046, [0.38, 0.25, -0.32]),
-      lamp(16, 4.77, 23.4, '#ffe4a3', 0.17, 0.05),
-      lamp(17.3, 4.55, 25.5, '#9ddaff', 0.11, 0.044),
-      lamp(15.9, 4.97, 21.9, '#ffd796', 0.2, 0.05),
+      // Paths through the meadow and above the water. The angular speeds
+      // differ so the moving highlights separate as they cross the trail.
+      lamp(15.83, 5.01, 25.46, '#ffc373', 0.69, 0.053, [0.63, 1.21, 0.43]),
+      lamp(17.6, 4.65, 24.63, '#9adaff', 0.53, 0.05, [0.76, 1.88, -0.32]),
+      lamp(15.74, 5.09, 22.61, '#ffd98c', 0.65, 0.057, [1.32, 1.5, 0.28]),
+      lamp(18.52, 5.06, 22.85, '#ff9759', 0.65, 0.055, [0.76, 1.25, -0.4]),
+      lamp(16.26, 5.15, 19.3, '#ffad7b', 0.73, 0.056, [1.06, 1.36, 0.31]),
+      lamp(13.4, 5.14, 24.4, '#aebfff', 0.59, 0.059, [0.85, 1.34, -0.35]),
+      lamp(15.17, 4.82, 23.9, '#ffd18c', 0.33, 0.045),
+      lamp(16.42, 4.86, 24.42, '#ff9161', 0.29, 0.042),
+      lamp(17.68, 4.59, 21.31, '#83d6ff', 0.36, 0.045),
+      lamp(16.06, 4.88, 20.7, '#ffdf96', 0.44, 0.05),
+      lamp(14.22, 4.96, 21.95, '#f89a5b', 0.46, 0.052),
+      lamp(20.33, 5.15, 22.18, '#ffc271', 0.44, 0.056),
+      lamp(19.51, 4.96, 19.62, '#ffa468', 0.58, 0.05),
+      lamp(17.75, 4.68, 18.53, '#a3dbff', 0.39, 0.046),
+      lamp(13.47, 5.1, 17.86, '#ffb677', 0.62, 0.054),
+      lamp(15.77, 4.97, 16.83, '#ffcf79', 0.49, 0.057),
+      lamp(18.93, 4.91, 16.85, '#f8ad74', 0.55, 0.05),
+      lamp(12.75, 5.13, 26.2, '#ffb26f', 0.54, 0.052),
     ],
   },
   sponza: {
@@ -345,6 +361,7 @@ export async function loadModel(device, name, status, directory = '/scenes/') {
   const aoTexture = ao ? uploadMaterialAO(device, ao, size, count) : null
   const model = {
     name,
+    lampReach: models[name].lampReach,
     ao: aoTexture?.createView({ dimension: '2d-array' }),
     vertices: vertices.slice(),
     indices: indices.slice(),
@@ -370,6 +387,7 @@ export async function loadModel(device, name, status, directory = '/scenes/') {
     dispose() {
       this.vertex.destroy()
       this.index.destroy()
+      this.batchIndex?.destroy()
       aoTexture?.destroy()
       for (const t of textures) t.destroy()
     },
@@ -379,7 +397,7 @@ export async function loadModel(device, name, status, directory = '/scenes/') {
 
 // Build one index list per cube face for the entire lamp orbit. Include
 // the filter margin at cube edges. Use the full mesh for manual positioning.
-export function shadowFaces({ vertices, indices }, center, margin) {
+export function shadowFaces({ vertices, indices, lampReach = Infinity }, center, margin) {
   const masks = new Uint8Array(indices.length / 3)
   const sizes = new Uint32Array(6)
   const scale = 32 / 65535
@@ -400,6 +418,8 @@ export function shadowFaces({ vertices, indices }, center, margin) {
       hi[k] = scale * Math.max(x, y, z) - center[k] + margin[k]
       gap[k] = Math.max(lo[k], -hi[k], 0)
     }
+    // Distance to the expanded triangle bounds is conservative over the entire orbit.
+    if (gap[0] ** 2 + gap[1] ** 2 + gap[2] ** 2 > lampReach ** 2) continue
     let mask = 0
     for (let k = 0; k < 3; k++) {
       const depth = 0.97 * Math.max(gap[(k + 1) % 3], gap[(k + 2) % 3])

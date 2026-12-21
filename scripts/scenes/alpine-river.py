@@ -14,7 +14,7 @@ from PIL import Image, ImageDraw
 from scipy.ndimage import distance_transform_edt, map_coordinates
 
 source = Path(sys.argv[1])
-out = Path(__file__).resolve().parents[2] / "public/scenes/nature-v1.rcz"
+out = Path(__file__).resolve().parents[2] / "public/scenes/alpine-river-v1.rcz"
 rng = np.random.default_rng(43)
 random.seed(43)
 rand, choose = random.uniform, random.choice
@@ -497,11 +497,15 @@ def boulder(x, y, z, r):
             if i < sides:
                 u, v = cos(a) * rad * rand(0.83, 1.19), sin(a) * rad * rand(0.88, 1.17)
                 pos = (x + u * w, y + (level + tilt * u + rand(-0.14, 0.14)) * h, z + v * d)
-                n = unit((u - tilt * level, level * 1.7, v))
-                row.append((pos, n))
+                n = unit(((u - tilt * level) / w, level / h, v / d))
+                # Unwrap from the crown down to the buried base. Each
+                # successive ring occupies a distinct band of the texture.
+                angle = math.atan2(rad, level)
+                uv = (0.73 * w * angle * cos(a), 0.73 * d * angle * sin(a))
+                row.append((pos, n, uv))
             else:
-                pos, n = row[0]
-            k = vertex(pos, m, n, ((pos[0] - x) * 0.73, (pos[2] - z + pos[1] - y) * 0.73), (1, 0, 0), 1)
+                pos, n, uv = row[0]
+            k = vertex(pos, m, n, uv, (1, 0, 0), 1)
             if j and i:
                 quad(k - sides - 2, k - sides - 1, k, k - 1)
     for ring in [start, k - sides]:

@@ -2,6 +2,7 @@ import assert from 'node:assert/strict'
 import { test } from 'node:test'
 import { sceneFromURL, sceneURL, scenes } from '../src/3d/routes.js'
 
+import { lightingDefaults } from '../src/3d/lamp-shadows.js'
 import { rayPresets } from '../src/3d/sun.js'
 import { models } from '../src/3d/models.js'
 
@@ -39,6 +40,7 @@ test('Old links resolve and changing scenes preserves shared presets', () => {
   assert.equal(sceneFromURL(url('/?scene=sponza')), 'sponza')
   assert.equal(sceneFromURL(url('/bistro/?scene=sponza')), 'bistro')
   assert.equal(sceneURL(old, 'sponza').href, 'https://gi.dev/sponza/?solver=hybrid&sky=0#light')
-  assert.equal(sceneFromURL(url('/')), 'citadel')
-  assert.equal(sceneFromURL(url('/?scene=constructor')), 'citadel')
+  assert.equal(sceneFromURL(url('/')), 'alpine-river')
+  assert.deepEqual(lightingDefaults('alpine-river'), { gi: 'cones', direct: 'clearance' })
+  assert.equal(sceneFromURL(url('/?scene=constructor')), 'alpine-river')
 })

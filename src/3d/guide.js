@@ -1,4 +1,4 @@
-import { formatGpuTime } from './frame-timing.js'
+import { formatGpuTime, formatLampShadows } from './frame-timing.js'
 import { giNames, lampNames } from './methods.js'
 import { scenes } from './routes.js'
 
@@ -69,7 +69,8 @@ export function updatePipeline(
     const { frame, gi, lamps, sun: map, draw } = sample
     write('frame', formatGpuTime(frame))
     write('giTime', !bounce && gi === null ? 'Off' : formatGpuTime(gi))
-    write('lampTime', formatGpuTime(lamps))
+    write('lampTime', count ? formatGpuTime(lamps) : 'Off')
+    write('lampShadowTime', count ? formatLampShadows(sample.lampShadows, plan.direct.method) : 'Off')
     write('sunTime', !hasSun && map === null ? 'Off' : formatGpuTime(map))
     write('drawTime', formatGpuTime(draw))
   }

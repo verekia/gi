@@ -1,7 +1,7 @@
 // Align the path with each courtyard's opening. Times are illustrative.
 export const daylightPresets = {
   harbor: [16, 200],
-  nature: [9.1, 190],
+  'alpine-river': [9.1, 190],
   citadel: [16, 95],
   sponza: [11, 150],
   room: [14, 0],
@@ -12,7 +12,7 @@ export const daylightPresets = {
 // Frame gaps in the architecture against a shadowed backdrop. Cameras
 // use the same yaw, pitch, orbit distance and target as the scene picker.
 export const rayPresets = {
-  nature: [
+  'alpine-river': [
     { label: 'River bend', hour: 7.7, sun: 230, density: 66, scattering: 100, intensity: 20, sky: 32 },
     {
       label: 'Ridgeline',

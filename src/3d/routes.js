@@ -1,8 +1,9 @@
 // One list for the scene picker, the static exports and browser history.
+export const defaultScene = 'alpine-river'
 export const scenes = {
+  [defaultScene]: 'Alpine river',
   citadel: 'Lantern citadel',
   harbor: 'Sunlit harbor',
-  nature: 'Alpine river',
   arcade: 'Stone arcade',
   wells: 'Light wells',
   room: 'Cornell room',
@@ -21,7 +22,7 @@ export function assetStem(name) {
 export function sceneFromURL(url) {
   const slug = url.pathname.replace(/^\/|\/$/g, '')
   const name = slug && slug !== '3d' ? slug : url.searchParams.get('scene')
-  return name && Object.hasOwn(scenes, name) ? name : 'citadel'
+  return name && Object.hasOwn(scenes, name) ? name : defaultScene
 }
 
 export function sceneURL(url, name) {

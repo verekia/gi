@@ -1,10 +1,12 @@
 import { filteredAO, surfaceView } from './occlusion.js'
-import { landscape } from './nature.js'
+import { landscape } from './alpine-river.js'
+import { HikerDraw, hikerShadow } from './hiker.js'
 import { LightShafts, rayShader } from './rays.js'
 import { SunMap, sunPipeline, sunMaterial, skyBackground } from './sun.js'
 import { requiredCache, bindTransport } from './lighting.js'
 import { surfacePipelines } from './surface-bounce.js'
 import { probePipelines } from './probes.js'
+import { TerrainBuffer, terrainKey } from './deferred.js'
 import { materialPipelines } from './pbr.js'
 import { modelLinkPipelines } from './model-links.js'
 import { linkPipelines } from './links.js'
@@ -170,7 +172,7 @@ struct Screen { @builtin(position) clip:vec4f, @location(0) uv:vec2f }
 @group(0) @binding(0) var tex:texture_2d<f32>;
 @group(0) @binding(1) var linearSampler:sampler;
 @group(0) @binding(2) var depth:texture_depth_multisampled_2d;
-@group(0) @binding(3) var<uniform> options:array<vec4f,9>;
+@group(0) @binding(3) var<uniform> options:array<vec4f,12>;
 
 @fragment fn reduce(i:Screen) -> @location(0) vec4f {
   let d = 0.9/vec2f(textureDimensions(tex));
@@ -269,12 +271,14 @@ fn film(x:vec3f) -> vec3f {
   return vec4f(film(light*options[4].y),1);
 }
 ${landscape}
+${hikerShadow}
 fn sceneColor(i:Screen) -> vec3f {
   let settings = options[4];
   let pixel = textureLoad(tex,vec2i(i.clip.xy),0);
   let u = i.uv;
   var base = pixel.rgb;
   if (pixel.a>0 && options[0].w>0) { base *= filteredAO(occlusion,i.clip.xy,zAt(vec2i(i.clip.xy))); }
+  if(options[9].w>0. && pixel.a>0.){base*=hikerVisibility(i);}
   var glow = vec3f(0);
   if (settings.w>0 && options[3].w>0) {
     glow = textureSampleLevel(tex,linearSampler,u,2).rgb;
@@ -463,7 +467,21 @@ export class Renderer {
     }
     renderer.prepareGrid = async () => {
       await renderer.prepareDirect()
-      renderer.shadowPipelines.gridCache ??= await cachePipeline(device, true)
+      if (renderer.shadowPipelines.gridCache) return
+      // Dynamic geometry has no surface-cache chart. Evaluate the same
+      // occupancy or clearance field directly on the hiker's triangles.
+      const gridDraw = image =>
+        pipeline(
+          'vertex',
+          'material',
+          meshBuffers,
+          device.createShaderModule({ code: geometry(image, true, false, false, true) }),
+        )
+      ;[renderer.shadowPipelines.gridCache, renderer.gridDraw, renderer.imageGridDraw] = await Promise.all([
+        cachePipeline(device, true),
+        gridDraw(false),
+        gridDraw(true),
+      ])
     }
     renderer.prepareLinks = async (imported = false) => {
       if (!renderer.linkPipelines) {
@@ -508,7 +526,8 @@ export class Renderer {
         fullscreen('composeRays', format),
       ]),
     )
-    renderer.options = device.createBuffer({ size: 144, usage: GPUBufferUsage.UNIFORM | GPUBufferUsage.COPY_DST })
+    renderer.options = device.createBuffer({ size: 192, usage: GPUBufferUsage.UNIFORM | GPUBufferUsage.COPY_DST })
+    renderer.hiker = new HikerDraw(device, renderer.options)
     renderer.sampler = device.createSampler({ magFilter: 'linear', minFilter: 'linear' })
     renderer.balls = renderer.upload(sphere())
     renderer.detailed = renderer.upload(sphere(24))
@@ -531,7 +550,11 @@ export class Renderer {
         })
         .createView())
     // Reuse a bound array for the unused slot on models without an AO map.
-    if (pipeline === this.modelDraw && this.scene.model) resources[18] = this.scene.model.ao ?? this.scene.model.maps[1]
+    if (pipeline === this.modelDraw && this.terrain) {
+      resources[19] = this.terrain.views[0]
+      resources[20] = this.terrain.views[1]
+    } else if (pipeline === this.modelDraw && this.scene.model)
+      resources[18] = this.scene.model.ao ?? this.scene.model.maps[1]
     return this.bind(pipeline, ...resources)
   }
   bind(pipeline, ...resources) {
@@ -577,6 +600,10 @@ export class Renderer {
     this.prepareDirectScene(scene, sources)
     bindTransport(this, scene, volume, sources, preset)
     this.fillDraw = sources.fill ? this[fillKey(scene.columns, sources.fill.order)] : null
+    if (this.terrain && this.terrain.model !== scene.model) {
+      this.terrain.destroy()
+      this.terrain = null
+    }
     if (this.scene !== scene) {
       this.mesh?.destroy()
       this.voxels?.destroy()
@@ -623,16 +650,21 @@ export class Renderer {
   }
 
   bindLighting(view) {
+    this.staticFrame = null
     this.resources = [{ buffer: this.options }, view, this.sampler, { buffer: this.sources.lights }]
-    const mappedLamps = this.shadows && !this.shadows.shared
-    this.activeDraw = this.image
-      ? mappedLamps
-        ? this.imageMeshDraw
-        : this.imageDraw
-      : mappedLamps
-        ? this.directDraw
-        : this.draw
-    this.extras = mappedLamps ? this.shadows.resources : []
+    const shared = this.shadows?.shared
+    this.activeDraw = shared
+      ? this.image
+        ? this.imageGridDraw
+        : this.gridDraw
+      : this.image
+        ? this.shadows
+          ? this.imageMeshDraw
+          : this.imageDraw
+        : this.shadows
+          ? this.directDraw
+          : this.draw
+    this.extras = shared ? this.shadows.gridResources : (this.shadows?.resources ?? [])
     this.group = this.bindScene(this.activeDraw, ...this.resources, null, ...this.extras)
     if (this.scene.model) {
       const maps = this.scene.model.maps
@@ -647,7 +679,16 @@ export class Renderer {
           : this.shadows
             ? 'shadowed'
             : 'draw'
-      this.modelDraw = this.materials[material]
+      const deferred =
+        this.scene.model.name === 'alpine-river' &&
+        this.shadows &&
+        this.materials[terrainKey(this.image, this.shadows.shared)]
+      if (deferred) this.terrain ??= new TerrainBuffer(this, this.scene.model)
+      else if (this.terrain) {
+        this.terrain.destroy()
+        this.terrain = null
+      }
+      this.modelDraw = deferred || this.materials[material]
       const visibility = this.shadows?.resources ?? []
       this.modelGroup = this.bindScene(
         this.modelDraw,
@@ -655,8 +696,8 @@ export class Renderer {
         null,
         visibility[0],
         visibility[1],
-        null,
-        ...maps,
+        this.terrain ? visibility[2] : null,
+        ...(this.terrain ? [] : maps),
       )
     } else this.modelDraw = this.modelGroup = null
     if (this.shadows?.cache)
@@ -755,6 +796,8 @@ export class Renderer {
       this.targets.push(t)
       return t
     }
+    this.terrain?.destroy()
+    this.terrain = null
     this.msaa = texture('rgba16float', 4).createView()
     this.depth = texture('depth24plus', 4).createView()
     const hdr = texture('rgba16float', 1, 7)
@@ -775,7 +818,7 @@ export class Renderer {
       ],
     })
     this.compositeInputs = [hdr.createView(), this.sampler, this.depth, { buffer: this.options }, this.occlusion]
-    this.final = this.bind(this.compose, ...this.compositeInputs)
+    this.final = this.bind(this.compose, ...this.compositeInputs, null, null, null, null, null, this.hiker.view)
     if (this.resources && !this.image) this.bindLighting(this.resources[1])
     if (this.image) this.resources = null
   }
@@ -850,12 +893,15 @@ export class Renderer {
     uniforms[3] = Number(enableAO && !earlyAO) // eye.w is unused by geometry
     uniforms[15] = Number(smoothBloom)
     uniforms[16] = this.receiverOffset / settings[0]
-    const landscapeView = this.scene.model?.name === 'nature' && settings[2] === 0 && !display.capture
+    const landscapeView = this.scene.model?.name === 'alpine-river' && settings[2] === 0 && !display.capture
     const sun = this.scene.sun
-    const screenOptions = new Float32Array(36)
+    const screenOptions = new Float32Array(48)
+    const walking = display.walker && !display.capture
+    if (walking) this.hiker.update(display.walker, sun, display.lamps, screenOptions)
     screenOptions.set(uniforms)
     if (landscapeView) screenOptions.set([sun?.[0] ?? 0, sun?.[1] ?? 0, sun?.[2] ?? 0, 1 + (display.time ?? 0)], 32)
     this.device.queue.writeBuffer(this.options, 0, screenOptions)
+    if (walking) this.hiker.cast(encoder, screenOptions)
     if (this.image) {
       this.staticSun?.encode(encoder, this.mesh, this.scene.sun, timing)
       const { bounce, contacts, stamp, limit, margin = 0 } = imageOptions
@@ -883,12 +929,22 @@ export class Renderer {
       querySet: drawTime.querySet,
       beginningOfPassWriteIndex: drawTime.beginningOfPassWriteIndex,
     }
+    // With only the river in motion we can reuse the shaded HDR frame,
+    // depth, occlusion and bloom. The final pass still animates reflections.
+    const staticView = landscapeView && !walking && !this.image && !this.fog && this.sources.data[0] === 0
+    if (staticView && this.staticFrame && uniforms.every((value, i) => value === this.staticFrame[i])) {
+      post(this.context.getCurrentTexture().createView(), this.compose, this.final, drawTime)
+      return
+    }
+    this.staticFrame = staticView ? uniforms : null
+    const deferred = this.terrain && settings[2] !== 2
+    const recorded = deferred && this.terrain.record(encoder, this.depth, view, uniforms[25], start, earlyAO)
     if (earlyAO) {
-      this.depthPrepass(encoder, settings[2] !== 2 && this.scene.model, settings[2] === 2, start)
+      if (!deferred) this.depthPrepass(encoder, settings[2] !== 2 && this.scene.model, settings[2] === 2, start)
       post(this.occlusion, this.ao, this.aoGroup)
     }
     const main = encoder.beginRenderPass({
-      timestampWrites: earlyAO ? undefined : start,
+      timestampWrites: earlyAO || recorded ? undefined : start,
       colorAttachments: [
         { view: this.msaa, resolveTarget: this.mips[0], clearValue: [0, 0, 0, 0], loadOp: 'clear', storeOp: 'discard' },
       ],
@@ -899,9 +955,12 @@ export class Renderer {
     if (model) {
       main.setPipeline(this.modelDraw)
       main.setBindGroup(0, this.modelGroup)
-      main.setVertexBuffer(0, model.vertex)
-      main.setIndexBuffer(model.index, 'uint32')
-      main.drawIndexed(model.indices.length)
+      if (deferred) main.draw(3)
+      else {
+        main.setVertexBuffer(0, model.vertex)
+        main.setIndexBuffer(model.index, 'uint32')
+        main.drawIndexed(model.indices.length)
+      }
     } else {
       main.setPipeline(mapped ? this.activeMapped : cache ? this.cacheDraw : draw)
       main.setBindGroup(0, mapped ? this.map.group : cache ? cache.drawGroup : this.group)
@@ -914,6 +973,7 @@ export class Renderer {
       main.setPipeline(draw)
       main.setBindGroup(0, this.group)
     }
+    if (walking) this.hiker.draw(main)
     const lamps = lights.length > 32 ? this.balls : this.detailed
     main.setVertexBuffer(0, lamps)
     if (lights.length) main.draw(lamps.size / 36, lights.length)

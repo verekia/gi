@@ -17,60 +17,6 @@ body {
   display: none !important;
 }
 
-header .repo {
-  display: inline-flex;
-  align-items: center;
-  justify-content: center;
-  gap: 8px;
-  flex-shrink: 0;
-  height: 36px;
-  padding: 0 12px;
-  border-radius: 8px;
-  color: #cccfd5;
-  font-size: 13px;
-  font-weight: 500;
-  text-decoration: none;
-
-  svg {
-    width: 18px;
-    height: 18px;
-  }
-
-  &:hover {
-    background: #2c2e34;
-    color: white;
-  }
-}
-
-@media (max-width: 770px) {
-  header .repo {
-    width: 32px;
-    padding: 0;
-    span {
-      display: none;
-    }
-  }
-}
-
-@media (max-width: 420px) {
-  header {
-    gap: 4px;
-    h1 {
-      font-size: 15px;
-      white-space: nowrap;
-    }
-  }
-}
-
-@media (max-width: 365px) {
-  header img {
-    display: none;
-  }
-  .lab header {
-    gap: 2px;
-  }
-}
-
 .guide {
   width: min(580px, 94vw);
   max-height: 88dvh;

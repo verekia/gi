@@ -1,3 +1,4 @@
+import { terrainRecord, terrainLighting } from './deferred.js'
 import { surfaces } from './normals.js'
 import { surfaceView } from './occlusion.js'
 import { solarFlux, sunMaterial, skyBackground } from './sun.js'
@@ -100,7 +101,7 @@ const readMaterial = ` let base=textureSample(baseMap,repeatSampler,i.uv,i.layer
  if(base.a<.5){discard;}
  let eye=normalize(v.eye.xyz-i.world);
  let leaf=i.kind>.5;
- let normal=normalize(i.n)*select(-1.,1.,leaf||dot(eye,i.n)>0.);
+ let normal=normalize(i.n)*select(-1.,1.,sources.info.w<0.||leaf||dot(eye,i.n)>0.);
  var s=surface(base,detail,normal,i.t);
 `
 const imageSurface =
@@ -118,6 +119,9 @@ const depthPass = `
 @vertex fn sunVertex(i:Input)->V{
  var o=vertex(i);
  o.clip=vec4f(solar(o.world,sources.sun.xyz,sources.info.y),1);
+ // The flat river receives bank and canopy shadows. Keeping it out of
+ // the sun map avoids filtering its own depth across neighboring texels.
+ if(o.kind< -.5){o.clip=vec4f(0,0,-1,1);}
  return o;
 }
 @vertex fn depthVertex(i:Input,@builtin(instance_index) face:u32)->V{
@@ -133,14 +137,28 @@ const depthPass = `
 }
 `
 
-export async function materialPipelines(device, volumeLighting) {
-  const direct = `
-  for(var j=0u;j<u32(sources.info.x);j++){
+const direct = clustered => `
+  let range=directReach(sources.info);
+  ${
+    clustered
+      ? `
+  // The landscape fits in one 32-bit cluster mask. Skip empty regions
+  // and walk only lamps whose range overlaps this cell.
+  let id=vec3u(clamp(i.world*(f32(side)/sources.info.y),vec3f(0),vec3f(f32(side-1))));
+  let block=id.x+side*(id.y+side*id.z);
+  var mask=select(0u,blocks[block].masks[0],sources.info.x>0.);
+  while(mask!=0u){
+    let j=countTrailingZeros(mask);
+    mask&=mask-1u;`
+      : 'for(var j=0u;j<u32(sources.info.x);j++){'
+  }
     let lamp=sources.items[j];
     let delta=lamp.sphere.xyz-i.world;
-    let l=normalize(delta);
+    let dist2=max(.0001,dot(delta,delta));
+    if(dist2>=range*range){continue;}
+    let l=delta*inverseSqrt(dist2);
     let cosine=dot(n,l);
-    let attenuation=min(1.,max(lamp.sphere.w*lamp.sphere.w,sources.info.z)/max(.0001,dot(delta,delta)));
+    let attenuation=min(1.,max(lamp.sphere.w*lamp.sphere.w,sources.info.z)/dist2)*directFade(sources.info,dist2);
     if(leaf){
       // A spray represents leaves at several angles. Wrap the response
       // around the stem and transmit some light from the reverse side.
@@ -152,7 +170,9 @@ export async function materialPipelines(device, volumeLighting) {
     color+=lamp.color.rgb*(cosine*attenuation*visible(-delta,normal,j,vec3f(0),false))*brdf(s,eye,l);
   }
  `
-  const code = (separate, imageLighting, shared = false) =>
+
+export async function materialPipelines(device, volumeLighting) {
+  const code = (separate, imageLighting, shared = false, clustered = false) =>
     cameraView +
     sunMaterial +
     skyBackground +
@@ -175,6 +195,13 @@ fn shade(i:V)->vec4f{
  let uvX=dpdx(i.uv);
  let uvY=dpdy(i.uv);
 ${readMaterial}
+ var ao=1.;
+ if(v.effects.w>0.){ao=textureSampleGrad(materialAO,repeatSampler,i.uv,i.layer,uvX,uvY).r;}
+ return illuminate(i,s,normal,eye,ao);
+}
+fn illuminate(i:V,inputSurface:Surface,normal:vec3f,eye:vec3f,ao:f32)->vec4f{
+ var s=inputSurface;
+ let leaf=i.kind>.5;
  if(v.params.z==1.){s=Surface(vec3f(1),normal,0.,1.);}
  let n=s.normal;
  ${imageLighting ? 'let sample=imageSample(i.world,n,i.clip.xy); let indirect=sample.rgb; let contact=sample.a;' : 'let indirect=lighting(i.world,n)/3.14159265; let contact=1.;'}
@@ -185,9 +212,9 @@ ${readMaterial}
    if(v.effects.z>0.){color+=reflectedSky(s,eye,f);}
    else if(v.effects.z==0.){color+=f*(sky+indirect)*(.5-.3*s.rough);}
  }
- if(v.effects.w>0.){color*=textureSampleGrad(materialAO,repeatSampler,i.uv,i.layer,uvX,uvY).r;}
+ color*=ao;
  if(v.effects.x>0.){color*=contact*indirectContact(i.clip);}
-${separate ? direct : ''}
+${separate ? direct(clustered) : ''}
  let sun=sources.sun;
  if(leaf && sun.w>0.){
    color+=sunlightColor(sun.y)*daylight(i.world,sun.xyz)*leafDiffuse(dot(n,sun.xyz))*diffuse(s);
@@ -205,22 +232,26 @@ ${separate ? direct : ''}
 }
 @fragment fn material(i:V)->@location(0) vec4f{return shade(i);}
 `
-  const make = async (source, depth = '') => {
+  const make = async (source, depth = '', terrain = '') => {
+    const fullscreen = terrain === 'lightTerrain'
     const record = source === imageSurface
     const module = device.createShaderModule({ code: source })
     const errors = (await module.getCompilationInfo()).messages.filter(m => m.type === 'error')
     if (errors.length) throw Error(errors.map(m => m.lineNum + ' ' + m.message).join('\n'))
     return device.createRenderPipelineAsync({
       layout: 'auto',
-      vertex: { module, entryPoint: depth || 'draw', buffers },
+      vertex: { module, entryPoint: fullscreen ? 'triangle' : depth || 'draw', buffers: fullscreen ? [] : buffers },
       fragment: {
         module,
-        entryPoint: depth ? 'depthFragment' : record ? 'record' : 'material',
-        targets: depth
-          ? []
-          : record
-            ? [{ format: 'rgba16float' }, { format: 'rgba8unorm' }]
-            : [{ format: 'rgba16float' }],
+        entryPoint: terrain || (depth ? 'depthFragment' : record ? 'record' : 'material'),
+        targets:
+          terrain === 'recordTerrain'
+            ? [{ format: 'rgba16uint' }, { format: 'r32float' }]
+            : depth
+              ? []
+              : record
+                ? [{ format: 'rgba16float' }, { format: 'rgba8unorm' }]
+                : [{ format: 'rgba16float' }],
       },
       depthStencil: {
         format: 'depth24plus',
@@ -244,6 +275,14 @@ ${separate ? direct : ''}
     depth,
     sun,
     cameraDepth,
+    async prepareTerrain(key, shared, lighting) {
+      this.terrain ??= await make(cameraView + surfaces + terrainRecord, '', 'recordTerrain')
+      this[key] ??= await make(
+        code(true, lighting, shared, true) + (lighting ? '' : surfaces) + terrainLighting,
+        '',
+        'lightTerrain',
+      )
+    },
     async prepareGrid() {
       this.grid ??= await make(code(true, null, true))
     },

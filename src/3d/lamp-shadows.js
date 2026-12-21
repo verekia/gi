@@ -5,7 +5,7 @@ export const modelShadowSize = 96
 export const modelClearanceSize = 128
 
 function imported(scene) {
-  return scene === 'sponza' || scene === 'bistro' || scene === 'nature'
+  return scene === 'sponza' || scene === 'bistro' || scene === 'alpine-river'
 }
 
 export function supportsGI(scene, solver) {
@@ -29,7 +29,7 @@ export function lightingDefaults(scene, solver) {
   const fallback = imported(scene) || solver === 'compact' ? 'cones' : 'sweep'
   return {
     gi: supportsGI(scene, solver) ? solver : fallback,
-    direct: scene === 'citadel' ? 'grid' : 'mesh',
+    direct: scene === 'citadel' ? 'grid' : scene === 'alpine-river' ? 'clearance' : 'mesh',
   }
 }
 

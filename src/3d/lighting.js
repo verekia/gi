@@ -1,5 +1,6 @@
+import { terrainKey } from './deferred.js'
 import { SurfaceBounce } from './surface-bounce.js'
-import { ImageSweep, imageKernels as compileImage } from './image-sweep.js'
+import { ImageSweep, imageLighting, imageKernels as compileImage } from './image-sweep.js'
 import { SurfaceLinks } from './links.js'
 import { ProbeVolume } from './probes.js'
 import { Volume, sampling } from './volume.js'
@@ -66,6 +67,11 @@ export function prepareLighting(renderer, plan, n, options = {}) {
     steps.push(() => renderer.prepareProbes())
   } else if (links && (!renderer.linkPipelines || (imported && !renderer.linkPipelines.model))) {
     steps.push(() => renderer.prepareLinks(imported))
+  }
+  if (scene === 'alpine-river') {
+    const key = terrainKey(image, direct.shared)
+    if (!renderer.materials[key])
+      steps.push(() => renderer.materials.prepareTerrain(key, direct.shared, image ? imageLighting : null))
   }
   if (steps.length) return runSteps(steps)
 }
@@ -162,6 +168,7 @@ export function bindLighting(renderer, sources, scene, transport, plan, kernels,
 // The image solver traces later, once its camera receivers are rasterized.
 // Every path still uploads and ranks the lights exactly once per update.
 export function encodeLighting(renderer, encoder, transport, lights, view, bounce, dt, timing) {
+  renderer.staticFrame = null
   const sources = renderer.sources
   const needIncident = bounce || !transport.indirectOnly
   // No receiver rays need per-column lists with screen bounce disabled.

@@ -1,6 +1,6 @@
 import { updatePipeline } from './guide.js'
 import { displayPlan } from './display.js'
-import { FrameTiming, queriesPerFrame, formatGpuTime } from './frame-timing.js'
+import { FrameTiming, queriesPerFrame, formatGpuTime, formatLampShadows } from './frame-timing.js'
 import { sunlight, daylightPresets, rayPresets } from './sun.js'
 import { sceneFromURL, sceneURL, scenes } from './routes.js'
 import { models, loadModel, moveModelLight } from './models.js'
@@ -12,6 +12,7 @@ import { orbitRadius } from './citadel.js'
 import { ImageSweep } from './image-sweep.js'
 import { icon } from '../icons.js'
 import { Renderer, camera } from './render.js'
+import { Walker, walkKeys } from './walker.js'
 import { buildScene } from './scene.js'
 import { createKernels } from './volume.js'
 import { coneDirections } from './cones.js'
@@ -67,6 +68,38 @@ const large = () => isCity() || harbor()
 const sparse = () => algorithm.value === 'surface' || algorithm.value === 'compact'
 const hasLightPicker = () => large() || !!model
 const lightCounts = new Map()
+const alpinePresets = {
+  daytime: {
+    hour: daylightPresets['alpine-river'][0],
+    sun: daylightPresets['alpine-river'][1],
+    count: 0,
+    intensity: 100,
+    sky: 20,
+  },
+  dusk: { hour: 17.6, sun: 45, count: defaultCount('alpine-river'), intensity: 200, sky: 12 },
+}
+const alpineButtons = [...document.querySelectorAll('#alpinePresets button')]
+const fillSettings = new Map()
+const markerSettings = new Map()
+function syncAlpinePreset() {
+  if ($('#scene').value !== 'alpine-river') return
+  for (const button of alpineButtons) {
+    const preset = alpinePresets[button.dataset.preset]
+    const active = Object.entries(preset).every(([key, value]) => +$('#' + key).value === value)
+    button.setAttribute('aria-pressed', String(active))
+  }
+}
+function applyAlpinePreset(button) {
+  if (capture) leaveReference()
+  if (savedView) restoreRayView()
+  const preset = alpinePresets[button.dataset.preset]
+  hour.value = preset.hour
+  sun.value = preset.sun
+  $('#count').value = preset.count
+  setCount()
+  setFill(preset.intensity, preset.sky)
+  updateDay(true)
+}
 const rayViews = $('#rayViews')
 const rayButtons = [...rayViews.querySelectorAll('button:not(#restoreRays)')]
 const restoreRays = $('#restoreRays')
@@ -96,6 +129,7 @@ function updateAtmosphere() {
 const sun = $('#sun'),
   hour = $('#hour')
 function updateDay(event) {
+  syncAlpinePreset()
   updatePercent(sun)
   const minutes = Math.round(+hour.value * 60)
   hour.previousElementSibling.value = Math.floor(minutes / 60) + ':' + String(minutes % 60).padStart(2, '0')
@@ -111,6 +145,7 @@ function updateDay(event) {
 }
 function selectDay(name) {
   const defaults = daylightPresets[name]
+  $('#alpinePresets').hidden = name !== 'alpine-river'
   $('#dayControls').hidden = !defaults
   if (!defaults) return
   const [time, power] = days.get(name) ?? [params.get('hour') ?? defaults[0], params.get('sun') ?? defaults[1]]
@@ -154,6 +189,7 @@ function restoreRayView() {
   selectDay(scene.name)
 }
 function applyRayPreset(index) {
+  if (walker) setWalking(false)
   if (capture) leaveReference()
   const preset = rayPresets[scene.name][index]
   savedView ??= {
@@ -197,8 +233,7 @@ const explicitDirect = [...visibility.options].some(o => o.value === chosenDirec
 visibility.value = explicitDirect ? chosenDirect : startLighting.direct
 if (visibility.value === 'grid' && params.get('clearance') === 'on') visibility.value = 'clearance'
 // Keep a scene-specific shadow budget when visiting scenes with fewer lamps.
-let cityShadows = isCity() ? visibility.value : 'grid'
-let otherShadows = isCity() ? 'mesh' : visibility.value
+const sceneShadows = new Map([[$('#scene').value, visibility.value]])
 const budgets = new Map()
 if (params.has('budget') && [...budget.options].some(o => o.value === params.get('budget')))
   budgets.set($('#scene').value, params.get('budget'))
@@ -225,6 +260,23 @@ const animationSpeed = 2
 const clamp = (v, a, b) => Math.max(a, Math.min(b, v))
 const tabs = [...document.querySelectorAll('[data-light]')]
 const stage = $('#stage')
+const walkButton = $('#walk')
+let walker = null
+function lockCamera() {
+  // Dragging still works when a browser blocks pointer lock.
+  if (!document.pointerLockElement) canvas.requestPointerLock?.()?.catch(() => {})
+}
+function setWalking(on) {
+  if (capture) leaveReference()
+  pointer = null
+  walker = on ? new Walker(scene) : null
+  walkButton.setAttribute('aria-pressed', String(on))
+  $('#walk span').textContent = on ? 'Exit scene' : 'Enter scene'
+  if (on) canvas.focus({ preventScroll: true })
+  else if (document.pointerLockElement === canvas) document.exitPointerLock()
+  previous = performance.now()
+  redraw()
+}
 const guide = $('#guide-title').closest('dialog')
 const comparison = $('#comparison')
 const message = $('#message')
@@ -274,7 +326,7 @@ function gpuTimer() {
         skipped ||= relight
         return
       }
-      if (running && time - last < 350) return
+      if (animating() && time - last < 350) return
       skipped = false
       last = time
       pending = true
@@ -290,7 +342,7 @@ function gpuTimer() {
         await copy.mapAsync(GPUMapMode.READ)
         if (solver !== volume || revision !== buildId) return
         const sample = timing.read(new BigUint64Array(copy.getMappedRange()))
-        const { gi, lamps, frame: frameMs } = sample
+        const { gi, lamps, lampShadows, draw, frame: frameMs } = sample
         lastGpuSample = sample
         const grid =
           volume instanceof ImageSweep
@@ -300,11 +352,22 @@ function gpuTimer() {
               : volume.n + '³'
         const label = volume.baked && gi !== null ? (volume.fileKey !== undefined ? 'Resolve' : 'Bake') : 'GI'
         $('#cost').value = grid + ' · ' + frameMs.toFixed(1) + ' ms frame'
-        $('#breakdown').value = label + ' ' + formatGpuTime(gi) + ' · Lamps ' + formatGpuTime(lamps)
+        const lampTime = lights.length ? formatGpuTime(lamps) : 'off'
+        const shadowTime = lights.length ? formatLampShadows(lampShadows, sources.direct.method) : 'off'
+        $('#breakdown').value =
+          label +
+          ' ' +
+          formatGpuTime(gi) +
+          ' · Draw ' +
+          formatGpuTime(draw) +
+          '\nLamps ' +
+          lampTime +
+          ' · Lamp shadows ' +
+          shadowTime
       } finally {
         copy.unmap()
         pending = false
-        if (skipped && !running && !solver.baked) redraw(true)
+        if (skipped && !animating() && !solver.baked) redraw(true)
       }
     },
   }
@@ -332,6 +395,7 @@ $('#splitView').addEventListener('input', wipe)
 const nextFrame = () => new Promise(resolve => requestAnimationFrame(resolve))
 async function traceFrame() {
   if (capture) return leaveReference()
+  walker?.clear()
   toggle(false)
   const current = (capture = {})
   traceStatus.hidden = false
@@ -395,7 +459,7 @@ for (const event of ['input', 'change', 'click']) {
   $('aside').addEventListener(
     event,
     e => {
-      if (capture && e.target.closest('button') !== referenceButton) leaveReference()
+      if (capture && !e.target.closest('header') && e.target.closest('button') !== referenceButton) leaveReference()
     },
     true,
   )
@@ -447,10 +511,14 @@ function displaySettings() {
   })
 }
 
+function animating() {
+  return running && (lights.length > 0 || !!scene.motion || model?.name === 'alpine-river')
+}
 function frame(time) {
   requested = false
   if ($('main').inert || loading || stopped || guide.open || comparison.open) return
   if (queued >= 2) return redraw()
+  if (walker && !capture) walker.advance(Math.max(0, (time - previous) / 1000))
   const historyMs = running && !dirty ? time - previous : 0
   if (running) {
     elapsed += animationSpeed * clamp((time - previous) * 0.001, 0, 0.06)
@@ -468,13 +536,19 @@ function frame(time) {
         scene.extent - 1,
       )
     })
-    dirty = true
+    // River ripples animate even when no lights need updating.
+    if (lights.length || scene.motion) dirty = true
   }
   previous = time
   renderer.resize()
-  view = camera(yaw, pitch, distance, canvas.width / canvas.height, target)
+  const aspect = canvas.width / canvas.height
+  if (walker) {
+    const [angle, tilt, range, focus] = walker.camera()
+    view = camera(angle, tilt, range, aspect, focus)
+    view.clipNear = (walker.scale * 0.055 * 32) / scene.extent
+  } else view = camera(yaw, pitch, distance, aspect, target)
   // The overview's near plane would cut through the arch at street level.
-  if (savedView && harbor()) view.clipNear = 0.1
+  if (!walker && savedView && harbor()) view.clipNear = 0.1
   const encoder = device.createCommandEncoder()
   const image = solver instanceof ImageSweep
   if (sources.direct.adaptive && lights.length > sources.direct.budget) dirty = true
@@ -495,6 +569,8 @@ function frame(time) {
   }
   const display = displaySettings()
   display.time = elapsed
+  display.walker = walker
+  display.lamps = lights
   const { bloom } = display
   renderer.fog = display.fog
     ? {
@@ -532,7 +608,7 @@ function frame(time) {
   if (stamp) timer.read(solver, stamp).catch(fail)
   queued++
   device.queue.onSubmittedWorkDone().then(() => queued--, fail)
-  if (running) {
+  if (animating() || (walker && !capture)) {
     frames++
     if (time - lastCount >= 800) {
       $('#rate').value = Math.round((1000 * frames) / (time - lastCount)) + ' FPS'
@@ -552,28 +628,29 @@ function toggle(on) {
   lastCount = previous
   frames = 0
   $('#rate').value = ''
-  icon($('#motion i'), running ? 'pause' : 'play')
-  $('#motion span').textContent = harbor()
-    ? running
-      ? 'Pause ferry'
-      : 'Animate ferry'
-    : running
-      ? 'Pause lights'
-      : 'Animate lights'
-  $('#motion').setAttribute('aria-pressed', String(running))
+  syncMotion()
   redraw()
+}
+function syncMotion() {
+  $('#motion').hidden = algorithm.value === 'apv' || (!lights.length && !harbor() && model?.name !== 'alpine-river')
+  icon($('#motion i'), running ? 'pause' : 'play')
+  const subject = harbor() ? 'ferry' : lights.length ? 'lights' : 'river'
+  $('#motion span').textContent = (running ? 'Pause ' : 'Animate ') + subject
+  $('#motion').setAttribute('aria-pressed', String(running))
+  $('#motion').setAttribute('aria-label', $('#motion span').textContent)
 }
 function updateLight(l) {
   l.color = lampColor(l, +$('#intensity').value)
 }
 function controls(i) {
+  if (!lights.length) return
   selected = i
   const light = lights[i]
   if (hasLightPicker()) $('#pick').value = i
   else
     tabs.forEach((tab, j) => {
       tab.setAttribute('aria-pressed', String(i === j))
-      tab.style.setProperty('--color', lights[j].hex)
+      tab.style.setProperty('--color', allLights[j].hex)
     })
   $('#color').value = light.hex
   $('.color').style.setProperty('--color', light.hex)
@@ -582,21 +659,34 @@ function controls(i) {
   $('#power').value = light.power
   for (const el of [$('#height'), $('#power')]) {
     el.style.setProperty('--fill', (100 * (el.value - el.min)) / (el.max - el.min) + '%')
-    el.previousElementSibling.value = (+el.value).toFixed(el.id === 'height' ? 1 : model?.name === 'nature' ? 2 : 0)
+    el.previousElementSibling.value = (+el.value).toFixed(
+      el.id === 'height' ? 1 : model?.name === 'alpine-river' ? 2 : 0,
+    )
   }
 }
 function setCount() {
-  const count = hasLightPicker() ? +$('#count').value : 2
+  const input = $('#count')
+  const count = +input.value
+  $('#rate').value = ''
+  frames = 0
+  lastCount = performance.now()
   lights = allLights.slice(0, count)
-  $('#countLabel').value = hasLightPicker() ? count + ' / ' + allLights.length : ''
+  $('#countLabel').value = count + ' / ' + allLights.length
+  lightCounts.set($('#scene').value, count)
+  input.style.setProperty('--fill', (100 * count) / input.max + '%')
   if (hasLightPicker()) {
-    lightCounts.set($('#scene').value, count)
     const picker = $('#pick')
     while (picker.length > count) picker.remove(picker.length - 1)
     while (picker.length < count) picker.add(new Option('Light ' + (picker.length + 1), picker.length))
-    const input = $('#count')
-    input.style.setProperty('--fill', (100 * (count - 1)) / (input.max - 1) + '%')
   }
+  $('.tabs').hidden = hasLightPicker() || count < 2
+  $('#lightPicker').hidden = !hasLightPicker() || !count
+  $('#markersRow').hidden = !model || !count
+  for (const id of ['color', 'height', 'power', 'intensity']) {
+    $('#' + id).closest('.row, .range').hidden = !count
+  }
+  syncMotion()
+  syncAlpinePreset()
   samplingControls()
   controls(Math.min(selected, count - 1))
   redraw(true)
@@ -645,13 +735,13 @@ function restrictControls(imported) {
   }
   const selectedBudget = budgets.get(name) ?? shadowBudget(name)
   budget.value = String(+selectedBudget >= capacity ? 256 : selectedBudget)
-  visibility.value = isCity() ? cityShadows : otherShadows
+  visibility.value = sceneShadows.get(name) ?? lightingDefaults(name).direct
   if (algorithm.selectedOptions[0].disabled) algorithm.value = lightingDefaults(name, algorithm.value).gi
   selectDay($('#scene').value)
   const ao = $('#ao')
   ao.querySelector('[value="mesh"]').disabled = imported || harbor()
   if ((imported || harbor()) && ao.value === 'mesh') ao.value = 'ssao'
-  $('#modelNote').hidden = $('#markersRow').hidden = !imported
+  $('#modelNote').hidden = !imported
   imageControls()
 }
 // Keep the WebGPU device and current controls alive across scene entries.
@@ -676,6 +766,8 @@ function restoreScene() {
 }
 
 async function changeScene(initial = false, restoring = false) {
+  const walking = !!walker
+  walker = null
   endRayPreset()
   const select = $('#scene'),
     name = select.value,
@@ -704,11 +796,19 @@ async function changeScene(initial = false, restoring = false) {
       if ($('#ao').value === 'ssao') $('#ao').value = 'mesh'
     }
     if (last === 'harbor' && !imported && $('#ao').value === 'ssao') $('#ao').value = 'mesh'
+    // Keep the landscape's lighting presets from changing other scenes.
+    if (!initial && (last === 'alpine-river') !== (name === 'alpine-river')) {
+      fillSettings.set(last === 'alpine-river', [$('#intensity').value, $('#sky').value])
+      const [gain, ambient] = fillSettings.get(name === 'alpine-river') ?? [100, 20]
+      setFill(gain, ambient)
+    }
+    $('#markers').checked = markerSettings.get(name) ?? name === 'alpine-river'
     restrictControls(imported)
     await build(true)
     if (!pendingHistory) {
       if (!initial && !restoring) sceneAddress(name, false)
-      else if (new URL(location.href).searchParams.has('scene')) sceneAddress(name, true)
+      else if (new URL(location.href).searchParams.has('scene') || /^\/nature\/?$/.test(location.pathname))
+        sceneAddress(name, true)
     }
     message.hidden = true
   } catch (error) {
@@ -727,7 +827,8 @@ async function changeScene(initial = false, restoring = false) {
   } finally {
     $('main').inert = false
     loading = false
-    document.title = 'GI experiments · ' + scenes[select.value]
+    if (walking) setWalking(true)
+    document.title = scenes[select.value] + ' · 3D Lighting Lab'
     if (pendingHistory) {
       pendingHistory = false
       queueMicrotask(restoreScene)
@@ -768,19 +869,16 @@ async function build(reset) {
     home()
     selected = 0
     elapsed = 0
-    $('#many').hidden = $('#lightPicker').hidden = !hasLightPicker()
     pointer = null
     canvas.style.cursor = ''
-    $('.tabs').hidden = hasLightPicker()
     $('#height').min = model ? 2.5 : 4.5
     $('#height').max = large() ? 64 : 23
-    $('#power').step = name === 'nature' ? 0.01 : 1
-    $('#power').max = name === 'nature' ? 3 : 60
+    $('#power').step = name === 'alpine-river' ? 0.01 : 1
+    $('#power').max = name === 'alpine-river' ? 3 : 60
     allLights = sceneLamps(name)
-    if (hasLightPicker()) {
-      $('#count').max = allLights.length
-      $('#count').value = lightCounts.get(name) ?? defaultCount(name)
-    }
+    $('#count').max = allLights.length
+    const startDay = name === 'alpine-river' && !params.has('intensity')
+    $('#count').value = lightCounts.get(name) ?? (startDay ? alpinePresets.daytime.count : defaultCount(name))
     allLights.forEach(l => {
       updateLight(l)
       l.origin = l.position.slice()
@@ -789,7 +887,7 @@ async function build(reset) {
     setCount()
   }
   const baked = method === 'apv'
-  $('#motion').hidden = baked
+  syncMotion()
   if (baked && (reset || !solver?.baked)) {
     resumeAfterBake = reset || running
     toggle(false)
@@ -912,6 +1010,11 @@ async function syncOcclusion() {
   }
 }
 function home() {
+  if (walker) {
+    walker.reset()
+    redraw()
+    return
+  }
   if (model) {
     const [a, b, c, focus] = models[model.name].camera
     yaw = a
@@ -936,10 +1039,19 @@ function home() {
   redraw()
 }
 function zoom(factor) {
+  if (walker) {
+    walker.zoom = clamp(walker.zoom * factor, 2.6, 9)
+    return redraw()
+  }
   distance = clamp(distance * factor, model ? 0.6 : large() ? 27 : 32, large() ? 275 : 95)
   redraw()
 }
 function orbit(dx, dy) {
+  if (walker) {
+    walker.yaw += dx
+    walker.pitch = clamp(walker.pitch + dy, -0.36, 1.3)
+    return redraw()
+  }
   yaw += dx
   pitch = clamp(pitch + dy, model || (savedView && harbor()) ? -1.48 : 0.08, 1.48)
   redraw()
@@ -949,7 +1061,7 @@ function coords(e) {
   return [((e.clientX - rect.left) * 2) / rect.width - 1, 1 - ((e.clientY - rect.top) * 2) / rect.height]
 }
 function hit(e) {
-  if (large() || (model && !$('#markers').checked)) return -1
+  if (walker || large() || (model && !$('#markers').checked)) return -1
   const [x, y] = coords(e)
   let best = -1,
     closest = Infinity
@@ -967,11 +1079,13 @@ function hit(e) {
   return best
 }
 function updateSky() {
+  syncAlpinePreset()
   const sky = $('#sky')
   renderer.skyFill = +sky.value / 100
   updatePercent(sky)
 }
 function updateIntensity() {
+  syncAlpinePreset()
   updatePercent($('#intensity'))
   allLights.forEach(updateLight)
   redraw(true)
@@ -989,6 +1103,7 @@ function interaction() {
     }
   }
   function pan(x, y) {
+    if (walker) return
     const scale = (2 * pointer.distance) / (canvas.clientHeight * view.data[11])
     target = pointer.target.map((v, i) =>
       clamp(v + scale * ((pointer.x - x) * view.data[4 + i] + (y - pointer.y) * view.data[8 + i]), 0, scene.extent),
@@ -1010,20 +1125,30 @@ function interaction() {
   canvas.addEventListener('pointerdown', e => {
     if (!view || fingers.size >= 2 || e.button < 0 || e.button > 2) return
     if (e.button === 1) e.preventDefault() // suppress middle-button autoscroll
-    canvas.setPointerCapture(e.pointerId)
+    // Pointer lock excludes capture for every mouse button. Set up the
+    // fallback drag before requesting a lock, then clear it on lock change.
+    if (document.pointerLockElement) return
+    try {
+      canvas.setPointerCapture(e.pointerId)
+    } catch (error) {
+      // A pending lock or a cancelled pointer can invalidate this gesture.
+      if (error.name === 'InvalidStateError' || error.name === 'NotFoundError') return
+      throw error
+    }
+    if (walker && e.pointerType === 'mouse' && !e.button) lockCamera()
     fingers.set(e.pointerId, e)
     if (fingers.size === 2) {
       pointer = { ...pair(), target, distance }
       return
     }
-    const panDrag = e.shiftKey || e.button !== 0
+    const panDrag = !walker && (e.shiftKey || e.button !== 0)
     const index = panDrag ? -1 : hit(e)
     pointer = { id: e.pointerId, index, pan: panDrag, x: e.clientX, y: e.clientY, target, distance }
     // Wait for a tap or drag before selecting a lamp under the first finger.
     if (index !== -1 && e.pointerType !== 'touch') grabLight()
   })
   canvas.addEventListener('pointermove', e => {
-    if (!view) return
+    if (!view || document.pointerLockElement === canvas) return
     if (!fingers.has(e.pointerId)) {
       if (!pointer && e.pointerType !== 'touch') canvas.style.cursor = hit(e) === -1 ? 'grab' : 'move'
       return
@@ -1065,8 +1190,32 @@ function interaction() {
     zoom(Math.exp(0.001 * e.deltaY))
   })
   canvas.addEventListener('dblclick', home)
+  walkButton.addEventListener('click', () => {
+    if (!walker) lockCamera()
+    setWalking(!walker)
+  })
+  document.addEventListener('pointerlockchange', () => {
+    fingers.clear()
+    pointer = null
+    walker?.clear()
+  })
+  document.addEventListener('mousemove', e => {
+    if (walker && document.pointerLockElement === canvas) orbit(-e.movementX * 0.003, e.movementY * 0.003)
+  })
+  document.addEventListener('keyup', e => walker?.keys.delete(e.code))
+  window.addEventListener('blur', () => walker?.clear())
+  document.addEventListener('focusin', () => walker?.clear())
   document.addEventListener('keydown', e => {
-    if (guide.open || comparison.open || e.target.matches('select,input,button,a')) return
+    if (loading || guide.open || comparison.open || e.ctrlKey || e.metaKey || e.altKey) return
+    if (walker && e.key === 'Escape') return setWalking(false)
+    if (walker && walkKeys.has(e.code) && !e.target.matches('select,input,button,a')) {
+      if (capture) leaveReference()
+      if (e.code !== 'ShiftLeft' && e.code !== 'ShiftRight') e.preventDefault()
+      if (!e.repeat) walker.press(e.code)
+      redraw()
+      return
+    }
+    if (e.target.matches('select,input,button,a')) return
     const action = {
       ArrowUp: () => orbit(0, 0.1),
       ArrowDown: () => orbit(0, -0.1),
@@ -1107,13 +1256,13 @@ function interaction() {
   rays.addEventListener('change', updateAtmosphere)
   rayLamps.addEventListener('change', updateAtmosphere)
   rayButtons.forEach((button, i) => button.addEventListener('click', () => applyRayPreset(i)))
+  for (const button of alpineButtons) button.addEventListener('click', () => applyAlpinePreset(button))
   restoreRays.addEventListener('click', restoreRayView)
   sun.addEventListener('input', updateDay)
   hour.addEventListener('input', updateDay)
   budget.addEventListener('change', () => budgets.set($('#scene').value, budget.value))
   visibility.addEventListener('change', () => {
-    if (isCity()) cityShadows = visibility.value
-    else otherShadows = visibility.value
+    sceneShadows.set(scene.name, visibility.value)
   })
   // Browsers can restore form controls after firing popstate.
   window.addEventListener('popstate', () => setTimeout(restoreScene, 0))
@@ -1145,7 +1294,10 @@ function interaction() {
     })
   }
   for (const control of [skyReflections, materialAO]) control.addEventListener('change', () => redraw())
-  $('#markers').addEventListener('change', () => redraw())
+  $('#markers').addEventListener('change', () => {
+    markerSettings.set(scene.name, $('#markers').checked)
+    redraw()
+  })
   $('#bloom').addEventListener('change', () => redraw())
   $('#size').addEventListener('change', () => redraw())
   bounceMargin.addEventListener('change', () => redraw())

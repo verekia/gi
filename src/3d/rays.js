@@ -94,7 +94,8 @@ fn lampScatter(origin:vec3f,dir:vec3f,span:f32,jitter:f32)->vec3f {
     var sum=0.;
     for(var k=0;k<4;k++){
       let t=clamp(center+r*tan(mix(lo,hi,(f32(k)+jitter)*.25)),0.,span);
-      if(lampVisible(dir*t-offset,j)){sum+=exp(-fog.x*t);}
+      let delta=dir*t-offset;
+      if(lampVisible(delta,j)){sum+=exp(-fog.x*t)*directFade(sources.info,dot(delta,delta));}
     }
     total+=lamp.color.rgb*(radius2*(hi-lo)/r*sum);
   }
@@ -190,7 +191,16 @@ export class LightShafts {
         { buffer: this.params },
         lampView ?? sunView,
       ),
-      compose: r.bind(this.compose, ...r.compositeInputs, target, null, null, { buffer: this.params }),
+      compose: r.bind(
+        this.compose,
+        ...r.compositeInputs,
+        target,
+        null,
+        null,
+        { buffer: this.params },
+        null,
+        r.hiker.view,
+      ),
     }))
   }
 

@@ -16,7 +16,7 @@ test('Independent timestamps count overlapping passes once within each category'
     ['gi', 1, 2],
     ['lamps', 3, 5],
     ['lamps', 2, 4],
-    ['lamps', 3, 4],
+    ['lampShadows', 3, 6],
     ['gi', 4, 6],
     ['draw', 1, 8],
   ]) {
@@ -25,17 +25,33 @@ test('Independent timestamps count overlapping passes once within each category'
     stamps[pass.beginningOfPassWriteIndex] = BigInt(start * 1e6)
     stamps[pass.endOfPassWriteIndex] = BigInt(end * 1e6)
   }
-  assert.deepEqual(time.read(stamps), { gi: 3, lamps: 3, sun: 1, draw: 7, frame: 8 })
+  assert.deepEqual(time.read(stamps), { gi: 3, lamps: 3, lampShadows: 3, lampTotal: 4, sun: 1, draw: 7, frame: 8 })
 })
 
 test('Reused lighting differs from an update shorter than the timer resolution', () => {
   const time = new FrameTiming({})
   time.pass('draw')
-  assert.deepEqual(time.read([10n, 500010n]), { frame: 0.5, draw: 0.5, sun: null, gi: null, lamps: null })
+  assert.deepEqual(time.read([10n, 500010n]), {
+    frame: 0.5,
+    draw: 0.5,
+    sun: null,
+    gi: null,
+    lamps: null,
+    lampShadows: null,
+    lampTotal: null,
+  })
   const image = new FrameTiming({})
   image.pass('gi')
   image.pass('draw')
-  assert.deepEqual(image.read([10n, 10n, 10n, 500010n]), { frame: 0.5, draw: 0.5, sun: null, gi: 0, lamps: null })
+  assert.deepEqual(image.read([10n, 10n, 10n, 500010n]), {
+    frame: 0.5,
+    draw: 0.5,
+    sun: null,
+    gi: 0,
+    lamps: null,
+    lampShadows: null,
+    lampTotal: null,
+  })
 })
 
 test('Comparison includes each lamp method and reports update and frame times independently', () => {
@@ -74,7 +90,15 @@ test('Frame bounds cover out-of-order starts and finishes without counting idle 
   const time = new FrameTiming({})
   for (const stage of ['gi', 'lamps', 'draw']) time.pass(stage)
   const stamps = [3, 11, 1, 2, 6, 10].map(ms => BigInt(ms * 1e6))
-  assert.deepEqual(time.read(stamps), { frame: 10, gi: 8, lamps: 1, draw: 4, sun: null })
+  assert.deepEqual(time.read(stamps), {
+    frame: 10,
+    gi: 8,
+    lamps: 1,
+    lampShadows: null,
+    lampTotal: 1,
+    draw: 4,
+    sun: null,
+  })
   assert.throws(() => time.read(stamps.slice(0, -1)), RangeError)
   assert.throws(() => time.pass('untracked'), RangeError)
 })

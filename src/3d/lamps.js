@@ -17,6 +17,7 @@ const anchors = {
   ],
 }
 export function defaultCount(name) {
+  if (name === 'alpine-river') return models['alpine-river'].lamps.length
   if (name === 'harbor') return 24
   return name === 'citadel' ? 128 : models[name] ? modelLightCount : 2
 }

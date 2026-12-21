@@ -77,5 +77,5 @@ export function hierarchy({ model, mesh }) {
   build(0, count, 0)
   const triangles = new Uint32Array(count * 3)
   for (let t = 0; t < count; t++) for (let j = 0; j < 3; j++) triangles[t * 3 + j] = indices[3 * ids[t] + j]
-  return { nodes: nodes.subarray(0, next * 8), triangles }
+  return { nodes: nodes.subarray(0, next * 8), triangles, positions: pos, stride }
 }

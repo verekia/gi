@@ -38,9 +38,6 @@ fn shadowProject(p:vec2f,t:f32) -> vec2f {
   return tilted(p,t)/(1.+abs(t));
 }
 
-fn reach(extent:f32) -> f32 {
-  return select(64.,${cityRange}.,extent>32.);
-}
 `
 const depth =
   lightTypes +
@@ -99,7 +96,7 @@ fn cluster(@builtin(global_invocation_id) id:vec3u) {
     var mask=0u;
     for(var i=j*32;i<min(count,(j+1)*32);i++){
       let lamp=lamps.items[i];
-      let r=reach(lamps.info.y);
+      let r=directReach(lamps.info);
       let q=max(abs(lamp.sphere.xyz-p)-.5*width,vec3f(0));
       if(dot(q,q)<r*r && any(lamp.color.rgb>vec3f(0))){mask|=1u<<(i%32);}
     }
@@ -216,6 +213,11 @@ fn visible(delta:vec3f,n:vec3f,index:u32,contact:vec3f,unclustered:bool) -> f32 
   // When the lamp faces both sides of a concave joint, depth taps
   // on the other side can falsely shadow the receiver. Allow a small
   // depth error in that direction only, bounded by the cache spacing.
+  // Small local lamps in the valley use hardware bilinear PCF on
+  // distant surfaces. Keep the larger filter close to the emitter.
+  if(sources.info.w<0. && major>1.){
+    return textureSampleCompareLevel(shadows,comparison,(origin+clamp(uv,lo,hi))/dims,1.-near/z);
+  }
   let towardLight=smoothstep(0.,.05*major,dot(contact,-delta));
   let tolerance=towardLight*min(1.5*sources.info.y/${cacheResolution}.,3.2*major/width);
   let receiverDepth=1.-near/max(near,z-tolerance);
@@ -288,11 +290,10 @@ fn lampAt(p:vec3f,n:vec3f,contact:vec3f,i:u32,unclustered:bool) -> vec3f {
   let l=sources.items[i];
   let d=l.sphere.xyz-p;
   let dist2=max(dot(d,d),.0001);
-  let r=reach(sources.info.y);
+  let r=directReach(sources.info);
   let cosine=dot(n,d);
   if(cosine<=0 || dist2>=r*r){return vec3f(0);}
-  let fadeStart=select(.6*r,20.,sources.info.y>32.);
-  let fade=1.-smoothstep(fadeStart*fadeStart,r*r,dist2);
+  let fade=directFade(sources.info,dist2);
   let projected=min(1.,max(l.sphere.w*l.sphere.w,sources.info.z)/dist2);
   return l.color.rgb*(projected*cosine*inverseSqrt(dist2)*fade*visible(-d,n,i,contact,unclustered));
 }
@@ -709,7 +710,7 @@ export class Shadows {
     const rows = this.city
       ? Math.ceil((6 * this.capacity) / this.columns)
       : 1 + Math.ceil((this.capacity - movingLights) / 4) * 0.5
-    this.width = scene.motion ? 160 : this.city ? 64 : 640
+    this.width = scene.motion ? 160 : this.city ? 64 : this.model?.name === 'alpine-river' ? 384 : 640
     this.texture = device.createTexture({
       size: [this.width * (this.city ? this.columns : 12), this.width * rows],
       format: 'depth24plus',
@@ -740,7 +741,7 @@ export class Shadows {
 
   encode(encoder, mesh, lights, dt = 0, timing) {
     if (!this.shared && lights.length > this.capacity) throw RangeError('Shadow atlas capacity exceeded')
-    if (this.clusterGroup) {
+    if (lights.length && this.clusterGroup) {
       const compute = encoder.beginComputePass({
         label: 'Cluster direct lamps',
         timestampWrites: timing?.pass('lamps'),
@@ -751,14 +752,16 @@ export class Shadows {
       compute.end()
     }
     this.updateMotion?.()
-    if (this.shared) {
+    // No active lights means no atlas work. Procedural scenes still need
+    // to refresh the surface cache and the moving ferry's sun shadow.
+    if (this.shared || !lights.length) {
       this.environment?.encode(encoder, mesh, undefined, timing)
       this.cache?.encode(encoder, mesh, dt, timing)
       return
     }
     const pass = encoder.beginRenderPass({
       label: 'Lamp shadow atlas',
-      timestampWrites: timing?.pass('lamps'),
+      timestampWrites: timing?.pass('lampShadows'),
       colorAttachments: [],
       depthStencilAttachment: {
         view: this.view,

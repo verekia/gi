@@ -1,6 +1,6 @@
 # Bundled scene downloads
 
-The app requests `sponza-v2.rcz` (13,662,126 bytes), `bistro-v2.rcz` (13,253,272 bytes) and `nature-v1.rcz` (9,296,667 bytes) only on selection. The [scene notices](../../public/scene-credits.txt) travel with the site. Keep those notices available with any separate copies of the assets.
+The app requests `sponza-v2.rcz` (13,662,126 bytes), `bistro-v2.rcz` (13,253,272 bytes) and `alpine-river-v1.rcz` (9,302,810 bytes) only on selection. The [scene notices](../../public/scene-credits.txt) travel with the site. Keep those notices available with any separate copies of the assets.
 
 ## Hosting
 
@@ -31,8 +31,8 @@ for asset in rock_boulder_dry bark_willow_02 forest_ground_04 grass_path_2; do
     curl -fL "https://dl.polyhaven.org/file/ph-assets/Textures/jpg/1k/$asset/${asset}_${map}_1k.jpg" -o "$dir/${asset}_$map.jpg"
   done
 done
-uv run --no-project --with numpy==2.5.5 --with scipy==1.18.1 --with pillow==13.0.0 scripts/scenes/nature.py "$dir"
-node scripts/bake-apv.mjs nature
+uv run --no-project --with numpy==2.5.5 --with scipy==1.18.1 --with pillow==13.0.0 scripts/scenes/alpine-river.py "$dir"
+node scripts/bake-apv.mjs alpine-river
 ```
 
 ## Rebuilding Sponza and Bistro

@@ -80,6 +80,14 @@ export function rangeSettings(extent, n, enabled) {
 
 export const lightTypes = `
 struct Light { sphere:vec4f, color:vec4f }
+fn directReach(info:vec4f) -> f32 {
+  return select(select(64.,${cityRange}.,info.y>32.),-info.w,info.w<0.);
+}
+fn directFade(info:vec4f,dist2:f32) -> f32 {
+  let r=directReach(info);
+  let start=select(.6*r,20.,info.y>32.);
+  return 1.-smoothstep(start*start,r*r,dist2);
+}
 struct Sources { info:vec4f, shadows:array<vec4u,${maxLights / 128}>, sun:vec4f, items:array<Light,${maxLights}> }
 `
 const shader =
@@ -227,7 +235,8 @@ export class LightPass {
     this.data[0] = lights.length
     this.data[1] = this.extent
     this.data[2] = minimumRadiusSquared(this.extent)
-    this.data[3] = Number(!!this.scene?.motion)
+    // Positive flags the moving harbor. A negative value sets the model's local light range.
+    this.data[3] = this.scene?.model?.lampReach ? -this.scene.model.lampReach : Number(!!this.scene?.motion)
     const { budget } = this.direct
     if (this.fillTarget) this.fillTarget.hasFill = budget < lights.length
     const adaptive = !!(view && this.direct.adaptive && budget < lights.length)

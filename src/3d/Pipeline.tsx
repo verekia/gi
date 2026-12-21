@@ -73,6 +73,8 @@ export function Pipeline() {
         <dl>
           <dt>Lamp passes</dt>
           <dd data-flow="lampTime" />
+          <dt>Lamp shadows</dt>
+          <dd data-flow="lampShadowTime" />
           <dt>Sun shadow map</dt>
           <dd data-flow="sunTime" />
           <dt>GI passes</dt>
@@ -82,7 +84,8 @@ export function Pipeline() {
         </dl>
         <p>
           Passes can overlap. The frame spans the first start to the last finish. Draw time includes per-pixel lighting.
-          A cached pass needed no update in this sample.
+          Lamp shadows measures shadow map updates. Shared grid checks run inline during lighting. A cached pass needed
+          no update in this sample.
         </p>
       </details>
     </figure>

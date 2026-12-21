@@ -3,7 +3,7 @@ import { imported, traversal } from './mesh-trace.js'
 import { hierarchy } from './bvh.js'
 import { upload } from './models.js'
 import { materialCode } from './pbr.js'
-import { cityRange, lightTypes } from './lights.js'
+import { lightTypes } from './lights.js'
 
 const plain = `
 fn read3(i:u32)->vec3f{return bitcast<vec3f>(vec3u(vertices[i],vertices[i+1],vertices[i+2]));}
@@ -51,7 +51,7 @@ fn directLight(p:vec3f,s:Surface,eye:vec3f,ng:vec3f)->vec3f{
  var weight=0.;var selectedWeight=0.;
  var value=vec3f(0);var chosen=vec3f(0);
  let many=lights.info.x>2.;
- let reach=select(64.,${cityRange}.,lights.info.y>32.);
+ let reach=directReach(lights.info);
  for(var i=0u;i<u32(lights.info.x);i++){
   let lamp=lights.items[i];
   let d=lamp.sphere.xyz-p;
@@ -60,7 +60,7 @@ fn directLight(p:vec3f,s:Surface,eye:vec3f,ng:vec3f)->vec3f{
   let l=d*inverseSqrt(r2);
   let nl=dot(s.normal,l);
   if(nl<=0.){continue;}
-  let fade=1.-smoothstep(select(38.4,20.,lights.info.y>32.)*select(38.4,20.,lights.info.y>32.),reach*reach,r2);
+  let fade=directFade(lights.info,r2);
   let term=lamp.color.rgb*(nl*fade*min(1.,max(lights.info.z,lamp.sphere.w*lamp.sphere.w)/r2));
   // Diagnostic unoccluded direct light. Keep the same camera, falloff
   // and normals, but sum every lamp without tracing visibility.

@@ -2,6 +2,8 @@ import { test } from 'node:test'
 import assert from 'node:assert/strict'
 import { assetStem } from '../src/3d/routes.js'
 import { hierarchy } from '../src/3d/bvh.js'
+import { terrainBatches, visibleBatches } from '../src/3d/deferred.js'
+import { camera } from '../src/3d/render.js'
 import { buildScene } from '../src/3d/scene.js'
 import { readFileSync } from 'node:fs'
 import { gunzipSync } from 'node:zlib'
@@ -71,6 +73,12 @@ test('Orbit lists keep a triangle on the relevant cube faces', () => {
   assert.deepEqual([...ordered], [0, 1, 2])
   assert.equal(shadowFaces(m, [22, 16, 16], [2, 2, 2]).ordered.length, 18)
 })
+test('Local shadow lists only discard triangles beyond the entire lamp orbit', () => {
+  const model = { ...unpack(sample()), lampReach: 4.5 }
+  const origin = [16, 16, 16]
+  assert.equal(shadowFaces(model, origin, [1, 0, 0]).ordered.length, 0)
+  assert.equal(shadowFaces(model, origin, [2, 0, 0]).ordered.length, 3)
+})
 test('Threaded BVH contains each triangle exactly once and terminates', () => {
   for (const scene of [{ model: unpack(sample()) }, buildScene('room', 16)]) {
     const { nodes, triangles } = hierarchy(scene)
@@ -100,7 +108,7 @@ function loadPackage(name) {
 }
 
 test('Alpine river identifies water and two-sided foliage independently of camera depth', () => {
-  const { vertices, colors } = loadPackage('nature')
+  const { vertices, colors } = loadPackage('alpine-river')
   const kinds = new Map()
   for (let i = 0; i < vertices.length; i += 6) {
     const layer = vertices[i + 1] >>> 16
@@ -111,6 +119,33 @@ test('Alpine river identifies water and two-sided foliage independently of camer
   }
   assert.deepEqual(new Set(kinds.values()), new Set([-127, 0, 127]))
   for (const [layer, kind] of kinds) assert.equal(colors[4 * layer + 3] < 1, kind > 0)
+})
+
+test('Alpine river culling retains the full mesh and only drops cells outside the view', () => {
+  const model = loadPackage('alpine-river')
+  const level = models['alpine-river']
+  assert.ok(level.lamps.length <= 32, 'The landscape shader uses a single cluster mask')
+  const { ordered, batches } = terrainBatches(model)
+  assert.equal(ordered.length, model.indices.length)
+  assert.equal(
+    batches.reduce((total, cell) => total + cell.count, 0),
+    ordered.length,
+  )
+  const [yaw, pitch, distance, target] = level.camera
+  const view = camera(yaw, pitch, distance, 1.6, target)
+  const visible = new Set(visibleBatches(batches, view.data))
+  assert.ok(visible.size > 0 && visible.size < batches.length)
+  const data = model.vertices
+  for (const cell of batches) {
+    if (visible.has(cell)) continue
+    for (let i = cell.start; i < cell.start + cell.count; i += 3) {
+      const k = ordered[i] * 6
+      const p = [data[k] & 65535, data[k] >>> 16, data[k + 1] & 65535].map(q => (q * 32) / 65535)
+      const [x, y] = view.project(p)
+      const behind = p.reduce((sum, q, j) => sum + (q - view.data[j]) * view.data[12 + j], 0) <= 0
+      assert.ok(behind || Math.abs(x) > 1 || Math.abs(y) > 1)
+    }
+  }
 })
 
 // The material order follows the pinned source packages. Protect the
@@ -158,7 +193,7 @@ for (const [name, level] of Object.entries(models)) {
       const [x, y, z] = lamp.position,
         [dx, dy, dz] = driftBounds(lamp)
       const light = { ...lamp, position: lamp.position.slice(), origin: lamp.position }
-      assert.equal(Boolean(lamp.drift), index < movingLights)
+      assert.equal(Boolean(lamp.drift), index < (name === 'alpine-river' ? 6 : movingLights))
       for (let t = 0; t < 60; t += 0.25) {
         moveModelLight(light, t)
         assert.ok(
