@@ -903,7 +903,10 @@ export class Renderer {
     const sun = this.scene.sun
     const screenOptions = new Float32Array(48)
     const walking = display.walker && !display.capture
-    if (walking) this.hiker.update(display.walker, sun, display.lamps, screenOptions)
+    if (walking) {
+      const shadowLamps = this.sources.direct.method === 'off' ? [] : display.lamps
+      this.hiker.update(display.walker, sun, shadowLamps, screenOptions)
+    }
     screenOptions.set(uniforms)
     if (landscapeView) screenOptions.set([sun?.[0] ?? 0, sun?.[1] ?? 0, sun?.[2] ?? 0, 1 + (display.time ?? 0)], 32)
     this.device.queue.writeBuffer(this.options, 0, screenOptions)

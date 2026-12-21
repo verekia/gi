@@ -283,6 +283,8 @@ export class HikerDraw {
     top.forEach(([u, v, w, p], i) => uniforms.set([u, v, w, (0.78 * p) / sum], 40 + i * 4))
   }
   cast(encoder, uniforms, timing) {
+    // No active projection. The composite still applies contact at the feet.
+    if (!uniforms[43] && !uniforms[47]) return
     if (this.shadowPose === this.poseKey && this.shadowLights.every((v, i) => v === uniforms[40 + i])) return
     this.shadowPose = this.poseKey
     this.shadowLights = uniforms.slice(40, 48)

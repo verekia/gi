@@ -4,6 +4,7 @@ import { Renderer, camera } from '../src/3d/render.js'
 import { buildScene } from '../src/3d/scene.js'
 import { LightPass, maxLights } from '../src/3d/lights.js'
 import { imageKernels } from '../src/3d/image-sweep.js'
+import { Walker } from '../src/3d/walker.js'
 
 // With bounce, sky, AO and sunlight off, changing GI solver should leave
 // the same direct lamp image. Surface links rasterizes its direct light
@@ -38,7 +39,7 @@ export async function checkLampShadows(device, kernels, check) {
         const scene = buildScene('room', n, image, plan.direct.blockerSize)
         const solver = createTransport(device, renderer, kernels, imageK, n, transportSettings(plan, n))
         bindLighting(renderer, emit, scene, solver, plan, kernels)
-        const frame = (bounce, lamps = lights) => {
+        const frame = (bounce, lamps = lights, display) => {
           const encoder = device.createCommandEncoder()
           const stages = []
           const timing = {
@@ -47,9 +48,10 @@ export async function checkLampShadows(device, kernels, check) {
             },
           }
           encodeLighting(renderer, encoder, solver, lamps, view, bounce, 0, timing)
-          if (!bounce && method === 'sweep')
+          if (!bounce && method === 'sweep' && !display)
             check(choice + ' skips GI injection without bounce', stages.filter(s => s === 'gi').length <= 1)
-          renderer.encode(encoder, view, [], [n, 1, 1, 0], false, false, 0, { bounce, contacts: false })
+          const eye = display ? camera(0, 0.48, 8, width / height, [16, 1, 23.8]) : view
+          renderer.encode(encoder, eye, [], [n, 1, 1, 0], false, false, 0, { bounce, contacts: false }, null, display)
           device.queue.submit([encoder.finish()])
           ctx.drawImage(canvas, 0, 0)
           return ctx.getImageData(0, 0, width, height).data
@@ -63,6 +65,15 @@ export async function checkLampShadows(device, kernels, check) {
         const dark = method === 'sweep' ? frame(false, []) : null
         const direct = frame(false)
         if (dark) check(choice + ' responds to lamps after blackout', delta(direct, dark) > 1)
+        if (method === 'sweep') {
+          // Keep direct illumination identical, changing only the lamps
+          // available to the character's independent shadow pass.
+          const walker = new Walker({ ...scene, name: 'room' })
+          const nearby = [{ ...lights[0], position: [13, 6, 24] }]
+          const without = frame(false, nearby, { walker, lamps: [] })
+          const withLamp = frame(false, nearby, { walker, lamps: nearby })
+          check(choice + ' controls projected character shadows', delta(without, withLamp) > 0 === (choice !== 'off'))
+        }
         samples[choice] ??= direct
         const error = delta(direct, samples[choice])
         const tolerance = method === 'links' && !plan.direct.shared ? 1 : 0.02
