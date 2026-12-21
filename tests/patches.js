@@ -62,6 +62,49 @@ function compare(a, b, w) {
   return { mae: error / n, energy: energy / n, ssim: rgbSSIM(mapped(a), mapped(b), w) }
 }
 
+// Exercise the allocator after the camera has moved far enough to evict
+// entries, then returned without a teleport. Every physical row must be
+// owned by one live key or appear exactly once on the free stack.
+async function checkPool(device, volume) {
+  const { slots, work, capacity } = volume
+  const copy = device.createBuffer({
+    size: slots.size + work.size,
+    usage: GPUBufferUsage.COPY_DST | GPUBufferUsage.MAP_READ,
+  })
+  try {
+    const encoder = device.createCommandEncoder()
+    encoder.copyBufferToBuffer(slots, 0, copy, 0, slots.size)
+    encoder.copyBufferToBuffer(work, 0, copy, slots.size, work.size)
+    device.queue.submit([encoder.finish()])
+    await copy.mapAsync(GPUMapMode.READ)
+    const bytes = copy.getMappedRange()
+    const table = new Uint32Array(bytes, 0, slots.size / 4)
+    const rows = new Uint32Array(bytes, slots.size)
+    const [active, dropped, used] = rows
+    const stride = (rows.length - 4) / capacity
+    const seen = new Set()
+    const add = index => {
+      if (index >= capacity || seen.has(index)) throw Error('Duplicate or invalid physical patch ' + index)
+      seen.add(index)
+    }
+    let visible = 0
+    for (let i = 0; i < table.length; i += 4) {
+      const last = table[i + 2]
+      if (!last) continue
+      if (last === volume.frame) visible++
+      if (volume.frame - last > 12) throw Error('Expired patch still allocated')
+      add(table[i + 3])
+    }
+    if (dropped || !active || active !== visible || used !== seen.size) throw Error('Invalid patch pool counts')
+    for (let i = used; i < capacity; i++) {
+      const entry = rows[4 + i * stride + 1]
+      add(entry ? entry - 1 : i)
+    }
+  } finally {
+    copy.destroy()
+  }
+}
+
 export async function patchCheck(samples = 32) {
   if (!Number.isInteger(samples) || samples < 1 || samples > 4096) throw RangeError('Expected 1–4096 reference samples')
   const name = 'alpine-river'
@@ -146,11 +189,31 @@ export async function patchCheck(samples = 32) {
         if (volume.pending) throw Error('Camera failed to settle')
         frame(true, {}, camera(yaw + 0.05, pitch, range, w / h, focus))
         if (!volume.pending || volume.frame !== 33) throw Error('Camera did not reuse patches')
+        const pan = camera(yaw + 0.23, pitch, range, w / h, focus)
+        for (let i = 0; i < 15; i++) frame(true, {}, pan)
+        await checkPool(device, volume)
+        for (let i = 0; i < 15; i++) frame(true)
+        await checkPool(device, volume)
         const far = focus.map((x, i) => (i === 0 ? x + 4 : x))
         frame(true, {}, camera(yaw, pitch, range, w / h, far))
         if (volume.frame !== 1) throw Error('Teleport retained patch history')
         for (let i = 0; i < 32; i++) frame(true)
         if (!(await read(volume)).pixels.every((v, i) => v === settled[i])) throw Error('Stale patch after returning')
+        // Small, continuous light motion can reuse a traced estimate, but
+        // moving the camera must always resume tracing immediately.
+        let held = 0
+        for (let i = 1; i <= 5; i++) {
+          for (const light of lamps) moveModelLight(light, 0.8 + i / 30)
+          frame(true)
+          const lag = volume.frame - volume.traced
+          if ((i === 1 && lag) || lag > 2) throw Error('Late patch update')
+          if (lag) held++
+        }
+        if (!held) throw Error('No trace reuse during lamp motion')
+        for (const light of lamps) moveModelLight(light, 0.8 + 6 / 30)
+        frame(true, {}, pan)
+        if (volume.traced !== volume.frame) throw Error('Stale patches during camera motion')
+        for (const light of lamps) moveModelLight(light, 0.8)
         const original = lamps.splice(0)
         const step = async () => {
           for (let i = 0; i < 32; i++) frame(true)

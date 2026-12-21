@@ -102,9 +102,11 @@ export async function checkRenderers(names = Object.keys(scenes), patches = fals
           if (!(gain > 0.005)) throw Error('No indirect light in ' + name + ' ' + path)
           row[path] = gain
           if (city) {
-            // Compare incremental SH accumulation and immediate relighting
-            // against the same patch origins rebuilt under the new lamps.
+            // Compare the first response of the temporal filter against
+            // a fresh reconstruction under the new lamps.
             for (let i = 6; i < 20; i++) lit = draw()
+            if (volume.lampHits.size > 32 || volume.receivers.size !== 8 * volume.pixels)
+              throw Error('Optional path buffers allocated for single bounce')
             const previous = volume.frame
             lamps[0].position[0] += 0.25
             const moved = draw()

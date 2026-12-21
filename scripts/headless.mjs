@@ -132,8 +132,9 @@ try {
         if (job === 'lighting') return q.lightingView(arg)
         if (job === 'settled') return q.lightingView(arg, 256, ['patches'], 19)
         if (job === 'motion') return q.motionView(arg)
+        if (job === 'settled-motion') return q.motionView(arg, 24, 20, ['patches'], 31)
         throw Error(
-          'Choose smoke, terrain, renderers, patches, patch-scenes, sustained, profile, imported, imported-shadows, timing, gi, lamps, shadows, shadow-timing, fidelity, lighting, settled or motion',
+          'Choose smoke, terrain, renderers, patches, patch-scenes, sustained, profile, imported, imported-shadows, timing, gi, lamps, shadows, shadow-timing, fidelity, lighting, settled, motion or settled-motion',
         )
       },
       { job: command, arg: option, offset: rotation, referencePauseMs: Number(process.env.REFERENCE_PAUSE_MS ?? 0) },

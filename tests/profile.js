@@ -187,7 +187,16 @@ export async function profile(name, cases, count = 25) {
         label,
         setup,
         p95: samples.map(s => s.frame).toSorted((a, b) => a - b)[Math.ceil(0.95 * samples.length) - 1],
-        ...(volume.patches ? { active, dropped, patchBytes: volume.bytes } : {}),
+        ...(volume.patches
+          ? {
+              active,
+              dropped,
+              patchBytes: volume.bytes,
+              // The median can miss infrequent trace updates after settling.
+              avgGI: samples.reduce((sum, s) => sum + (s.gi ?? 0), 0) / samples.length,
+              avgFrame: samples.reduce((sum, s) => sum + s.frame, 0) / samples.length,
+            }
+          : {}),
         firstCPU: cpu[0],
         firstGPU: stamps[0].read(times).frame,
         ...Object.fromEntries(

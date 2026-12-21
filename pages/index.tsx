@@ -498,7 +498,7 @@ export default function Lab({ initialScene = defaultScene }: { initialScene?: st
         </p>
         <h3>Surface Patches</h3>
         <p>
-          Surface Patches traces diffuse rays from nearby surfaces and reuses their intersections as you move. Secondary
+          Surface Patches traces diffuse rays and filters lighting across nearby surfaces and recent frames. Secondary
           patches let hidden surfaces contribute additional bounces. Sample from lamps adds paths starting at the
           lights. Turn off Filter patches to inspect boundaries.
         </p>

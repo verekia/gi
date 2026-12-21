@@ -117,36 +117,63 @@ The profile uses 4× MSAA, SSAO, smooth bloom and visible lamp markers for contr
 
 ## Surface Patches in Citadel
 
-With Forward, Shared grid and 128 moving lamps at 1280 × 720, the median Surface Patches update fell from **2.33 to 0.66 ms** on Apple M3 in headless Chrome 159. Full frame time fell from **3.93 to 2.29 ms**. The camera moved every frame. Four runs rotated the starting solver, each with six warmups and 13 measured frames.
+With Forward, Shared grid and 128 moving lamps at 1280 × 720, median Surface Patches GPU time fell from **0.66 to 0.46 ms** compared with `d6aaa42`. Full frame time fell from **2.29 to 2.06 ms**. Each set of four runs rotated the starting solver in headless Chrome 159 on Apple M3, with six warmups and 13 measured frames per solver. The camera moved every frame. Timing resolution was about 0.066 ms.
 
 | Method                      | GI medians in rotation order (ms) | Frame medians in rotation order (ms) |
 | --------------------------- | --------------------------------- | ------------------------------------ |
-| Surface Patches before      | 2.29, 2.23, 2.36, 2.62            | 3.93, 3.93, 3.93, 4.39               |
-| Surface Patches after       | 0.66, 0.66, 0.66, 0.59            | 2.29, 2.23, 2.29, 2.29               |
-| Voxel cones in the new runs | 0.52, 0.46, 0.46, 0.52            | 2.03, 1.97, 1.90, 2.03               |
+| Original Surface Patches    | 2.29, 2.23, 2.36, 2.62            | 3.93, 3.93, 3.93, 4.39               |
+| Cached hits at `d6aaa42`    | 0.66, 0.66, 0.66, 0.59            | 2.29, 2.23, 2.29, 2.29               |
+| Temporal Surface Patches    | 0.46, 0.46, 0.52, 0.46            | 2.03, 2.10, 2.10, 2.03               |
+| Voxel cones in the new runs | 0.46, 0.39, 0.39, 0.39            | 1.84, 1.90, 1.90, 1.90               |
 
-The default patch shader reuses the direct lighting atlas for front-facing hits. The lamp pass still computes that atlas for direct shading. Moving lamps refresh the indirect contribution from all saved hits in the current frame. When lighting stays fixed, a running spherical harmonic sum lets the solver shade only new hits. Two initial rays cost more on the first frame but reduce noise on newly exposed surfaces. The first GI update took 0.79 ms at the median.
+The first GI update took 0.62 ms at the median. Direct lighting still writes the same atlas for front-facing hits. The solver now traces a small batch of fresh rays per patch and retains two packed lighting estimates, a sample count and luminance variance. This avoids storing and relighting up to 16 batches of historical intersections. Lighting can lag behind moving lamps. Large edits reset history immediately.
 
-| Citadel quality check                     | Before | After |
-| ----------------------------------------- | -----: | ----: |
-| First-frame RGB SSIM × 100, 2,048 samples |  80.83 | 83.74 |
-| First-frame bounce error, 256 samples     |  22.07 | 16.97 |
-| Frame 20 bounce error, 256 samples        |  11.36 | 11.22 |
-| Frame 20 RGB SSIM × 100, 256 samples      |  82.55 | 82.62 |
-| Lamp flicker                              |   1.62 |  1.54 |
-| Camera flicker                            |   9.43 |  8.66 |
+| Estimated GPU allocations at 720p (MiB)     | Cached hits |  Temporal |
+| ------------------------------------------- | ----------: | --------: |
+| Hemisphere history and lamp hit buffer      |        8.25 |     <0.01 |
+| Lookup table and patch work buffers         |        4.50 |      2.75 |
+| Receiver records                            |        4.02 |      1.76 |
+| Reconstruction textures                     |        7.03 |      3.52 |
+| Ray hierarchy and remaining solver data     |        0.57 |      0.57 |
+| **Solver total**                            |   **24.36** |  **8.59** |
+| Dedicated Forward receiver target and depth |        4.39 |      2.64 |
+| Remaining shared lighting data              |       22.83 |     22.83 |
+| **Lighting total**                          |   **51.59** | **34.06** |
 
-The three still views are weighted equally. The settled comparison paired both shaders with the same reference for each view. At frame 20 the Stairs score slipped from 84.30 to 84.27, Terraces rose from 83.25 to 83.44 and Arches rose from 80.11 to 80.14. Isolated bounce error fell in all three. Compare within each row because reference noise differs between sample counts. The atlas interpolates nearby lighting values, so individual pixels can differ at contacts and shadow edges.
+The estimate counts reserved pool capacity, including unused rows, and excludes driver padding. This is the default single-bounce configuration. Secondary patches allocate an additional 1 MiB for offscreen seeds at Fine, and sampling from lamps adds 0.25 MiB. Retained CPU lighting arrays use 12.78 MiB. The Forward receiver pass counts under Draw in the overlay.
 
-Lighting data used 12.78 MiB of CPU arrays and an estimated 51.59 MiB of GPU allocations. The GPU estimate includes 4.39 MiB for the half-resolution receiver and depth targets. The overlay counts that receiver pass under Draw.
+| Citadel quality check                     | Cached hits | Temporal |
+| ----------------------------------------- | ----------: | -------: |
+| First-frame RGB SSIM × 100, 2,048 samples |       83.74 |    83.96 |
+| First-frame bounce error, 256 samples     |       16.97 |    16.93 |
+| Frame 20 bounce error, 256 samples        |       11.22 |    11.08 |
+| Frame 20 RGB SSIM × 100, 256 samples      |       82.62 |    82.71 |
+| Lamp flicker                              |        1.54 |     1.52 |
+| Camera flicker                            |        8.66 |     8.62 |
+
+The three still views have equal weight. First-frame and frame 20 SSIM improved on each view. Isolated bounce error improved on Stairs and Terraces and increased on Arches from 16.87 to 17.12 on the first frame and 10.55 to 10.59 on frame 20. Compare within each row because reference noise differs between sample counts.
+
+The eight-frame flicker checks include initial convergence. With 31 warmup frames, 20 measured frames and 24 reference samples per frame, lamp flicker rose slightly from 1.885 to 1.894 and camera flicker fell from 10.830 to 10.774. Run `node scripts/headless.mjs settled-motion lamps` and repeat with `camera` to measure these separately.
 
 Run `node scripts/headless.mjs gi 0` and repeat with offsets 2, 4 and 6. For each of `stairs`, `terraces` and `arches`, run `node scripts/headless.mjs fidelity stairs` and `node scripts/headless.mjs lighting stairs`, substituting the view name. Use `node scripts/headless.mjs settled stairs` to isolate bounce error on frame 20 against the same 256-sample reference. Run `node scripts/headless.mjs motion lamps` and `node scripts/headless.mjs motion camera` for the flicker diagnostics. The optional `REFERENCE_PAUSE_MS` environment variable inserts a pause after each 32 samples of the untimed path reference. It leaves sample counts, random seeds and timed GPU passes unchanged.
 
 ## Surface Patches in Alpine river
 
-The [experimental solver](README.md#surface-patches) improves indirect lighting slightly in the tested view, with higher GPU time and setup cost. Alpine river still defaults to Voxel cones.
+Alpine river still defaults to Voxel cones. The [experimental solver](README.md#surface-patches) now reserves 26.31 MiB for its own GPU resources at 720p, down from 38.57 MiB at `d6aaa42`. This excludes shared lighting data. Neither version dropped any patches in the final frame of each case.
 
-### Camera motion after optimizing traversal and filtering
+One paired run on Apple M3, Chrome 159, Game, Fine, 1280 × 720, Dusk, 18 moving lamps and Clearance shadows. Values are GPU milliseconds over the last 40 of 100 frames per case. Means include every frame because the fixed view can reuse lighting for two frames between trace updates. The fixed-view median GI time of 0.20 ms understates the average cost.
+
+| Camera | Previous mean GI | New mean GI | Previous mean frame | New mean frame | Previous frame p95 | New frame p95 |
+| ------ | ---------------: | ----------: | ------------------: | -------------: | -----------------: | ------------: |
+| Fixed  |            0.395 |       0.360 |                3.84 |           3.79 |               4.00 |          4.33 |
+| Pan    |            0.965 |       1.016 |                8.09 |           8.17 |               8.32 |          8.32 |
+| Walk   |            1.147 |       1.047 |                9.33 |           9.23 |               9.57 |          9.50 |
+
+These small differences vary between runs. To repeat the short profile, call `profile('alpine-river', ['fixed:clearance:patches', 'pan:clearance:patches', 'walk:clearance:patches'], 100)` from [the GPU harness](../../tests/profile.js). The longer `sustained` command samples a different camera path.
+
+With `node scripts/headless.mjs patches 32`, static indirect-only SSIM rose from 0.9153 to 0.9222 and linear mean absolute error fell from 0.000323 to 0.000304. A separate moving-light check rendered 60 frames after 32 warmups at 160 × 90 with lamp time advancing by 1/30 s per frame. After subtracting a matching direct-only sequence, the sum of absolute second differences across linear RGB rose from 19.55 to 20.45. This measures temporal variation including real lighting changes. Final-frame indirect SSIM against a 32-sample reference rose from 0.9186 to 0.9236. Filtering can delay the indirect response to lamp movement.
+
+### Earlier traversal and filtering optimization
 
 The new ray traversal checks sibling bounds together and visits the closer subtree first. It skips a deferred subtree only when its entry is farther away than the closest opaque hit. Filtered lighting uses a single workgroup per 16 × 12 tile including two border rows on either side. This saves a 7.03 MiB intermediate texture at 720p, bringing total patch storage from 45.6 to 38.6 MiB. The final shader also skips neighbors with zero interpolation weight.
 

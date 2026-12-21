@@ -3,7 +3,7 @@ import { landscape } from './alpine-river.js'
 import { HikerDraw, hikerShadow } from './hiker.js'
 import { LightShafts, rayShader } from './rays.js'
 import { SunMap, sunPipeline, sunMaterial, skyBackground } from './sun.js'
-import { patchLighting } from './patches.js'
+import { facePatchLighting } from './patches.js'
 import { requiredCache, bindTransport } from './lighting.js'
 import { surfacePipelines } from './surface-bounce.js'
 import { probePipelines } from './probes.js'
@@ -114,7 +114,7 @@ fn project(pos:vec3f, normal:vec3f, m:vec3f, index:u32) -> Vertex {
     (z-v.clipNear)*160.0/(160.-v.clipNear),z);
   return Vertex(clip,p,normal,color,vec2f(0)${cached ? ',vec2f(0)' : ''}${sparse ? ',vec2f(0)' : ''});
 }
-${image ? imageLighting : patches ? patchLighting : volumeLighting}
+${image ? imageLighting : patches ? facePatchLighting : volumeLighting}
 ${fill ? fillLighting(fill) : ''}
 ${cached ? cachedLighting() : shared ? sharedLighting : separate ? directLighting : ''}
 ${sparse ? '@group(0) @binding(' + (cached ? 7 : 9) + ') var bounceMap:texture_2d<f32>; @group(0) @binding(8) var<storage,read> receiverUV:array<vec2f>;' : ''}
@@ -495,7 +495,7 @@ export class Renderer {
           fragment: {
             module: faceModule,
             entryPoint: half ? 'recordReceiver' : 'recordFace',
-            targets: (half ? ['rgba32uint'] : faceFormats).map(target => ({ format: target })),
+            targets: (half ? ['rg32uint'] : faceFormats).map(target => ({ format: target })),
           },
           depthStencil: { format: 'depth24plus', depthCompare: 'less', depthWriteEnabled: true },
           multisample: { count: half ? 1 : 4 },

@@ -75,7 +75,7 @@ export const giMethods = [
   {
     id: 'patches',
     name: giNames.patches,
-    strength: 'Reuses ray hits as the camera moves.',
+    strength: 'Reuses surface lighting as the camera moves.',
     weakness: 'New patches need time to converge.',
     sources: ['GPC 2026 talk'],
   },
@@ -84,9 +84,9 @@ export const giMethods = [
 // Citadel, Game, shared grid, 128 lamps. Each row uses the same direct pass.
 // Ranges cover four run medians, rotating the starting solver each time.
 export const citadelBenchmarks = {
-  sweep: { gi: 1.21, giRange: [1.18, 1.31], ms: 2.69, range: [2.62, 2.88], ram: 12.78, vram: 35.34 },
-  cones: { gi: 0.49, giRange: [0.46, 0.52], ms: 2, range: [1.9, 2.03], ram: 12.78, vram: 29.62 },
-  sh: { gi: 0.2, giRange: [0.2, 0.2], ms: 1.64, range: [1.57, 1.7], ram: 12.78, vram: 27.35 },
+  sweep: { gi: 1.11, giRange: [1.11, 1.18], ms: 2.59, range: [2.56, 2.62], ram: 12.78, vram: 35.34 },
+  cones: { gi: 0.39, giRange: [0.39, 0.46], ms: 1.9, range: [1.84, 1.9], ram: 12.78, vram: 29.62 },
+  sh: { gi: 0.2, giRange: [0.2, 0.2], ms: 1.61, range: [1.57, 1.64], ram: 12.78, vram: 27.35 },
   apv: {
     gi: null,
     giRange: undefined,
@@ -94,14 +94,14 @@ export const citadelBenchmarks = {
     range: [0.59, 0.59],
     ram: 12.78,
     vram: 24.04,
-    firstFrame: 1.84,
+    firstFrame: 1.8,
     download: 159276,
   },
-  links: { gi: 0.13, giRange: [0.13, 0.2], ms: 1.64, range: [1.57, 1.64], ram: 12.78, vram: 29.96 },
-  image: { gi: 1.77, giRange: [1.7, 1.84], ms: 3.34, range: [3.28, 3.74], ram: 6.8, vram: 25.11 },
+  links: { gi: 0.13, giRange: [0.13, 0.2], ms: 1.61, range: [1.57, 1.64], ram: 12.78, vram: 29.96 },
+  image: { gi: 1.7, giRange: [1.7, 1.77], ms: 3.21, range: [3.21, 3.28], ram: 6.8, vram: 25.11 },
   surface: { gi: 0.13, giRange: [0.13, 0.13], ms: 1.51, range: [1.51, 1.57], ram: 12.78, vram: 29.11 },
   compact: { gi: 0.13, giRange: [0.13, 0.13], ms: 1.54, range: [1.51, 1.57], ram: 12.78, vram: 29.11 },
-  patches: { gi: 0.66, giRange: [0.59, 0.66], ms: 2.29, range: [2.23, 2.29], ram: 12.78, vram: 51.59 },
+  patches: { gi: 0.46, giRange: [0.46, 0.52], ms: 2.06, range: [2.03, 2.1], ram: 12.78, vram: 34.06 },
 } as const
 
 // Sweep RC for timing. Direct-only RGB SSIM with bounce disabled.
@@ -165,7 +165,7 @@ const fidelity: Record<(typeof giMethods)[number]['id'], [number, number, number
   image: [85.44, 85.63, 81.53],
   surface: [88.19, 87.56, 84.8],
   compact: [88.25, 87.72, 85.36],
-  patches: [86.07, 84.56, 80.58],
+  patches: [86.17, 84.85, 80.88],
 }
 
 function Fidelity({
@@ -298,7 +298,7 @@ const errors: Record<(typeof giMethods)[number]['id'], [number, number | null, n
   image: [41.67, 1.41, 7.82],
   surface: [12.31, 1.41, 7.25],
   compact: [11.5, 1.4, 7.23],
-  patches: [16.97, 1.54, 8.66],
+  patches: [16.93, 1.52, 8.62],
 }
 
 function LightingErrors() {
@@ -604,7 +604,8 @@ export function SolverComparison() {
           One bounce, Smooth bloom, AO and sun off. Daylight adds a shared shadow map of about 16 MiB. Download sizes
           cover the default baked lighting for this scene. APV file transfer and decoding are excluded from GPU times.
           Image sweep uses a 512 × 288 bounce image. Surface cache and Compact GI update every frame. Surface Patches
-          starts each patch with two rays and adds one per update up to 16. Draw includes the receiver pass.
+          starts each patch with two rays and adds one per update while lighting changes. Draw includes the receiver
+          pass.
         </p>
         <p>
           RAM counts the lighting data held in CPU typed arrays. VRAM estimates GPU lighting buffers and textures. Both

@@ -43,8 +43,8 @@ struct Face {
   let k=id%3;
   return Face(clip,p,id-k+1,vec2f(select(0.,1.,k==1),select(0.,1.,k==2)));
 }
-@fragment fn recordReceiver(i:Face)->@location(0) vec4u {
-  return vec4u(bitcast<vec3u>(i.world),i.id);
+@fragment fn recordReceiver(i:Face)->@location(0) vec2u {
+  return vec2u(bitcast<u32>(dot(i.world-v.eye.xyz,v.forward.xyz)),i.id);
 }
 struct Hit { @location(0) xy:vec4u, @location(1) zb:vec4u, @location(2) id:f32 }
 fn halves(bits:vec2u)->vec4u { return vec4u(bits&vec2u(65535u),bits>>vec2u(16u)); }
@@ -135,7 +135,7 @@ export class FaceBuffer {
           format,
           usage: GPUTextureUsage.RENDER_ATTACHMENT | GPUTextureUsage.TEXTURE_BINDING,
         })
-      this.targets = [target('rgba32uint')]
+      this.targets = [target('rg32uint')]
       this.depth = target('depth24plus')
     } else this.targets = attachments(renderer.device, renderer.canvas, faceFormats)
     this.views = this.targets.map(t => t.createView())

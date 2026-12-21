@@ -243,7 +243,6 @@ async function hdrReader(device, renderer) {
 }
 
 export function lightingView(shot = 'stairs', samples = 256, solvers = allSolvers, warmup = 0) {
-  if (!Number.isInteger(warmup) || warmup < 0 || warmup > 64) throw RangeError('Invalid lighting warmup')
   if (!Object.hasOwn(angles, shot)) throw Error('Unknown Citadel view')
   return measureSequence(
     'citadel',
@@ -258,11 +257,21 @@ export function lightingView(shot = 'stairs', samples = 256, solvers = allSolver
   )
 }
 
-export function motionView(motion = 'lamps', samples = 64, frames = 8, solvers = allSolvers) {
+export function motionView(motion = 'lamps', samples = 64, frames = 8, solvers = allSolvers, warmup = 0) {
   if (!['lamps', 'camera'].includes(motion) || frames < 3)
     throw Error('Choose camera or lamps and at least three frames')
   const methods = solvers.filter(s => s !== 'apv' || motion === 'camera').map(solver => ({ solver }))
-  return measureSequence('citadel', samples, frames, methods, 128, motion === 'camera' ? 0.006 : 0, null, motion)
+  return measureSequence(
+    'citadel',
+    samples,
+    frames,
+    methods,
+    128,
+    motion === 'camera' ? 0.006 : 0,
+    null,
+    motion,
+    warmup,
+  )
 }
 
 function displayLevel(value) {
@@ -311,6 +320,7 @@ export async function qualitySequence(
 }
 
 async function measureSequence(name, samples, frames, methods, width, yawStep, fixedView, diagnostic, warmup = 0) {
+  if (!Number.isInteger(warmup) || warmup < 0 || warmup > 64) throw RangeError('Invalid lighting warmup')
   if (!Number.isInteger(samples) || samples < 1 || !Number.isInteger(frames) || frames < 1 || !methods.length)
     throw Error('Need positive sample and frame counts and at least one method')
   if (
@@ -418,7 +428,7 @@ async function measureSequence(name, samples, frames, methods, width, yawStep, f
         }
         const directOnly = diagnostic === 'direct' || shadows
         // Converge on the same view without advancing the reference or lamps.
-        for (let j = 0; j < warmup; j++) render(!directOnly)
+        if (!i) for (let j = 0; j < warmup; j++) render(!directOnly)
         render(!directOnly)
         images.push(pixels(canvas))
         if (!refs[i]) {
