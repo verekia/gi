@@ -102,26 +102,27 @@ export function harbor({ box, arch, model }) {
 
 export function ferry(mesh, start) {
   const rest = mesh.slice(start)
+  const boxes = []
+  for (let base = 0; base < rest.length; base += 36 * 9) {
+    const lo = [Infinity, Infinity, Infinity],
+      hi = [-Infinity, -Infinity, -Infinity]
+    for (let i = base; i < base + 36 * 9; i += 9)
+      for (let k = 0; k < 3; k++) {
+        lo[k] = Math.min(lo[k], rest[i + k])
+        hi[k] = Math.max(hi[k], rest[i + k])
+      }
+    boxes.push({ lo, hi, size: hi.map((v, k) => v - lo[k]) })
+  }
   return {
     start,
     span: 29,
+    boxes,
     vertices: mesh.subarray(start),
     // Only upload the strip occupied by the moving boxes, restoring
     // static occupancy as the ferry leaves. Hull boxes are 36 vertices.
     grid(device, texture, staticCells, extent) {
       const n = texture.width
       const scale = n / extent
-      const boxes = []
-      for (let base = 0; base < rest.length; base += 36 * 9) {
-        const lo = [Infinity, Infinity, Infinity],
-          hi = [-Infinity, -Infinity, -Infinity]
-        for (let i = base; i < base + 36 * 9; i += 9)
-          for (let k = 0; k < 3; k++) {
-            lo[k] = Math.min(lo[k], rest[i + k])
-            hi[k] = Math.max(hi[k], rest[i + k])
-          }
-        boxes.push({ lo, hi, size: hi.map((v, k) => v - lo[k]) })
-      }
       const row = v => Math.max(0, Math.min(n, Math.ceil(v * scale - 0.5)))
       const low = axis => row(Math.min(...boxes.map(b => b.lo[axis])))
       const high = axis => row(Math.max(...boxes.map(b => b.hi[axis])))

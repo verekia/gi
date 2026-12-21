@@ -81,7 +81,7 @@ export function citadel({ box, arch, quad, solid }) {
         (H - h) * r,
         2 * r,
         c,
-        (X, Y, Z) => Math.hypot(X - x, Z - z) < r * a - (Y - y - h * r) * slope,
+        (X, Y, Z) => (r * a - (Y - y - h * r) * slope - Math.hypot(X - x, Z - z)) / len,
       )
     }
   }

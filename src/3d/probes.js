@@ -104,14 +104,15 @@ fn firstHit(p:vec3f,d:vec3f)->u32{
 
 @compute @workgroup_size(64)
 fn traceProbes(@builtin(global_invocation_id) id:vec3u){
-  // Two 16-bit face addresses per word for typical levels. Dense
-  // checkerboards can exceed 65535 faces and use one word per ray.
+  // Two 16-bit face addresses per word for typical levels. Store ray-major
+  // so neighboring probes read contiguous words in projectSH.
   let word=id.x+id.y*65536u;
-  let i=word*cfg.pair;
-  let probe=i/cfg.rays;
-  if(probe>=cfg.count){return;}
+  let slots=cfg.rays/cfg.pair;
+  let probe=word%cfg.count;
+  let slot=word/cfg.count;
+  if(slot>=slots){return;}
   let p=probes[probe];
-  let j=u32(p.w)*cfg.rays+i%cfg.rays;
+  let j=u32(p.w)*cfg.rays+slot*cfg.pair;
   var hit=firstHit(p.xyz,rays[j].xyz);
   if(cfg.pair==2){hit|=firstHit(p.xyz,rays[j+1].xyz)<<16;}
   paths[word]=hit;
@@ -143,16 +144,31 @@ fn projectSH(@builtin(global_invocation_id) id:vec3u){
   let offset=u32(probes[i].w)*cfg.rays;
   // L0 + L1 reconstruction convolved with the clamped cosine. The
   // equal-area ray weight 4*pi/N gives pi/N * (1 + 2 dot(w,normal)).
-  for(var j=0u;j<cfg.rays;j++){
-    let k=i*cfg.rays+j;
-    let word=paths[k/cfg.pair];
-    let hit=select(word,(word>>((j&1)*16))&65535,cfg.pair==2);
-    let light=radiance[hit].rgb;
-    let ray=rays[offset+j];
-    let basis=vec4f(1.,2.*ray.xyz)*(.25*ray.w);
-    c.r+=light.r*basis;
-    c.g+=light.g*basis;
-    c.b+=light.b*basis;
+  let slots=cfg.rays/cfg.pair;
+  for(var s=0u;s<slots;s++){
+    let word=paths[s*cfg.count+i];
+    if(cfg.pair==2){
+      let j=s*2u;
+      let light0=radiance[word&65535u].rgb;
+      let ray0=rays[offset+j];
+      let basis0=vec4f(1.,2.*ray0.xyz)*(.25*ray0.w);
+      c.r+=light0.r*basis0;
+      c.g+=light0.g*basis0;
+      c.b+=light0.b*basis0;
+      let light1=radiance[word>>16u].rgb;
+      let ray1=rays[offset+j+1u];
+      let basis1=vec4f(1.,2.*ray1.xyz)*(.25*ray1.w);
+      c.r+=light1.r*basis1;
+      c.g+=light1.g*basis1;
+      c.b+=light1.b*basis1;
+    }else{
+      let light=radiance[word].rgb;
+      let ray=rays[offset+s];
+      let basis=vec4f(1.,2.*ray.xyz)*(.25*ray.w);
+      c.r+=light.r*basis;
+      c.g+=light.g*basis;
+      c.b+=light.b*basis;
+    }
   }
   coefficients[i+1]=c;
 }
@@ -164,6 +180,12 @@ fn resolveSH(@builtin(global_invocation_id) id:vec3u){
   // Ignore solid neighbors, including those padded for sampler filtering.
   let index=dot(id,vec3u(1,n,n*n));
   let owner=owners[index];
+  if(owner==0u){
+    textureStore(atlas,id,vec4f(0));
+    textureStore(atlas,id+vec3u(0,0,n),vec4f(0));
+    textureStore(atlas,id+vec3u(0,0,2*n),vec4f(0));
+    return;
+  }
   let center=select(index,owner&0x7fffffffu,owner>=0x80000000u);
   let pos=vec3i(vec3u(center%n,center/n%n,center/(n*n)));
   var c=SH();

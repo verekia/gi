@@ -176,37 +176,41 @@ fn receiver(p:vec2i,size:vec2i)->Origin {
 @group(0) @binding(3) var<storage,read> mesh:array<f32>;
 fn original(bits:vec4u)->vec2u {return bits.xy|(bits.zw<<vec2u(16u));}
 fn receiver(p:vec2i,size:vec2i)->Origin {
- var o=Origin(vec3f(0),missing);
+ var bestId=0u;
+ var bestPos=vec3f(0);
  var z=160.*(params.extent/32.);
  for(var k=0;k<4;k++){
    let id=u32(textureLoad(faceIds,p,k).x);
-   if(id==0u){continue;}
+   if(id==0u || id==bestId){continue;}
    let xy=original(textureLoad(terrain,p,k));
    let pos=bitcast<vec3f>(vec3u(xy,original(textureLoad(worldZ,p,k)).x));
    let d=dot(pos-camera.eye.xyz,camera.forward.xyz);
    if(d<z){
      z=d;
-     let j=(id-1u)*9u+3u;
-     o=Origin(pos,normalCode(vec3f(mesh[j],mesh[j+1],mesh[j+2])));
+     bestId=id;
+     bestPos=pos;
    }
  }
- return o;
+ if(bestId==0u){return Origin(vec3f(0),missing);}
+ let j=(bestId-1u)*9u+3u;
+ return Origin(bestPos,normalCode(vec3f(mesh[j],mesh[j+1],mesh[j+2])));
 }
 `
       : `
 @group(0) @binding(19) var terrain:texture_multisampled_2d<u32>;
 @group(0) @binding(20) var distanceMap:texture_multisampled_2d<f32>;
 fn receiver(p:vec2i,size:vec2i)->Origin {
- var z=160.; var code=0u;
+ var z=160.; var best=-1;
  for(var k=0;k<4;k++){
    let d=textureLoad(distanceMap,p,k).x;
    if(d>0. && d<z){
      z=d;
-     let data=textureLoad(terrain,p,k);
-     ${layout === 'model' ? 'let oct=vec2u(round(vec2f(data.zw)/257.)); code=oct.x|(oct.y<<8);' : 'code=data.w;'}
+     best=k;
    }
  }
- if(z>=160.){return Origin(vec3f(0),missing);}
+ if(best<0){return Origin(vec3f(0),missing);}
+ let data=textureLoad(terrain,p,best);
+ ${layout === 'model' ? 'let oct=vec2u(round(vec2f(data.zw)/257.)); let code=oct.x|(oct.y<<8);' : 'let code=data.w;'}
  let xy=((vec2f(p)+.5)/vec2f(size)*2.-1.)/vec2f(camera.right.w,-camera.up.w);
  let ray=camera.forward.xyz+camera.right.xyz*xy.x+camera.up.xyz*xy.y;
  return Origin(camera.eye.xyz+ray*z,code);
@@ -242,7 +246,9 @@ fn denoise(key:u32,id:u32)->Packed {
  let c=work.rows[id].mean;
  if(params.filtered==0u){return c;}
  let n=normal(work.rows[id].code);
- var value=unpackSH(c);
+ let centerSH=unpackSH(c);
+ let centerRgb=vec4f(1,n)*centerSH;
+ var value=centerSH;
  var sum=1.;
  let variance=work.rows[id].variance;
  let confidence=min(1.,4./f32(work.rows[id].samples));
@@ -258,7 +264,7 @@ fn denoise(key:u32,id:u32)->Packed {
      let align=dot(n,normal(work.rows[other].code));
      if(align<.96){continue;}
      let b=unpackSH(work.rows[other].mean);
-     let delta=vec4f(1,n)*(unpackSH(c)-b);
+     let delta=centerRgb-vec4f(1,n)*b;
      let noise=.0001+variance+work.rows[other].variance;
      let w=(.12+.34*confidence)*smoothstep(.96,1.,align)*noise/(noise+dot(delta,delta));
      value+=b*w;
@@ -268,7 +274,7 @@ fn denoise(key:u32,id:u32)->Packed {
  value*=1./sum;
  // Filter the neighborhood estimate separately so it never contributes
  // extra samples to the temporal accumulator.
- if(work.rows[id].samples>select(1u,2u,params.chart!=0u)){
+ if(work.rows[id].samples>select(1u,4u,params.chart!=0u)){
    // Spread the response over the frames between ray batches.
    let gain=select(.26,.08,params.reuse==3u);
    value=unpackSH(work.rows[id].filtered)*(1.-gain)+value*gain;
@@ -276,14 +282,19 @@ fn denoise(key:u32,id:u32)->Packed {
  return packSH(value);
 }
 @compute @workgroup_size(64)
+fn filterActive(@builtin(global_invocation_id) tid:vec3u){
+ if(tid.x>=atomicLoad(&work.count)){return;}
+ let i=work.rows[tid.x].id;
+ if(atomicLoad(&slots[i].last)!=params.traced){return;}
+ let id=slots[i].physical;
+ work.rows[id].filtered=denoise(atomicLoad(&slots[i].key),id);
+}
+@compute @workgroup_size(64)
 fn commit(@builtin(global_invocation_id) tid:vec3u){
  let i=tid.x;
  let last=atomicLoad(&slots[i].last);
  if(params.secondary!=0u && last!=params.frame){writeSeed(i,Origin(vec3f(0),missing));}
- if(last==params.traced){
-   let id=slots[i].physical;
-   work.rows[id].filtered=denoise(atomicLoad(&slots[i].key),id);
- }else if(last>0u && params.frame-last>12u){
+ if(last>0u && last!=params.traced && params.frame-last>12u){
    atomicStore(&slots[i].key,missing);
    let top=atomicSub(&work.used,1u)-1u;
    work.rows[top].free=slots[i].physical+1u;
@@ -319,10 +330,7 @@ fn hemisphere(n:vec3f,key:u32,k:u32)->vec3f{
  let z0=f32((reverseBits(k)^hash(key))>>8)*5.96046448e-8;
  // On the patch normal the L1 cosine reconstruction is .5+z.
  // Invert its CDF (z+z²)/2 here and apply the reciprocal PDF when shading.
- let z=${cached ? '.5*(sqrt(1.+8.*z0)-1.)' : 'z0'};
- ${
-   cached
-     ? `
+ let z=.5*(sqrt(1.+8.*z0)-1.);
  // Second Sobol dimension, scrambled independently for each patch.
  var azimuth=hash(key+1u);
  var bit=0x80000000u;
@@ -330,10 +338,7 @@ fn hemisphere(n:vec3f,key:u32,k:u32)->vec3f{
    if((j&1u)!=0u){azimuth^=bit;}
    bit^=bit>>1u;
  }
- let phase=f32(azimuth>>8)*5.96046448e-8;`
-     : `
- let phase=fract(f32(hash(key+1u)>>8)*5.96046448e-8+.618033989*f32(k));`
- }
+ let phase=f32(azimuth>>8)*5.96046448e-8;
  let d=direction(z,6.2831853*phase);
  return d.x*t+d.y*cross(n,t)+d.z*n;
 }
@@ -377,8 +382,7 @@ fn sampleRay(o:Origin,n:vec3f,key:u32,k:u32,child:ptr<function,Origin>)->SH{
  }else{
    let uv=charts[ids.x].uv*b.x+charts[ids.y].uv*b.y+charts[ids.z].uv*b.z;
    irradiance+=textureSampleLevel(directMap,filtering,uv,0.).rgb;
- }
- irradiance*=1./(.5+dot(d,n));`
+ }`
      : `
  if(params.fromLamps==0u){irradiance+=direct(p,ng);}
  else{
@@ -394,7 +398,7 @@ fn sampleRay(o:Origin,n:vec3f,key:u32,k:u32,child:ptr<function,Origin>)->SH{
    }
  }`
  }
- return project(albedo*irradiance,d);
+ return project(albedo*irradiance*(1./(.5+dot(d,n))),d);
 }
 
 // Draw uniformly from each point emitter. Store reflected flux with
@@ -476,18 +480,24 @@ fn estimate(@builtin(global_invocation_id) tid:vec3u){
  var value=SH();
  var variance=0.;
  var child=Origin(vec3f(0),missing);
- let batches=select(1u,${cached ? '2u' : '1u'},age==0u);
- for(var r=0u;r<params.rays*batches;r++){
+ let batches=select(1u,${cached ? '4u' : '1u'},age==0u);
+ let count=params.rays*batches;
+ var sumL=0.;
+ var sumL2=0.;
+ for(var r=0u;r<count;r++){
    let ray=sampleRay(o,n,key,age*params.rays+r,&child);
-   // Initialize variance from the first independent pair. This lets a
-   // newly exposed surface borrow light before it has temporal history.
-   if(age==0u && r==1u){
-     let difference=dot(vec4f(1,n)*(ray-value),vec3f(.2126,.7152,.0722));
-     variance=.25*difference*difference;
+   if(age==0u){
+     let l=dot(vec4f(1,n)*ray,vec3f(.2126,.7152,.0722));
+     sumL+=l;
+     sumL2+=l*l;
    }
    value+=ray;
  }
- value*=1./f32(params.rays*batches);
+ value*=1./f32(count);
+ if(age==0u){
+   let meanL=sumL/f32(count);
+   variance=select(max(meanL*meanL,.0004),max(0.,sumL2/f32(count)-meanL*meanL),count>1u);
+ }
  if(params.fromLamps!=0u && sources.info.x>0.){
    value+=reconnect(o.p+n*.0008,n,&seed);
  }
@@ -553,9 +563,67 @@ fn guideFor(o:vec2u)->vec4f{
 fn result(o:vec2u)->SH{
  return unpackSH(work.rows[slots[o.y>>16].physical].filtered);
 }
-// A 16 by 12 tile needs two extra rows at each end. The workgroup
-// holds the intermediate values in 16 KiB, including the unblurred guide.
-// Round the intermediate result to the original RGBA16F precision.
+// A 16 by 12 tile needs two extra rows at each end. Procedural scenes
+// collapse each patch SH to scalar RGB before filtering, halving workgroup
+// storage and filter ALU. Imported scenes filter full L1 SH for normal maps.
+${
+  faces
+    ? `
+struct RowValue { rgb:vec3f, pad:f32, guide:vec4f }
+var<workgroup> tile:array<RowValue,256>;
+fn halfRound3(x:vec3f)->vec3f{
+ return vec3f(unpack2x16float(pack2x16float(x.xy)),unpack2x16float(pack2x16float(vec2f(x.z,0.))).x);
+}
+fn halfRound(x:vec4f)->vec4f{
+ return vec4f(unpack2x16float(pack2x16float(x.xy)),unpack2x16float(pack2x16float(x.zw)));
+}
+fn evalPatch(slot:u32,n:vec3f)->vec3f{
+ return vec4f(1,n)*unpackSH(work.rows[slots[slot].physical].filtered);
+}
+fn horizontal(q:vec2i)->RowValue{
+ if(any(vec2u(q)>=params.halfSize)){return RowValue();}
+ let index=u32(q.x)+u32(q.y)*params.halfSize.x;
+ let o=receivers[index];
+ if(params.rays==0u || o.y==missing){return RowValue();}
+ let guide=guideFor(o);
+ let slot=o.y>>16u;
+ let center=evalPatch(slot,guide.xyz);
+ var value=center;
+ var sum=1.;
+ for(var dx=-2;dx<=2;dx++){
+   if(dx==0 || q.x+dx<0 || q.x+dx>=i32(params.halfSize.x)){continue;}
+   let other=receivers[u32(i32(index)+dx)];
+   if(other.y==missing){continue;}
+   let otherGuide=guideFor(other);
+   let w=similarity(guide,otherGuide)*select(.25,.66,abs(dx)==1);
+   let otherSlot=other.y>>16u;
+   var sample=center;
+   if(otherSlot!=slot){sample=evalPatch(otherSlot,otherGuide.xyz);}
+   value+=sample*w;
+   sum+=w;
+ }
+ return RowValue(halfRound3(value*(1./sum)),0.,halfRound(guide));
+}
+@compute @workgroup_size(16,16)
+fn tiled(@builtin(workgroup_id) group:vec3u,@builtin(local_invocation_id) tid:vec3u,@builtin(local_invocation_index) i:u32){
+ let q=vec2i(group.xy*vec2u(16,12)+tid.xy)-vec2i(0,2);
+ tile[i]=horizontal(q);
+ workgroupBarrier();
+ if(tid.y<2 || tid.y>=14 || any(vec2u(q)>=params.halfSize)){return;}
+ let guide=tile[i].guide;
+ var rgb=vec3f(0);
+ var sum=0.;
+ for(var dy=-2;dy<=2;dy++){
+   let other=tile[u32(i32(i)+16*dy)];
+   let w=similarity(guide,other.guide)*select(select(.25,.66,abs(dy)==1),1.,dy==0);
+   rgb+=other.rgb*w;
+   sum+=w;
+ }
+ textureStore(outputMap,q,0,vec4f(rgb*(1./max(.001,sum)),1.));
+ textureStore(outputMap,q,1,guide);
+}
+`
+    : `
 struct RowValue { c:SH, guide:vec4f }
 var<workgroup> tile:array<RowValue,256>;
 fn halfRound(x:vec4f)->vec4f{
@@ -567,14 +635,19 @@ fn horizontal(q:vec2i)->RowValue{
  let o=receivers[index];
  if(params.rays==0u || o.y==missing){return RowValue();}
  let guide=guideFor(o);
- var value=result(o);
+ let slot=o.y>>16u;
+ let center=result(o);
+ var value=center;
  var sum=1.;
  for(var dx=-2;dx<=2;dx++){
    if(dx==0 || q.x+dx<0 || q.x+dx>=i32(params.halfSize.x)){continue;}
    let other=receivers[u32(i32(index)+dx)];
    if(other.y==missing){continue;}
    let w=similarity(guide,guideFor(other))*select(.25,.66,abs(dx)==1);
-   value+=result(other)*w;
+   let otherSlot=other.y>>16u;
+   var sample=center;
+   if(otherSlot!=slot){sample=result(other);}
+   value+=sample*w;
    sum+=w;
  }
  let v=value*(1./sum);
@@ -596,6 +669,8 @@ fn tiled(@builtin(workgroup_id) group:vec3u,@builtin(local_invocation_id) tid:ve
    sum+=w;
  }
  store(q,c*(1./max(.001,sum)),guide);
+}
+`
 }
 @compute @workgroup_size(8,8)
 fn raw(@builtin(global_invocation_id) tid:vec3u){
@@ -656,7 +731,9 @@ export async function patchKernels(device, shared, result, layout) {
   }
   const faces = layout === 'faces' || layout === 'harbor'
   const [base, filter, trace, forward, cached] = await Promise.all([
-    result.allocate ? null : compile(allocation(faces ? 'faces' : layout), ['allocate', 'seedBounce', 'commit']),
+    result.allocate
+      ? null
+      : compile(allocation(faces ? 'faces' : layout), ['allocate', 'seedBounce', 'filterActive', 'commit']),
     result.raw ? null : compile(reconstruction(faces), ['raw', 'tiled']),
     compile(transport(shared, faces, layout === 'harbor'), ['estimate', 'emitLamp']),
     faces && !result.forward ? compile(allocation('forward'), ['allocate']) : null,
@@ -665,7 +742,7 @@ export async function patchKernels(device, shared, result, layout) {
   if (cached) result.cached = cached[0]
   if (forward) result.forward = forward[0]
   if (base) {
-    ;[result.allocate, result.seed, result.commit] = base
+    ;[result.allocate, result.seed, result.filterActive, result.commit] = base
     ;[result.raw, result.tiled] = filter
   }
   result[shared ? 'grid' : 'mesh'] = trace[0]
@@ -885,6 +962,7 @@ export class SurfacePatches {
       resources[24] = { buffer: shadows.cache.charts }
       this.cached = make(p.cached, [0, 1, 2, 3, 4, 5, 6, 11, 12, 13, 14, 17, 18, 23, 24], groups)
     } else this.cached = null
+    this.filterActive = make(p.filterActive, [0, 11, 12], groups)
     this.commit = make(p.commit, [0, 11, 12, 13], groups)
     const inputs = [0, 11, 12, 13, 22]
     this.raw = make(p.raw, inputs, gx, gy)
@@ -941,6 +1019,7 @@ export class SurfacePatches {
       if (fromLamps && this.lampCount) this.emit(pass)
       const estimate = this.cached && !secondary && !fromLamps ? this.cached : this.estimate
       if (!hold) estimate(pass)
+      this.filterActive(pass)
       this.commit(pass)
       pass.end()
     }

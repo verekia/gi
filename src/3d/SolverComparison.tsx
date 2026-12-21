@@ -84,9 +84,9 @@ export const giMethods = [
 // Citadel, Game, shared grid, 128 lamps. Each row uses the same direct pass.
 // Ranges cover four run medians, rotating the starting solver each time.
 export const citadelBenchmarks = {
-  sweep: { gi: 1.11, giRange: [1.11, 1.18], ms: 2.59, range: [2.56, 2.62], ram: 12.78, vram: 35.34 },
-  cones: { gi: 0.39, giRange: [0.39, 0.46], ms: 1.9, range: [1.84, 1.9], ram: 12.78, vram: 29.62 },
-  sh: { gi: 0.2, giRange: [0.2, 0.2], ms: 1.61, range: [1.57, 1.64], ram: 12.78, vram: 27.35 },
+  sweep: { gi: 1.15, giRange: [1.11, 1.18], ms: 2.56, range: [2.56, 2.56], ram: 12.78, vram: 35.34 },
+  cones: { gi: 0.33, giRange: [0.33, 0.33], ms: 1.77, range: [1.77, 1.77], ram: 12.78, vram: 29.62 },
+  sh: { gi: 0.2, giRange: [0.13, 0.2], ms: 1.57, range: [1.57, 1.57], ram: 12.78, vram: 27.35 },
   apv: {
     gi: null,
     giRange: undefined,
@@ -97,11 +97,11 @@ export const citadelBenchmarks = {
     firstFrame: 1.8,
     download: 159276,
   },
-  links: { gi: 0.13, giRange: [0.13, 0.2], ms: 1.61, range: [1.57, 1.64], ram: 12.78, vram: 29.96 },
-  image: { gi: 1.7, giRange: [1.7, 1.77], ms: 3.21, range: [3.21, 3.28], ram: 6.8, vram: 25.11 },
-  surface: { gi: 0.13, giRange: [0.13, 0.13], ms: 1.51, range: [1.51, 1.57], ram: 12.78, vram: 29.11 },
-  compact: { gi: 0.13, giRange: [0.13, 0.13], ms: 1.54, range: [1.51, 1.57], ram: 12.78, vram: 29.11 },
-  patches: { gi: 0.46, giRange: [0.46, 0.52], ms: 2.06, range: [2.03, 2.1], ram: 12.78, vram: 34.06 },
+  links: { gi: 0.2, giRange: [0.13, 0.2], ms: 1.57, range: [1.57, 1.57], ram: 12.78, vram: 29.96 },
+  image: { gi: 0.82, giRange: [0.79, 0.85], ms: 2.29, range: [2.29, 2.29], ram: 6.8, vram: 25.11 },
+  surface: { gi: 0.13, giRange: [0.13, 0.13], ms: 1.51, range: [1.51, 1.51], ram: 12.78, vram: 29.11 },
+  compact: { gi: 0.13, giRange: [0.13, 0.13], ms: 1.51, range: [1.51, 1.51], ram: 12.78, vram: 29.11 },
+  patches: { gi: 0.49, giRange: [0.46, 0.52], ms: 2.1, range: [2.03, 2.1], ram: 12.78, vram: 34.06 },
 } as const
 
 // Sweep RC for timing. Direct-only RGB SSIM with bounce disabled.
@@ -162,10 +162,10 @@ const fidelity: Record<(typeof giMethods)[number]['id'], [number, number, number
   sh: [88.25, 87.57, 83.52],
   apv: [88.31, 87.79, 83.78],
   links: [88.15, 87.41, 84.24],
-  image: [85.44, 85.63, 81.53],
+  image: [86, 85.86, 81.79],
   surface: [88.19, 87.56, 84.8],
   compact: [88.25, 87.72, 85.36],
-  patches: [86.17, 84.85, 80.88],
+  patches: [87.17, 86.12, 82.98],
 }
 
 function Fidelity({
@@ -295,10 +295,10 @@ const errors: Record<(typeof giMethods)[number]['id'], [number, number | null, n
   sh: [15.38, 1.4, 7.3],
   apv: [16.07, null, 7.34],
   links: [13.12, 1.4, 7.42],
-  image: [41.67, 1.41, 7.82],
+  image: [40.01, 1.41, 7.83],
   surface: [12.31, 1.41, 7.25],
   compact: [11.5, 1.4, 7.23],
-  patches: [16.93, 1.52, 8.62],
+  patches: [13.94, 1.48, 8.25],
 }
 
 function LightingErrors() {

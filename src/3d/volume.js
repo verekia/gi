@@ -94,8 +94,15 @@ async function pipelines(device, code, entries) {
 
 export async function createKernels(device) {
   const [cones, sweeps, sun, output] = await Promise.all([
-    pipelines(device, coneShader, ['seed', 'reduce', 'integrate', 'integrateAligned']),
-    pipelines(device, sweep, ['trace', 'gather']),
+    pipelines(device, coneShader, [
+      'seed',
+      'reduce',
+      'integrate',
+      'integrateAligned',
+      'integratePublish',
+      'integrateAlignedPublish',
+    ]),
+    pipelines(device, sweep, ['trace', 'gather', 'gatherPublish']),
     pipelines(device, resolve(true), ['bounce', 'bounceOnly', 'bounceWithFill']),
     pipelines(device, resolve(false), ['bounce', 'bounceOnly', 'bounceWithFill', 'publish']),
   ])
@@ -254,7 +261,7 @@ export class Volume {
       this.bounce(pass)
     }
     if (solve) for (const step of bounce || this.includesFill ? this.indirect : this.steps) step(pass)
-    this.publish(pass)
+    if (!solve) this.publish(pass)
     pass.end()
     return this.view
   }

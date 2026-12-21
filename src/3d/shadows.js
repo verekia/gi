@@ -3,7 +3,7 @@ import { casterBounds, shadowFaces, upload, models, movingLights, driftBounds } 
 import { coordinates, layout } from './mesh-ao.js'
 import { cityRange, lightTypes, maxLights } from './lights.js'
 import { cacheResolution, faceBounds, surfacePoints, writeCharts, writeContacts } from './surface-sampling.js'
-import { buildMeshClearance } from './clearance.js'
+import { buildClearanceField, buildMeshClearance, clearanceMotion } from './clearance.js'
 import { clearanceSize, modelShadowSize, modelClearanceSize } from './lamp-shadows.js'
 import { orbitRadius } from './citadel.js'
 
@@ -120,50 +120,85 @@ function gridSamples(count, curve) {
 }
 
 const gridTrace = `
-// Sample every lamp against one static occupancy field. Interpolate
-// coverage to keep the result continuous as emitters cross cell edges.
+// Sample every lamp against one static occupancy or distance field.
+// Procedural clearance stores signed distance [-1.5, +24.0] cells.
+// Specializing gridKind keeps occupancy and clearance pipelines lean.
+override gridKind:u32=0u;
+// Keep the large atlas pipeline free of per-tap branches.
+override clusteredOnly:bool=false;
 fn gridShadow(density:texture_3d<f32>,filtering:sampler,delta:vec3f,n:vec3f,index:u32,unclustered:bool)->f32{
   let resolution=textureDimensions(density).x;
   if(resolution==1u){return 1.;}
   let lamp=sources.items[index].sphere.xyz;
+  let invExtent=1./sources.info.y;
   let size=sources.info.y/f32(resolution);
+  let clearance=select(gridKind==2u,resolution==${clearanceSize}u,gridKind==0u);
+  if(clearance){
+    let start=lamp+delta+n*(.32*size);
+    let origin=start*invExtent;
+    let ray=(lamp-start)*invExtent;
+    if(clusteredOnly || !unclustered){
+      let t1=vec4f(
+        textureSampleLevel(density,filtering,origin+ray*.0625,0.).r,
+        textureSampleLevel(density,filtering,origin+ray*.1875,0.).r,
+        textureSampleLevel(density,filtering,origin+ray*.3125,0.).r,
+        textureSampleLevel(density,filtering,origin+ray*.4375,0.).r,
+      );
+      var minT=min(min(t1.x,t1.y),min(t1.z,t1.w));
+      if(minT<=${((0.15 + 1.5) / 6.375).toFixed(7)}){return 0.;}
+      let t2=vec4f(
+        textureSampleLevel(density,filtering,origin+ray*.5625,0.).r,
+        textureSampleLevel(density,filtering,origin+ray*.6875,0.).r,
+        textureSampleLevel(density,filtering,origin+ray*.8125,0.).r,
+        textureSampleLevel(density,filtering,origin+ray*.9375,0.).r,
+      );
+      minT=min(minT,min(min(t2.x,t2.y),min(t2.z,t2.w)));
+      return smoothstep(${((0.15 + 1.5) / 6.375).toFixed(7)},${((0.51 + 1.5) / 6.375).toFixed(7)},minT);
+    }
+    let ray2=max(dot(ray,ray),1e-12);
+    let invRay=inverseSqrt(ray2);
+    let L=ray2*invRay*f32(${clearanceSize}u);
+    if(L<=.5){return 1.;}
+    let stepDir=ray*(invRay*(1./f32(${clearanceSize}u)));
+    let maxT=L-.45;
+    var t=min(1.0,.03*L);
+    var minD=28.;
+    for(var k=0u;k<48u;k++){
+      if(t>=maxT){break;}
+      let raw=textureSampleLevel(density,filtering,origin+stepDir*t,0.).r;
+      let d=max(raw*6.375-1.5,raw*51.-22.5);
+      minD=min(minD,d);
+      if(minD<=.15){return 0.;}
+      t+=max(d*.9,.25);
+    }
+    return smoothstep(.15,.51,minD);
+  }
   // Sampled triangle coverage can extend almost a cell outside the
   // original surface. Clear that shell on imported meshes.
-  // In the clearance field 0.5 lies on a face. Expand by .15 cell
-  // for the gaps between taps, then fade to zero over another .36 cell.
-  let clearance=resolution==${clearanceSize}u;
   // Unsigned mesh distances place a shell on both sides of the face.
   let shell=resolution==${modelClearanceSize}u;
-  let offset=select(select(.5,1.25,resolution==${modelShadowSize}u||shell),.32,clearance);
+  let offset=select(.5,1.25,resolution==${modelShadowSize}u||shell);
   let start=lamp+delta+n*(offset*size);
-  let opaque=select(select(.43,.45,clearance),.55,shell);
+  let opaque=select(.43,.55,shell);
+  let origin=start*invExtent;
+  let ray=(lamp-start)*invExtent;
   var occlusion=0.;
   if(unclustered){
-    let origin=start/sources.info.y;
-    let ray=(lamp-start)/sources.info.y;
-    // Use a gentler curve for the smaller clearance field. Ranked maps
-    // use the occupancy path for their second lamp.
-    if(clearance){
-      ${gridSamples(16, 0.2)}
-    }else{
-      ${gridSamples(12, 0.5)}
-    }
+    ${gridSamples(12, 0.5)}
   }else{
     for(var k=0;k<4;k++){
-      let x=mix(start,lamp,(f32(k)+.5)/8.);
-      occlusion=max(occlusion,textureSampleLevel(density,filtering,x/sources.info.y,0.).r);
+      occlusion=max(occlusion,textureSampleLevel(density,filtering,origin+ray*((f32(k)+.5)/8.),0.).r);
     }
     // The maximum cannot decrease. A fully blocked first half makes
     // the remaining four texture fetches irrelevant.
     if(occlusion>=opaque){return 0.;}
     for(var k=4;k<8;k++){
-      let x=mix(start,lamp,(f32(k)+.5)/8.);
-      occlusion=max(occlusion,textureSampleLevel(density,filtering,x/sources.info.y,0.).r);
+      occlusion=max(occlusion,textureSampleLevel(density,filtering,origin+ray*((f32(k)+.5)/8.),0.).r);
     }
   }
   // Half coverage reconstructs the wall face. Stop .07 cell earlier
   // to catch rays that graze the wall between samples.
-  return 1.-smoothstep(select(select(0.,.33,clearance),.18,shell),opaque,occlusion);
+  return 1.-smoothstep(select(0.,.18,shell),opaque,occlusion);
 }
 `
 export const mappedVisibility =
@@ -256,6 +291,7 @@ fn visible(delta:vec3f,n:vec3f,index:u32,contact:vec3f,unclustered:bool) -> f32 
     }
     return filtered/25.;
   }
+  let invDims=1./dims;
   var sum=0.;
   for(var y=-1;y<=1;y++){
     for(var x=-1;x<=1;x++){
@@ -264,7 +300,7 @@ fn visible(delta:vec3f,n:vec3f,index:u32,contact:vec3f,unclustered:bool) -> f32 
       if(unclustered && abs(x)!=abs(y)){continue;}
       let tap=clamp(uv+spacing*vec2f(f32(x),f32(y)),lo,hi);
       let bias=max(0.,dot(grad,tap-uv));
-      sum+=textureSampleCompareLevel(shadows,comparison,(origin+tap)/dims,receiverDepth-bias);
+      sum+=textureSampleCompareLevel(shadows,comparison,(origin+tap)*invDims,receiverDepth-bias);
     }
   }
   return sum/select(9.,5.,unclustered);
@@ -284,8 +320,6 @@ fn visible(delta:vec3f,n:vec3f,index:u32,contact:vec3f,unclustered:bool)->f32{
 }
 `
 const surfaceLighting = `
-// Keep the large atlas pipeline free of per-tap branches.
-override clusteredOnly:bool=false;
 fn lampAt(p:vec3f,n:vec3f,contact:vec3f,i:u32,unclustered:bool) -> vec3f {
   let l=sources.items[i];
   let d=l.sphere.xyz-p;
@@ -496,7 +530,13 @@ class SurfaceCache {
 export function cachePipeline(device, shared, outdoor = false, small = false) {
   if (shared) {
     const module = device.createShaderModule({ code: lightTypes + sharedLighting + solarFlux + gatherSurface })
-    return device.createComputePipelineAsync({ layout: 'auto', compute: { module, entryPoint: 'shade' } })
+    const make = constants =>
+      device.createComputePipelineAsync({ layout: 'auto', compute: { module, entryPoint: 'shade', constants } })
+    return Promise.all([
+      make({ gridKind: 1 }),
+      make({ gridKind: 2, clusteredOnly: true }),
+      make({ gridKind: 2, clusteredOnly: false }),
+    ]).then(([grid, clearanceCity, clearanceSmall]) => ({ grid, clearanceCity, clearanceSmall }))
   }
   const cacheModule = device.createShaderModule({ code: cacheShader(outdoor) })
   return device.createRenderPipelineAsync({
@@ -672,14 +712,21 @@ export class Shadows {
       format: 'r8unorm',
       usage: GPUTextureUsage.TEXTURE_BINDING | GPUTextureUsage.COPY_DST,
     })
-    if (blockers)
+    if (blockers && size === clearanceSize) {
+      const staticField = buildClearanceField(device, blockers, grid, !!this.environment)
+      if (this.environment) {
+        const motion = clearanceMotion(device, grid, staticField, scene.motion.boxes, scene.extent)
+        this.motionClearance = motion
+        this.updateMotion = () => motion.update(scene.motion.offset ?? 0)
+      }
+    } else if (blockers) {
       device.queue.writeTexture({ texture: grid }, blockers, { bytesPerRow: size, rowsPerImage: size }, [
         size,
         size,
         size,
       ])
-    else if (size === modelClearanceSize && scene.model) buildMeshClearance(device, scene.model, grid)
-    if (this.environment && blockers) this.updateMotion = scene.motion.grid(device, grid, blockers, scene.extent)
+      if (this.environment) this.updateMotion = scene.motion.grid(device, grid, blockers, scene.extent)
+    } else if (size === modelClearanceSize && scene.model) buildMeshClearance(device, scene.model, grid)
     const gridView = grid.createView()
     const filtering = device.createSampler({ minFilter: 'linear', magFilter: 'linear' })
     if (this.shared) {
@@ -687,16 +734,23 @@ export class Shadows {
       const resources = [gridView, filtering, { buffer: this.blocks }]
       this.gridResources = resources
       if (this.model || scene.motion) this.resources = resources
-      if (!this.model && (!scene.motion || this.cacheLayout))
+      if (!this.model && (!scene.motion || this.cacheLayout)) {
+        const cachePipe =
+          size === clearanceSize
+            ? this.city
+              ? pipelines.gridCache.clearanceCity
+              : pipelines.gridCache.clearanceSmall
+            : pipelines.gridCache.grid
         this.cache = new SurfaceCache(
           device,
-          pipelines.gridCache,
+          cachePipe,
           scene,
           faceBounds(scene.mesh),
           sources,
           resources,
           this.environment?.view,
         )
+      }
       return
     }
     this.fallbackTexture = grid
@@ -866,6 +920,7 @@ export class Shadows {
   }
 
   dispose() {
+    this.motionClearance?.dispose()
     this.fallbackTexture?.destroy()
     this.environment?.texture.destroy()
     this.cache?.dispose()

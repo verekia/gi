@@ -8,7 +8,7 @@ export const shadowScores = [
     mesh: [90.2645, 86.1723],
     budget: [88.8685, 83.583],
     grid: [88.6658, 81.9779],
-    clearance: [90.5081, 87.5265],
+    clearance: [90.5366, 87.6135],
     off: [72.0972, 47.3186],
   },
   {
@@ -17,7 +17,7 @@ export const shadowScores = [
     mesh: [89.0212, 80.5803],
     budget: [82.9954, 73.2276],
     grid: [87.8608, 78.6429],
-    clearance: [89.3723, 85.03],
+    clearance: [89.3664, 85.131],
     off: [72.0782, 45.2369],
   },
   {
@@ -26,7 +26,7 @@ export const shadowScores = [
     mesh: [85.3535, 69.8717],
     budget: [81.8775, 65.6204],
     grid: [85.1762, 74.148],
-    clearance: [85.8319, 79.7661],
+    clearance: [86.0158, 79.8586],
     off: [71.1681, 42.9171],
   },
   {
@@ -35,7 +35,7 @@ export const shadowScores = [
     mesh: [96.8089, 88.9021],
     budget: [94.198, 66.2411],
     grid: [92.0263, 59.2878],
-    clearance: [93.2858, 64.3529],
+    clearance: [94.6879, 76.4415],
     off: [75.7639, 36.8821],
   },
   {
@@ -44,7 +44,7 @@ export const shadowScores = [
     mesh: [94.8417, 83.9946],
     budget: [86.9787, 64.9771],
     grid: [82.9102, 58.038],
-    clearance: [85.8019, 60.0801],
+    clearance: [90.6114, 69.9845],
     off: [52.8511, 39.7907],
   },
   {
@@ -53,7 +53,7 @@ export const shadowScores = [
     mesh: [97.5096, 94.8475],
     budget: [94.8808, 75.5431],
     grid: [93.3099, 67.0233],
-    clearance: [94.4547, 72.6633],
+    clearance: [96.0179, 84.3077],
     off: [82.2532, 40.9391],
   },
   {
@@ -62,7 +62,7 @@ export const shadowScores = [
     mesh: [97.8383, 95.1979],
     budget: [97.1428, 81.191],
     grid: [96.3056, 71.9526],
-    clearance: [96.66, 74.633],
+    clearance: [96.8094, 78.2541],
     off: [77.6634, 30.4497],
   },
   {
@@ -71,7 +71,7 @@ export const shadowScores = [
     mesh: [97.9681, 95.2106],
     budget: [97.9681, 95.2106],
     grid: [96.8852, 81.8806],
-    clearance: [96.9557, 79.9431],
+    clearance: [97.0564, 85.223],
     off: [78.302, 28.2148],
   },
   {
@@ -80,7 +80,7 @@ export const shadowScores = [
     mesh: [96.8445, 96.6383],
     budget: [96.5375, 74.9293],
     grid: [95.495, 67.8945],
-    clearance: [96.6285, 74.9857],
+    clearance: [96.8265, 78.2827],
     off: [79.3477, 25.0434],
   },
   {
@@ -89,7 +89,7 @@ export const shadowScores = [
     mesh: [98.1067, 97.3639],
     budget: [96.4616, 84.6337],
     grid: [92.5643, 61.4322],
-    clearance: [94.567, 73.2054],
+    clearance: [96.621, 83.6369],
     off: [63.0477, 32.0146],
   },
   {
@@ -98,7 +98,7 @@ export const shadowScores = [
     mesh: [98.5143, 96.5084],
     budget: [98.5975, 92.7881],
     grid: [95.4287, 64.4783],
-    clearance: [97.5579, 79.9346],
+    clearance: [97.8845, 82.2237],
     off: [86.1328, 56.8127],
   },
   {
@@ -107,7 +107,7 @@ export const shadowScores = [
     mesh: [98.0523, 92.8695],
     budget: [94.9066, 48.002],
     grid: [94.2094, 48.4975],
-    clearance: [95.3593, 55.6231],
+    clearance: [96.3424, 75.342],
     off: [43.4635, 14.263],
   },
 ] as const

@@ -294,17 +294,23 @@ export class SurfaceLinks {
       size: n ** 3 * (count * (this.canRecycle ? 2 : 1) + 1) * 4,
       usage: GPUBufferUsage.STORAGE,
     })
-    const bind = (pipeline, resources, groups) => {
+    const dispatch = (pipeline, resources, groups) => {
       const entries = Object.entries(resources).map(([binding, resource]) => ({
         binding: +binding,
         resource: resource instanceof GPUBuffer ? { buffer: resource } : resource,
       }))
       const group = device.createBindGroup({ layout: pipeline.getBindGroupLayout(0), entries })
-      return (encoder, timestampWrites) => {
-        const pass = encoder.beginComputePass({ timestampWrites })
+      return pass => {
         pass.setPipeline(pipeline)
         pass.setBindGroup(0, group)
         pass.dispatchWorkgroups(...groups)
+      }
+    }
+    const bind = (pipeline, resources, groups) => {
+      const run = dispatch(pipeline, resources, groups)
+      return (encoder, timestampWrites) => {
+        const pass = encoder.beginComputePass({ timestampWrites })
+        run(pass)
         pass.end()
       }
     }
@@ -323,7 +329,7 @@ export class SurfaceLinks {
       bins.destroy()
       mesh.destroy()
     }
-    this.clear = bind(pipelines.clear, { 7: view }, [n / 4, n / 4, n / 4])
+    this.clear = dispatch(pipelines.clear, { 7: view }, [n / 4, n / 4, n / 4])
     const scratch = device.createTexture({
       size: [n, n, n * 6],
       dimension: '3d',
@@ -332,9 +338,9 @@ export class SurfaceLinks {
     })
     const raw = scratch.createView()
     const gatherInputs = { ...shared, 7: this.filtered ? raw : view, 8: this.filtered ? view : raw }
-    this.gather = bind(pipelines.gather, gatherInputs, [n / 4, n / 4, n / 4])
-    this.again = bind(pipelines.reflectAgain, gatherInputs, [n / 4, n / 4, n / 4])
-    this.filter = bind(pipelines.filter, { 0: params, 5: links, 7: view, 8: raw }, [n / 4, n / 4, n / 4])
+    this.gather = dispatch(pipelines.gather, gatherInputs, [n / 4, n / 4, n / 4])
+    this.again = dispatch(pipelines.reflectAgain, gatherInputs, [n / 4, n / 4, n / 4])
+    this.filter = dispatch(pipelines.filter, { 0: params, 5: links, 7: view, 8: raw }, [n / 4, n / 4, n / 4])
     this.cache = cache
     this.resources = [params, rays, links, scratch]
     this.bytes = params.size + rays.size + links.size + 2 * n ** 3 * 48 + (this.modelCache?.bytes ?? 0)
@@ -348,13 +354,19 @@ export class SurfaceLinks {
       }
       if (this.reflections > 1 && !this.canRecycle) throw Error('Rebuild the links before adding reflections')
       this.modelCache?.relight(encoder, timing?.pass('gi'))
-      this.gather(encoder, timing?.pass('gi'))
-      if (this.filtered) this.filter(encoder, timing?.pass('gi'))
+      const pass = encoder.beginComputePass({ label: 'Surface links', timestampWrites: timing?.pass('gi') })
+      this.gather(pass)
+      if (this.filtered) this.filter(pass)
       for (let i = 1; i < this.reflections; i++) {
-        this.again(encoder, timing?.pass('gi'))
-        this.filter(encoder, timing?.pass('gi'))
+        this.again(pass)
+        this.filter(pass)
       }
-    } else this.clear(encoder, timing?.pass('gi'))
+      pass.end()
+    } else {
+      const pass = encoder.beginComputePass({ label: 'Clear surface links', timestampWrites: timing?.pass('gi') })
+      this.clear(pass)
+      pass.end()
+    }
     return this.view
   }
   dispose() {

@@ -81,7 +81,7 @@ export function cubeDirections(first, second = first) {
 export const sweep =
   rangeUniform +
   `
-struct Params { n:u32, count:u32, start:u32, diffuse:u32 }
+struct Params { n:u32, count:u32, start:u32, flags:u32 }
 struct Direction { local:vec4f, world:vec4f }
 struct Irradiance { faces:array<vec4f,6> }
 @group(0) @binding(0) var<uniform> p:Params;
@@ -89,6 +89,7 @@ struct Irradiance { faces:array<vec4f,6> }
 @group(0) @binding(2) var<storage,read> cells:array<vec4f>;
 @group(0) @binding(3) var<storage,read_write> incoming:array<vec2u>;
 @group(0) @binding(4) var<storage,read_write> field:array<Irradiance>;
+@group(0) @binding(5) var atlas:texture_storage_3d<rgba16float,write>;
 
 fn pack(v:vec3f) -> vec2u {
   return vec2u(pack2x16float(v.xy),pack2x16float(vec2f(v.z,0)));
@@ -105,81 +106,124 @@ fn trace(@builtin(workgroup_id) group:vec3u,@builtin(local_invocation_index) lan
   let d=dirs[group.x+p.start].local;
   let n=p.n;
   let area=n*n;
+  let size=area*n;
   let shift=firstLeadingBit(n);
-  let step=vec2u(select(vec2i(-1),vec2i(1),d.zw>vec2f(0)));
-  let uv=abs(d.zw);
-  let distance=length(vec3f(1,uv));
-  let strides=vec3u(1,n,area);
   let axis=u32(d.x);
+  // Swap plane axes for Y sweeps so adjacent lanes access contiguous X voxels.
+  let swap=axis==1u;
+  let rawStep=select(vec2i(-1),vec2i(1),d.zw>vec2f(0));
+  let step=vec2u(select(rawStep,rawStep.yx,swap));
+  let rawUv=abs(d.zw);
+  let uv=select(rawUv,rawUv.yx,swap);
+  let distance=length(vec3f(1,rawUv));
+  let strides=vec3u(1,n,area);
   let stride=strides[axis];
-  let side=vec2u(strides[(axis+1)%3],strides[(axis+2)%3]);
+  let rawSide=vec2u(strides[(axis+1u)%3u],strides[(axis+2u)%3u]);
+  let side=select(rawSide,rawSide.yx,swap);
+  let diffuse=(p.flags&1u)!=0u;
+  let emptyStep=select(lampRange.step,1.,diffuse);
+  let baseOut=group.x*size;
   for(var slice=0u;slice<n;slice++) {
-    let x=select(slice,n-1-slice,d.y>0);
-    let prev=1024*(slice&1);
-    for(var laneIndex=lane;laneIndex<area;laneIndex+=256) {
-      let q=vec2u(laneIndex&(n-1),laneIndex>>shift);
-      let other=q+step;
-      let valid=other<vec2u(n);
-      let offset=select(vec2u(0),step*vec2u(1,n),valid);
-      let j=prev+laneIndex;
-      let a=unpack(planes[j]);
-      let b=select(vec3f(0),unpack(planes[j+offset.x]),valid.x);
-      let c=select(vec3f(0),unpack(planes[j+offset.y]),valid.y);
-      let e=select(vec3f(0),unpack(planes[j+offset.x+offset.y]),all(valid));
-      let light=mix(mix(a,b,uv.x),mix(c,e,uv.x),uv.y);
+    let x=select(slice,n-1u-slice,d.y>0.);
+    let prev=1024u*(slice&1u);
+    let nextPlane=1024u-prev;
+    for(var laneIndex=lane;laneIndex<area;laneIndex+=256u) {
+      let q=vec2u(laneIndex&(n-1u),laneIndex>>shift);
+      var light=vec3f(0);
+      if (slice>0u) {
+        let other=q+step;
+        let valid=other<vec2u(n);
+        let offset=select(vec2u(0),step*vec2u(1,n),valid);
+        let j=prev+laneIndex;
+        let a=unpack(planes[j]);
+        let b=select(vec3f(0),unpack(planes[j+offset.x]),valid.x);
+        let c=select(vec3f(0),unpack(planes[j+offset.y]),valid.y);
+        let e=select(vec3f(0),unpack(planes[j+offset.x+offset.y]),all(valid));
+        light=mix(mix(a,b,uv.x),mix(c,e,uv.x),uv.y);
+      }
       let i=x*stride+q.x*side.x+q.y*side.y;
       let cell=cells[i];
       // The diffuse gather reads only opaque receivers. Keep propagating
       // through every cell, but skip scratch writes it will never read.
-      if (p.diffuse==0 || cell.a==1.) { incoming[group.x*area*n+i]=pack(light); }
+      if (!diffuse || cell.a==1.) { incoming[baseOut+i]=pack(light); }
       // Apply range loss only to empty space on the final pass.
-      var out=light*select(lampRange.step,1.,p.diffuse!=0);
-      if (cell.a>=1) { out=cell.rgb; }
-      else if (cell.a>0) { out=mix(cell.rgb,light,pow(1-cell.a,distance)); }
-      planes[1024-prev+laneIndex]=pack(out);
+      var out=light*emptyStep;
+      if (cell.a>=1.) { out=cell.rgb; }
+      else if (cell.a>0.) { out=mix(cell.rgb,light,pow(1.-cell.a,distance)); }
+      planes[nextPlane+laneIndex]=pack(out);
     }
     workgroupBarrier();
   }
 }
 
-// Each batch reuses the same scratch. Integrate before rounding to the
-// renderer's six-lobe texture. Bounce consumes only the scalar fluence.
-@compute @workgroup_size(64)
-fn gather(@builtin(global_invocation_id) id:vec3u) {
-  let i=id.x;
-  let size=p.n*p.n*p.n;
-  if (p.diffuse!=0 && cells[i].a!=1) { return; }
+// Each batch reuses the same compact u32 scratch. Cache direction vectors
+// in workgroup memory and fuse texture publishing into the final batch.
+var<workgroup> wdirs:array<vec4f,48>;
+fn accumulateCell(i:u32,lane:u32) -> Irradiance {
+  if (lane<p.count) { wdirs[lane]=dirs[lane+p.start].world; }
+  workgroupBarrier();
+  let n=p.n;
+  let size=n*n*n;
+  let diffuse=(p.flags&1u)!=0u;
+  let skipPhi=(p.flags&2u)!=0u;
   var sum=Irradiance();
+  if (diffuse && cells[i].a!=1.) { return sum; }
   var phi=vec3f(0);
   for(var j=0u;j<p.count;j++) {
-    let d=dirs[j+p.start].world;
-    let rgb=unpack(incoming[j*size+i])*d.w;
-    phi+=rgb;
-    if (p.diffuse!=0) { continue; }
-    for(var k=0;k<3;k++) {
-      sum.faces[2*k]+=vec4f(rgb*max(d[k],0),0);
-      sum.faces[2*k+1]+=vec4f(rgb*max(-d[k],0),0);
-    }
+    let code=incoming[j*size+i];
+    if (code.x==0u && code.y==0u) { continue; }
+    let d=wdirs[j];
+    let rgb=unpack(code)*d.w;
+    if (!skipPhi) { phi+=rgb; }
+    if (diffuse) { continue; }
+    let pxyz=max(d.xyz,vec3f(0));
+    let nxyz=max(-d.xyz,vec3f(0));
+    sum.faces[0]+=vec4f(rgb*pxyz.x,0);
+    sum.faces[1]+=vec4f(rgb*nxyz.x,0);
+    sum.faces[2]+=vec4f(rgb*pxyz.y,0);
+    sum.faces[3]+=vec4f(rgb*nxyz.y,0);
+    sum.faces[4]+=vec4f(rgb*pxyz.z,0);
+    sum.faces[5]+=vec4f(rgb*nxyz.z,0);
   }
-  for(var k=0;k<select(6,3,p.diffuse!=0);k++) {
-    var value=vec4f(sum.faces[k].rgb,phi[k%3]);
-    if (p.start!=0) { value+=field[i].faces[k]; }
-    if (p.start+p.count==arrayLength(&dirs)) { value=max(value,vec4f(0)); }
+  let faces=select(6u,3u,diffuse);
+  let last=p.start+p.count==arrayLength(&dirs);
+  for(var k=0u;k<faces;k++) {
+    var value=vec4f(sum.faces[k].rgb,phi[k%3u]);
+    if (p.start!=0u) { value+=field[i].faces[k]; }
+    if (last) { value=max(value,vec4f(0)); }
+    sum.faces[k]=value;
     field[i].faces[k]=value;
+  }
+  return sum;
+}
+
+@compute @workgroup_size(64)
+fn gather(@builtin(global_invocation_id) id:vec3u,@builtin(local_invocation_index) lane:u32) {
+  _ = accumulateCell(id.x,lane);
+}
+
+@compute @workgroup_size(64)
+fn gatherPublish(@builtin(global_invocation_id) id:vec3u,@builtin(local_invocation_index) lane:u32) {
+  let out=accumulateCell(id.x,lane);
+  let n=p.n;
+  let shift=firstLeadingBit(n);
+  let i=id.x;
+  let coord=vec3u(i&(n-1u),(i>>shift)&(n-1u),i>>(2u*shift));
+  for(var k=0u;k<6u;k++) {
+    textureStore(atlas,vec3i(coord+vec3u(0,0,k*n)),out.faces[k]);
   }
 }
 `
 
 export function scheduleSweep(volume, order, reflected, alloc, step) {
-  const { device, n, cells, field } = volume
+  const { device, n, cells, field, view } = volume
   const { STORAGE, UNIFORM, COPY_DST } = GPUBufferUsage
-  // A 24-ray slab is 6 MiB at 32³. Gather accumulates in f32 across
-  // slabs and clamps only at the end, including for signed quadrature.
-  // Higher orders benefit from fewer dispatches and field reloads.
-  const batch = order === 2 && n === 32 ? 24 : 96
+  // A 24-ray slab is 6 MiB at 32³ (4 batches in Game) and 48 rays is
+  // 12 MiB in Quality/Full (saving 12 MiB VRAM over 96-ray slabs).
+  const batch = order === 2 && n === 32 ? 24 : 48
   const scratch = alloc('Sweep incident RGB', batch * n ** 3 * 8)
   const tables = new Map()
-  function schedule(source, k, diffuse) {
+  function schedule(source, k, diffuse, publish) {
     if (!tables.has(k)) {
       const rows = volume.quadrature(k)
       const table = alloc('Sweep directions', rows.length * 32, STORAGE | COPY_DST)
@@ -187,22 +231,26 @@ export function scheduleSweep(volume, order, reflected, alloc, step) {
       tables.set(k, { table, length: rows.length })
     }
     const { table, length } = tables.get(k)
+    const flags = +diffuse | (publish && volume.indirectOnly ? 2 : 0)
     const steps = []
     for (let start = 0; start < length; start += batch) {
       const count = Math.min(batch, length - start)
+      const isLast = publish && start + count === length
       const params = alloc('Sweep parameters', 16, UNIFORM | COPY_DST)
-      device.queue.writeBuffer(params, 0, new Uint32Array([n, count, start, +diffuse]))
+      device.queue.writeBuffer(params, 0, new Uint32Array([n, count, start, flags]))
       const buffers = { 0: params, 1: table, 2: source, 3: scratch }
       steps.push(
         step('trace', { ...buffers, 7: volume.range }, [count]),
-        step('gather', { ...buffers, 4: field }, [n ** 3 / 64]),
+        step(isLast ? 'gatherPublish' : 'gather', { ...buffers, 4: field, ...(isLast ? { 5: view } : {}) }, [
+          n ** 3 / 64,
+        ]),
       )
     }
     return steps
   }
-  volume.steps = schedule(cells, order, false)
+  volume.steps = schedule(cells, order, false, true)
   // Keep custom integration rules on their existing orders.
   const firstOrder = order === 2 && volume.quadrature === directions ? 1 : Math.max(2, order - 2)
-  volume.prepass = schedule(cells, firstOrder, true)
-  volume.indirect = schedule(reflected, order, false)
+  volume.prepass = schedule(cells, firstOrder, true, false)
+  volume.indirect = schedule(reflected, order, false, true)
 }

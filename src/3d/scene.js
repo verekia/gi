@@ -68,6 +68,12 @@ export function buildScene(name, n, stream = false, blockerSize = 0, denseFill =
   const albedo = stream ? null : new Float32Array(cells.length)
   const id = (x, y, z) => 4 * (x + n * (y + n * z))
   function solid(x, y, z, w, h, d, color, inside) {
+    const contains = inside
+      ? (px, py, pz) => {
+          const s = inside(px, py, pz)
+          return typeof s === 'number' ? s >= 0 : s
+        }
+      : null
     if (blockers && blockerSize === clearanceSize) {
       stampClearance(blockers, blockerSize, blockerSize / extent, [x, y, z], [w, h, d], inside)
     } else if (blockers) {
@@ -77,10 +83,10 @@ export function buildScene(name, n, stream = false, blockerSize = 0, denseFill =
       for (let k = low[2]; k < high[2]; k++)
         for (let j = low[1]; j < high[1]; j++) {
           const row = blockerSize * (j + blockerSize * k)
-          if (!inside) blockers.fill(255, row + low[0], row + high[0])
+          if (!contains) blockers.fill(255, row + low[0], row + high[0])
           else
             for (let i = low[0]; i < high[0]; i++) {
-              if (inside((i + 0.5) / s, (j + 0.5) / s, (k + 0.5) / s)) blockers[row + i] = 255
+              if (contains((i + 0.5) / s, (j + 0.5) / s, (k + 0.5) / s)) blockers[row + i] = 255
             }
         }
     }
@@ -89,7 +95,7 @@ export function buildScene(name, n, stream = false, blockerSize = 0, denseFill =
     for (let k = lo[2]; k < hi[2]; k++)
       for (let j = lo[1]; j < hi[1]; j++)
         for (let i = lo[0]; i < hi[0]; i++) {
-          if (inside && !inside((i + 0.5) / scale, (j + 0.5) / scale, (k + 0.5) / scale)) continue
+          if (contains && !contains((i + 0.5) / scale, (j + 0.5) / scale, (k + 0.5) / scale)) continue
           if (columns) {
             columns.add(i, j, k)
             if (!denseFill) continue
@@ -170,7 +176,7 @@ export function buildScene(name, n, stream = false, blockerSize = 0, denseFill =
         model.quad(p, q, [q[0], cy + r + 1.8, q[2]], [p[0], cy + r + 1.8, p[2]], [0, 0, depth ? 1 : -1], stone)
       }
     }
-    solid(cx - r, cy, z, 2 * r, r + 1.8, d, stone, (x, y) => Math.hypot(x - cx, y - cy) >= r)
+    solid(cx - r, cy, z, 2 * r, r + 1.8, d, stone, (x, y) => Math.hypot(x - cx, y - cy) - r)
   }
   let movingStart
   if (extent === 32) plinth()

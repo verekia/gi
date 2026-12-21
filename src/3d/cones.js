@@ -26,6 +26,7 @@ struct Settings { nearSteps:u32, diffuse:u32 }
 @group(0) @binding(4) var<storage,read> dirs:array<Direction>;
 @group(0) @binding(5) var<storage,read_write> field:array<Irradiance>;
 @group(0) @binding(6) var<uniform> settings:Settings;
+@group(0) @binding(8) var atlas:texture_storage_3d<rgba16float,write>;
 
 @compute @workgroup_size(4,4,4)
 fn seed(@builtin(global_invocation_id) id:vec3u){
@@ -64,25 +65,28 @@ fn accumulate(result:vec4f,c:vec4f,slope:f32)->vec4f{
   return vec4f(result.rgb+result.a*gain*c.rgb,result.a*(1.-gain*alpha));
 }
 
-fn traceCone(id:vec3u,direction:Direction,aligned:bool)->vec3f{
-  let n=textureDimensions(pyramid).x;
+fn traceCone(id:vec3u,n:u32,invN:f32,origin:vec3f,direction:Direction,aligned:bool)->vec3f{
   let ray=direction.world.xyz;
   let step=ray/max(max(abs(ray.x),abs(ray.y)),abs(ray.z));
+  let slope=length(step);
+  let delta=step*invN;
   var result=vec4f(0,0,0,1);
   if(!aligned){
     // Cap the footprint at four voxels so distant taps cannot
     // step over a large part of a room.
     var distance=1.;
+    let reachStep=slope*lampRange.inverseReach;
+    let limited=settings.diffuse==0u && reachStep>0.;
     for(var k=0u;k<n;k++){
       let level=min(2u,k);
-      let uv=(vec3f(id)+.5+distance*step)/f32(n);
-      if(any(uv<vec3f(0)) || any(uv>vec3f(1)) || result.a<.001){break;}
+      let uv=origin+distance*delta;
+      let t=distance*reachStep;
+      if(any(uv<vec3f(0)) || any(uv>vec3f(1)) || result.a<.001 || (limited && t>=1.75)){break;}
       let c=textureSampleLevel(pyramid,linearFilter,uv,f32(level));
       // A cone retains distance along the ray. Fade over the width
       // of its coarse footprint instead of darkening the first tap.
-      let t=distance*length(step)*lampRange.inverseReach;
-      let fade=select(1.-smoothstep(.75,1.75,t),1.,settings.diffuse!=0);
-      result=accumulate(result,vec4f(c.rgb*fade,c.a),length(step));
+      let fade=select(1.,1.-smoothstep(.75,1.75,t),limited);
+      result=accumulate(result,vec4f(c.rgb*fade,c.a),slope);
       distance+=select(1.5*exp2(f32(level)),4.,level==2);
     }
     return result.rgb;
@@ -102,46 +106,69 @@ fn traceCone(id:vec3u,direction:Direction,aligned:bool)->vec3f{
     let level=f32(lod);
     let size=1u<<lod;
     let distance=f32(r)+.5*(f32(size)-1.);
-    let uv=(vec3f(id)+.5+distance*step)/f32(n);
+    let uv=origin+distance*delta;
     if(any(uv<vec3f(0)) || any(uv>vec3f(1)) || result.a<.001){break;}
     // Keep filtering inside this face's slab.
-    let margin=.5*f32(size)/f32(n);
+    let margin=.5*f32(size)*invN;
     let pos=vec3f(uv.xy,(clamp(uv.z,margin,1.-margin)+face)/6.);
     let c=textureSampleLevel(pyramid,linearFilter,pos,level);
-    result=accumulate(result,c,length(step));
+    result=accumulate(result,c,slope);
     r+=size;
   }
   return result.rgb;
 }
 
 @compute @workgroup_size(4,4,4)
-fn integrate(@builtin(global_invocation_id) id:vec3u){ gatherCones(id,false); }
+fn integrate(@builtin(global_invocation_id) id:vec3u){ _ = gatherCones(id,false); }
 
 @compute @workgroup_size(4,4,4)
-fn integrateAligned(@builtin(global_invocation_id) id:vec3u){ gatherCones(id,true); }
+fn integrateAligned(@builtin(global_invocation_id) id:vec3u){ _ = gatherCones(id,true); }
 
-fn gatherCones(id:vec3u,aligned:bool){
+@compute @workgroup_size(4,4,4)
+fn integratePublish(@builtin(global_invocation_id) id:vec3u){
+  let out=gatherCones(id,false);
+  let n=textureDimensions(atlas).x;
+  for(var k=0u;k<6u;k++){ textureStore(atlas,vec3i(id+vec3u(0,0,k*n)),out.faces[k]); }
+}
+
+@compute @workgroup_size(4,4,4)
+fn integrateAlignedPublish(@builtin(global_invocation_id) id:vec3u){
+  let out=gatherCones(id,true);
+  let n=textureDimensions(atlas).x;
+  for(var k=0u;k<6u;k++){ textureStore(atlas,vec3i(id+vec3u(0,0,k*n)),out.faces[k]); }
+}
+
+fn gatherCones(id:vec3u,aligned:bool)->Irradiance{
   let n=textureDimensions(pyramid).x;
+  let invN=1./f32(n);
+  let origin=(vec3f(id)+.5)*invN;
   let i=id.x+n*(id.y+n*id.z);
   let diffuse=settings.diffuse!=0;
-  if(diffuse && cells[i].a!=1.){return;}
   var sum=Irradiance();
+  if(diffuse && cells[i].a!=1.){return sum;}
   var phi=vec3f(0);
   for(var j=0u;j<arrayLength(&dirs);j++){
     let ray=dirs[j].world;
-    let light=traceCone(id,dirs[j],aligned);
+    let light=traceCone(id,n,invN,origin,dirs[j],aligned);
     let rgb=light*ray.w;
     phi+=rgb;
     if(!diffuse){
-      for(var k=0;k<3;k++){
-        sum.faces[2*k]+=vec4f(rgb*max(ray[k],0.),0);
-        sum.faces[2*k+1]+=vec4f(rgb*max(-ray[k],0.),0);
-      }
+      let pxyz=max(ray.xyz,vec3f(0));
+      let nxyz=max(-ray.xyz,vec3f(0));
+      sum.faces[0]+=vec4f(rgb*pxyz.x,0);
+      sum.faces[1]+=vec4f(rgb*nxyz.x,0);
+      sum.faces[2]+=vec4f(rgb*pxyz.y,0);
+      sum.faces[3]+=vec4f(rgb*nxyz.y,0);
+      sum.faces[4]+=vec4f(rgb*pxyz.z,0);
+      sum.faces[5]+=vec4f(rgb*nxyz.z,0);
     }
   }
-  for(var k=0;k<select(6,3,diffuse);k++){
-    field[i].faces[k]=vec4f(sum.faces[k].rgb,phi[k%3]);
+  for(var k=0u;k<select(6u,3u,diffuse);k++){
+    let value=vec4f(sum.faces[k].rgb,phi[k%3u]);
+    sum.faces[k]=value;
+    field[i].faces[k]=value;
   }
+  return sum;
 }
 `
 
@@ -181,7 +208,7 @@ export function scheduleCones(volume, kernels, order, reflected, alloc) {
   }
   const down = mips.slice(1).map((view, i) => dispatch('reduce', { 1: view, 2: mips[i], 3: linear }, n >> (i + 1)))
   const tables = new Map()
-  function schedule(source, k, diffuse) {
+  function schedule(source, k, diffuse, publish) {
     if (!tables.has(k)) {
       const rows = coneDirections(k)
       const table = alloc('Cone directions', rows.length * 32, GPUBufferUsage.STORAGE | GPUBufferUsage.COPY_DST)
@@ -190,10 +217,18 @@ export function scheduleCones(volume, kernels, order, reflected, alloc) {
     }
     const settings = alloc('Cone settings', 16, GPUBufferUsage.UNIFORM | GPUBufferUsage.COPY_DST)
     device.queue.writeBuffer(settings, 0, new Uint32Array([k / 2, +diffuse]))
+    const name =
+      faces === 1
+        ? publish
+          ? 'integratePublish'
+          : 'integrate'
+        : publish
+          ? 'integrateAlignedPublish'
+          : 'integrateAligned'
     return [
       dispatch('seed', { 0: { buffer: source }, 1: mips[0] }),
       ...down,
-      dispatch(faces === 1 ? 'integrate' : 'integrateAligned', {
+      dispatch(name, {
         0: { buffer: source },
         2: pyramid.createView(),
         3: linear,
@@ -201,10 +236,11 @@ export function scheduleCones(volume, kernels, order, reflected, alloc) {
         5: { buffer: field },
         6: { buffer: settings },
         7: { buffer: volume.range },
+        ...(publish ? { 8: volume.view } : {}),
       }),
     ]
   }
-  volume.steps = schedule(cells, order, false)
-  volume.prepass = schedule(cells, Math.max(2, order - 2), true)
-  volume.indirect = schedule(reflected, order, false)
+  volume.steps = schedule(cells, order, false, true)
+  volume.prepass = schedule(cells, Math.max(2, order - 2), true, false)
+  volume.indirect = schedule(reflected, order, false, true)
 }
