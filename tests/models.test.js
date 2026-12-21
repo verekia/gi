@@ -99,9 +99,23 @@ function loadPackage(name) {
   return unpack(raw.buffer.slice(raw.byteOffset, raw.byteOffset + raw.byteLength))
 }
 
+test('Alpine river identifies water and two-sided foliage independently of camera depth', () => {
+  const { vertices, colors } = loadPackage('nature')
+  const kinds = new Map()
+  for (let i = 0; i < vertices.length; i += 6) {
+    const layer = vertices[i + 1] >>> 16
+    const kind = vertices[i + 2] >> 24
+    if (kinds.has(layer)) assert.equal(kind, kinds.get(layer))
+    else kinds.set(layer, kind)
+    if (kind < 0) assert.equal(vertices[i] >>> 16, Math.round((4 * 65535) / 32))
+  }
+  assert.deepEqual(new Set(kinds.values()), new Set([-127, 0, 127]))
+  for (const [layer, kind] of kinds) assert.equal(colors[4 * layer + 3] < 1, kind > 0)
+})
+
 // The material order follows the pinned source packages. Protect the
 // original triangle counts after cropping, before any LOD reduction.
-for (const name of Object.keys(models)) {
+for (const name of ['sponza', 'bistro']) {
   test(name + ' retains authored surfaces at seams and openings', () => {
     const { vertices, indices, count } = loadPackage(name)
     const totals = Array(count).fill(0)

@@ -12,7 +12,8 @@ RUN bun install --frozen-lockfile --ignore-scripts
 COPY . .
 
 RUN bun run build && test -s out/harbor/index.html && test -s out/scenes/sponza-v2.rcz && test -s out/scenes/bistro-v2.rcz && \
-    for scene in citadel-v1 arcade-v1 room-v1 wells-v1 sponza-v2 bistro-v2; do test -s "out/apv/$scene.bin" || exit 1; done
+    test -s out/nature/index.html && test -s out/scenes/nature-v1.rcz && \
+    for scene in citadel-v1 arcade-v1 room-v1 wells-v1 sponza-v2 bistro-v2 nature-v1; do test -s "out/apv/$scene.bin" || exit 1; done
 
 # Production stage
 

@@ -1,10 +1,10 @@
 # Bundled scene downloads
 
-The app requests `sponza-v2.rcz` (13,662,126 bytes) and `bistro-v2.rcz` (13,253,272 bytes) only on selection. The [scene notices](../../public/scene-credits.txt) travel with the site. Keep those notices available with any separate copies of the assets.
+The app requests `sponza-v2.rcz` (13,662,126 bytes), `bistro-v2.rcz` (13,253,272 bytes) and `nature-v1.rcz` (9,296,667 bytes) only on selection. The [scene notices](../../public/scene-credits.txt) travel with the site. Keep those notices available with any separate copies of the assets.
 
 ## Hosting
 
-The repository includes both packages in `public/scenes/`. Next copies them into `out/scenes/` during the static export. The Docker build checks for both files and packages them with the rest of the site. Nginx serves them at `/scenes/` and caches them for seven days.
+The repository includes all three packages in `public/scenes/`. Next copies them into `out/scenes/` during the static export. The Docker build checks for all three files and packages them with the rest of the site. Nginx serves them at `/scenes/` and caches them for seven days.
 
 Each file contains a gzip stream that the browser decompresses. Nginx serves the bytes as `application/octet-stream` without HTTP compression. When changing a package, update the version in the converter, [assetStem](../../src/3d/routes.js), Docker build checks and fingerprints below. [Rebake the matching APV file](../../src/3d/README.md#what-the-apv-file-saves) so that the lighting uses the new geometry.
 
@@ -18,7 +18,24 @@ The converter targets 5.4% of Sponza’s original triangle count and 18% of Bist
 
 The converter keeps the source triangles for selected material groups after cropping. These include Sponza’s floors, walls, arches and vaults, plus Bistro’s awnings, curbs, pavement and manhole covers. This adds about 1.05 MiB to Sponza and 0.63 MiB to Bistro compared with the first packages. It also increases the triangle count for rendering, voxelization, shadow maps and reference tracing. The WebGPU renderer uses the same code for every material group.
 
-## Rebuilding
+## Alpine river
+
+The generator builds the terrain, foliage textures and meshes in metres, then packs four metres per scene unit. The spare signed byte in the vertex normal stores 0 for ordinary geometry, +127 for leaf sprays and grass, and −127 for water. The live renderer uses this for two-sided foliage lighting and animated screen-space reflections. The path reference uses the standard opaque and cutout materials without those enhancements.
+
+Run from the repository root. The four [Poly Haven texture sets](../../public/scene-credits.txt) use the 1K JPG diffuse and OpenGL normal maps.
+
+```sh
+dir=$(mktemp -d)
+for asset in rock_boulder_dry bark_willow_02 forest_ground_04 grass_path_2; do
+  for map in diff nor_gl; do
+    curl -fL "https://dl.polyhaven.org/file/ph-assets/Textures/jpg/1k/$asset/${asset}_${map}_1k.jpg" -o "$dir/${asset}_$map.jpg"
+  done
+done
+uv run --no-project --with numpy==2.5.5 --with scipy==1.18.1 --with pillow==13.0.0 scripts/scenes/nature.py "$dir"
+node scripts/bake-apv.mjs nature
+```
+
+## Rebuilding Sponza and Bistro
 
 These scripts are specific to the named assets and their glTF layouts. Copy `pack.mjs` and `source.mjs` into a temporary directory and run the following there. The app has no dependency on the converter. The reference build used Node 25, meshoptimizer 1.3.0 and sharp 0.35.6.
 

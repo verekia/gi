@@ -494,6 +494,7 @@ function frame(time) {
     dirty = false
   }
   const display = displaySettings()
+  display.time = elapsed
   const { bloom } = display
   renderer.fog = display.fog
     ? {
@@ -581,7 +582,7 @@ function controls(i) {
   $('#power').value = light.power
   for (const el of [$('#height'), $('#power')]) {
     el.style.setProperty('--fill', (100 * (el.value - el.min)) / (el.max - el.min) + '%')
-    el.previousElementSibling.value = (+el.value).toFixed(el.id === 'height' ? 1 : 0)
+    el.previousElementSibling.value = (+el.value).toFixed(el.id === 'height' ? 1 : model?.name === 'nature' ? 2 : 0)
   }
 }
 function setCount() {
@@ -773,6 +774,8 @@ async function build(reset) {
     $('.tabs').hidden = hasLightPicker()
     $('#height').min = model ? 2.5 : 4.5
     $('#height').max = large() ? 64 : 23
+    $('#power').step = name === 'nature' ? 0.01 : 1
+    $('#power').max = name === 'nature' ? 3 : 60
     allLights = sceneLamps(name)
     if (hasLightPicker()) {
       $('#count').max = allLights.length

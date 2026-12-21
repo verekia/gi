@@ -5,7 +5,7 @@ export const modelShadowSize = 96
 export const modelClearanceSize = 128
 
 function imported(scene) {
-  return scene === 'sponza' || scene === 'bistro'
+  return scene === 'sponza' || scene === 'bistro' || scene === 'nature'
 }
 
 export function supportsGI(scene, solver) {

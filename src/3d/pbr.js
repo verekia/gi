@@ -32,6 +32,9 @@ fn surface(base:vec4f,packed:vec4f,normal:vec3f,tangent:vec4f)->Surface{
   return Surface(base.rgb,ns,packed.b,max(.12,packed.a));
 }
 fn diffuse(s:Surface)->vec3f{return s.color*(1.-s.metal);}
+fn leafDiffuse(cosine:f32)->f32{
+  return .28+.72*max(cosine,-.62*cosine);
+}
 fn fresnel(s:Surface,cosine:f32)->vec3f{
   let f=mix(vec3f(.04),s.color,s.metal);
   return f+(1.-f)*pow(1.-saturate(cosine),5.);
@@ -60,12 +63,14 @@ struct Input {
 }
 struct V {
  @builtin(position) clip:vec4f,@location(0) world:vec3f,@location(1) n:vec3f,@location(2) t:vec4f,
- @location(3) uv:vec2f,@location(4) @interpolate(flat) layer:u32
+ @location(3) uv:vec2f,@location(4) @interpolate(flat) layer:u32,
+ @location(5) @interpolate(flat) kind:f32
 }
 fn vertex(i:Input)->V{
  var o:V;
  o.world=vec3f(i.pos.xyz)*(32./65535.);
- o.n=i.normal.xyz;o.t=i.tangent;o.uv=i.uv;o.layer=i.pos.w;
+ // Packed normal W is zero on solid surfaces, +1 on leaves and -1 on water.
+ o.n=i.normal.xyz;o.t=i.tangent;o.uv=i.uv;o.layer=i.pos.w;o.kind=i.normal.w;
  return o;
 }
 @group(0) @binding(8) var baseMap:texture_2d_array<f32>;
@@ -94,7 +99,8 @@ const readMaterial = ` let base=textureSample(baseMap,repeatSampler,i.uv,i.layer
  let detail=textureSample(detailMap,repeatSampler,i.uv,i.layer);
  if(base.a<.5){discard;}
  let eye=normalize(v.eye.xyz-i.world);
- let normal=normalize(i.n)*select(-1.,1.,dot(eye,i.n)>0.);
+ let leaf=i.kind>.5;
+ let normal=normalize(i.n)*select(-1.,1.,leaf||dot(eye,i.n)>0.);
  var s=surface(base,detail,normal,i.t);
 `
 const imageSurface =
@@ -134,8 +140,15 @@ export async function materialPipelines(device, volumeLighting) {
     let delta=lamp.sphere.xyz-i.world;
     let l=normalize(delta);
     let cosine=dot(n,l);
-    if(cosine<=0. || dot(normal,l)<=0.){continue;}
     let attenuation=min(1.,max(lamp.sphere.w*lamp.sphere.w,sources.info.z)/max(.0001,dot(delta,delta)));
+    if(leaf){
+      // A spray represents leaves at several angles. Wrap the response
+      // around the stem and transmit some light from the reverse side.
+      let lit=leafDiffuse(cosine)*visible(-delta,l,j,vec3f(0),false);
+      color+=lamp.color.rgb*(lit*attenuation)*diffuse(s);
+      continue;
+    }
+    if(cosine<=0. || dot(normal,l)<=0.){continue;}
     color+=lamp.color.rgb*(cosine*attenuation*visible(-delta,normal,j,vec3f(0),false))*brdf(s,eye,l);
   }
  `
@@ -168,13 +181,17 @@ ${readMaterial}
  let sky=select(skyLight(n,v.skyFill*2.5),vec3f(0),v.params.z==1.);
  var color=diffuse(s)*(sky+indirect);
  let f=fresnel(s,dot(n,eye));
- if(v.effects.z>0.){color+=reflectedSky(s,eye,f);}
- else if(v.effects.z==0.){color+=f*(sky+indirect)*(.5-.3*s.rough);}
+ if(!leaf){
+   if(v.effects.z>0.){color+=reflectedSky(s,eye,f);}
+   else if(v.effects.z==0.){color+=f*(sky+indirect)*(.5-.3*s.rough);}
+ }
  if(v.effects.w>0.){color*=textureSampleGrad(materialAO,repeatSampler,i.uv,i.layer,uvX,uvY).r;}
  if(v.effects.x>0.){color*=contact*indirectContact(i.clip);}
 ${separate ? direct : ''}
  let sun=sources.sun;
- if(sun.w>0.&&dot(n,sun.xyz)>0.){
+ if(leaf && sun.w>0.){
+   color+=sunlightColor(sun.y)*daylight(i.world,sun.xyz)*leafDiffuse(dot(n,sun.xyz))*diffuse(s);
+ }else if(sun.w>0.&&dot(n,sun.xyz)>0.){
    // Bias with the geometric normal. Evaluate the BRDF with the normal map.
    let cosSurface=dot(normal,sun.xyz);
    if(cosSurface>0.){
@@ -182,7 +199,9 @@ ${separate ? direct : ''}
      color+=sunlightColor(sun.y)*(visibility*dot(n,sun.xyz))*brdf(s,eye,sun.xyz);
    }
  }
- return vec4f(color*v.params.y*select(mix(1.,contact,.8),1.,v.effects.x>0.),1);
+ // Preserve fractional water coverage through MSAA resolve for the river pass.
+ let coverage=select(1.,2.,i.kind< -.5 && v.effects.z>=0.);
+ return vec4f(color*v.params.y*select(mix(1.,contact,.8),1.,v.effects.x>0.),coverage);
 }
 @fragment fn material(i:V)->@location(0) vec4f{return shade(i);}
 `

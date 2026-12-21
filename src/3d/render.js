@@ -1,4 +1,5 @@
 import { filteredAO, surfaceView } from './occlusion.js'
+import { landscape } from './nature.js'
 import { LightShafts, rayShader } from './rays.js'
 import { SunMap, sunPipeline, sunMaterial, skyBackground } from './sun.js'
 import { requiredCache, bindTransport } from './lighting.js'
@@ -169,7 +170,7 @@ struct Screen { @builtin(position) clip:vec4f, @location(0) uv:vec2f }
 @group(0) @binding(0) var tex:texture_2d<f32>;
 @group(0) @binding(1) var linearSampler:sampler;
 @group(0) @binding(2) var depth:texture_depth_multisampled_2d;
-@group(0) @binding(3) var<uniform> options:array<vec4f,7>;
+@group(0) @binding(3) var<uniform> options:array<vec4f,9>;
 
 @fragment fn reduce(i:Screen) -> @location(0) vec4f {
   let d = 0.9/vec2f(textureDimensions(tex));
@@ -267,6 +268,7 @@ fn film(x:vec3f) -> vec3f {
   let light = textureLoad(tex,vec2i(i.clip.xy),0).rgb;
   return vec4f(film(light*options[4].y),1);
 }
+${landscape}
 fn sceneColor(i:Screen) -> vec3f {
   let settings = options[4];
   let pixel = textureLoad(tex,vec2i(i.clip.xy),0);
@@ -282,6 +284,7 @@ fn sceneColor(i:Screen) -> vec3f {
              .15*textureSampleLevel(tex,linearSampler,u,5).rgb+
              .16*textureSampleLevel(tex,linearSampler,u,6).rgb;
   }
+  if(options[8].w>0.){return landscapeColor(i,base,pixel.a)+settings.w*glow;}
   let vignette = dot(u-.5,u-.5);
   var bg = vec3f(.009,.011,.017)*exp(-4*vignette);
   if(options[6].z>0.){
@@ -505,7 +508,7 @@ export class Renderer {
         fullscreen('composeRays', format),
       ]),
     )
-    renderer.options = device.createBuffer({ size: 128, usage: GPUBufferUsage.UNIFORM | GPUBufferUsage.COPY_DST })
+    renderer.options = device.createBuffer({ size: 144, usage: GPUBufferUsage.UNIFORM | GPUBufferUsage.COPY_DST })
     renderer.sampler = device.createSampler({ magFilter: 'linear', minFilter: 'linear' })
     renderer.balls = renderer.upload(sphere())
     renderer.detailed = renderer.upload(sphere(24))
@@ -847,7 +850,12 @@ export class Renderer {
     uniforms[3] = Number(enableAO && !earlyAO) // eye.w is unused by geometry
     uniforms[15] = Number(smoothBloom)
     uniforms[16] = this.receiverOffset / settings[0]
-    this.device.queue.writeBuffer(this.options, 0, new Float32Array(uniforms))
+    const landscapeView = this.scene.model?.name === 'nature' && settings[2] === 0 && !display.capture
+    const sun = this.scene.sun
+    const screenOptions = new Float32Array(36)
+    screenOptions.set(uniforms)
+    if (landscapeView) screenOptions.set([sun?.[0] ?? 0, sun?.[1] ?? 0, sun?.[2] ?? 0, 1 + (display.time ?? 0)], 32)
+    this.device.queue.writeBuffer(this.options, 0, screenOptions)
     if (this.image) {
       this.staticSun?.encode(encoder, this.mesh, this.scene.sun, timing)
       const { bounce, contacts, stamp, limit, margin = 0 } = imageOptions

@@ -2,6 +2,7 @@
 export const scenes = {
   citadel: 'Lantern citadel',
   harbor: 'Sunlit harbor',
+  nature: 'Alpine river',
   arcade: 'Stone arcade',
   wells: 'Light wells',
   room: 'Cornell room',

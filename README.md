@@ -3,7 +3,7 @@
 Interactive experiments in real-time global illumination with WebGPU. Choose **Compare methods** in the [3D lab](https://gi.verekia.com/) to compare GPU time, lighting memory, baked downloads and trade-offs for eight GI methods with the same direct lighting. [Reproduce the measurements](src/3d/README.md#comparing-methods) or [regenerate the APV files](src/3d/README.md#what-the-apv-file-saves).
 
 - [3D lighting lab](https://gi.verekia.com/) · Try [Sweep RC](https://gi.verekia.com/?solver=sweep&mode=quality) in a custom WebGPU renderer with up to 256 moving lights. Try [baked mesh occlusion](https://gi.verekia.com/?ao=mesh) for contact shadows. See the [3D implementation and benchmarks](src/3d/README.md).
-- [Direct lamp lighting](src/3d/README.md#lamp-shadows) · Choose lamp shadows in **Direct lamp lighting**. Switching methods in **Global illumination** keeps those shadows in place. Try Ranked maps to spend a shadow budget on the most important lamps, or Clearance shadows to share one distance field across all lamps. Both work in all seven scenes.
+- [Direct lamp lighting](src/3d/README.md#lamp-shadows) · Choose lamp shadows in **Direct lamp lighting**. Switching methods in **Global illumination** keeps those shadows in place. Try Ranked maps to spend a shadow budget on the most important lamps, or Clearance shadows to share one distance field across all lamps. Both work in all eight scenes.
 - [Sunlight](src/3d/README.md#sunlight) · Move the sun across [Sponza](https://gi.verekia.com/sponza/), [Bistro](https://gi.verekia.com/bistro/) or [Lantern citadel](https://gi.verekia.com/citadel/). Set **Sun strength** to zero to isolate lamps.
 - [Sweep RC with mesh shadows](https://gi.verekia.com/?solver=sweep&visibility=mesh) · Cast sharp shadows from moving lamps using mesh depth maps. Sweep RC handles the bounced light.
 - [Voxel cones with ranked shadows](https://gi.verekia.com/?solver=cones&visibility=budget&budget=64) · Give the strongest lamps mesh shadows and use voxel cones for the rest. Try 32, 64 and 128 under **Shadow budget**. See the [speed and image comparisons](src/3d/README.md#voxel-cones-and-split-lighting).
@@ -18,7 +18,9 @@ Interactive experiments in real-time global illumination with WebGPU. Choose **C
 
 Open [Sponza](https://gi.verekia.com/sponza/) or [Bistro](https://gi.verekia.com/bistro/) to load a textured level on demand. Every GI method works on both levels. Try [Surface links in Sponza](https://gi.verekia.com/sponza/?solver=links) or [Image sweep in Bistro](https://gi.verekia.com/bistro/?solver=image). Both start with five lights. The first two move through open space. Increase **Lights** to add up to twelve stationary lamps, for fourteen lights in total. Turn on **Show lamps** to drag them. Use **Trace frame** to compare any scene with a progressive triangle path tracer. See [materials and reference limits](src/3d/README.md#textured-levels).
 
-Both [scene packages](scripts/scenes/README.md) ship in the Docker image under `/scenes/`. Sponza is 13.0 MiB and Bistro is 12.6 MiB. The browser downloads a package only when you select that scene, so the default Citadel page loads neither file.
+[Alpine river](https://gi.verekia.com/nature/) follows a meadow trail into the mountains. Change the time of day to compare foliage lighting. The water reflects visible surfaces and falls back to the sky beyond the frame.
+
+All three [scene packages](scripts/scenes/README.md) ship in the Docker image under `/scenes/`. Alpine river is 8.9 MiB, Sponza is 13.0 MiB and Bistro is 12.6 MiB. The browser downloads a package only when you select that scene, so the default Citadel page loads none of them.
 
 ## Surface lighting cleanup for overlapping meshes
 
@@ -49,7 +51,7 @@ bun install --frozen-lockfile
 bun dev
 ```
 
-Open [gi.dev](https://gi.dev/) through Portless. The home page runs the 3D WebGPU lab with Sweep RC, Game sampling, Solver + Mesh AO and the animated Lantern citadel. Each scene has a dedicated path. Try `/citadel/`, `/arcade/`, `/wells/`, `/harbor/`, `/room/`, `/sponza/` or `/bistro/`. The scene picker updates browser history. Other controls read presets from the URL without writing changes back. Existing `/3d/` links still work with their query parameters.
+Open [gi.dev](https://gi.dev/) through Portless. The home page runs the 3D WebGPU lab with Sweep RC, Game sampling, Solver + Mesh AO and the animated Lantern citadel. Each scene has a dedicated path. Try `/citadel/`, `/arcade/`, `/wells/`, `/harbor/`, `/nature/`, `/room/`, `/sponza/` or `/bistro/`. The scene picker updates browser history. Other controls read presets from the URL without writing changes back. Existing `/3d/` links still work with their query parameters.
 
 Next.js exports the Pages Router views as static HTML. Each page loads the renderer after mounting. The solvers live in [src/3d](src/3d). The 3D renderer uses WebGPU directly. For local testing use HTTPS or localhost.
 
