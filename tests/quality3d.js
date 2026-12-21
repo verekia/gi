@@ -9,7 +9,14 @@ import { shadowBudget } from '../src/3d/lamp-shadows.js'
 import { rgbSSIM, shadowEdges } from './ssim.js'
 import { createReference, referencePipelines } from '../src/3d/reference.js'
 import { sceneLamps, lampColor } from '../src/3d/lamps.js'
-import { lampMethods, prepareComparison, comparisonLevel, comparisonVolume, moveLanterns } from './benchmark3d.js'
+import {
+  benchmarkHybrid,
+  lampMethods,
+  prepareComparison,
+  comparisonLevel,
+  comparisonVolume,
+  moveLanterns,
+} from './benchmark3d.js'
 
 // Compare displayed RGB with the same transfer function as the reference wipe.
 // The dark mask is based solely on the reference. A positive error here can
@@ -124,20 +131,32 @@ export const shadowViews = {
   },
 }
 
-export function lampFidelityView(shot = 'stairs', samples, name = 'citadel') {
+function shadowWorkload(name, shot) {
   if (!Object.hasOwn(shadowViews, name) || !Object.hasOwn(shadowViews[name], shot)) throw Error('Unknown shadow view')
-  const city = name === 'citadel'
-  const methods = lampMethods.map(method => ({ ...method, budget: shadowBudget(name) }))
-  return measureSequence(
-    name,
-    samples ?? (city ? 2048 : 64),
-    1,
-    methods,
-    city ? 192 : 384,
-    0,
-    shadowViews[name][shot],
-    'shadows',
+  return {
+    methods: lampMethods.map(method => ({ ...method, budget: shadowBudget(name) })),
+    pose: shadowViews[name][shot],
+  }
+}
+
+export function lampTimingView(shot, name, rotation = 0) {
+  const { methods, pose } = shadowWorkload(name, shot)
+  if (!Number.isInteger(rotation) || rotation < 0) throw RangeError('Expected a nonnegative method rotation')
+  const k = rotation % methods.length
+  return benchmarkHybrid(
+    name === 'citadel' ? 128 : 2,
+    35,
+    1280,
+    pose[2],
+    methods.slice(k).concat(methods.slice(0, k)),
+    { name, shot: pose },
   )
+}
+
+export function lampFidelityView(shot = 'stairs', samples, name = 'citadel') {
+  const { methods, pose } = shadowWorkload(name, shot)
+  const city = name === 'citadel'
+  return measureSequence(name, samples ?? (city ? 2048 : 64), 1, methods, city ? 192 : 384, 0, pose, 'shadows')
 }
 
 // Compare linear HDR before and after bounce, then apply the same display

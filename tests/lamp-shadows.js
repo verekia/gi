@@ -54,7 +54,15 @@ export async function checkLampShadows(device, kernels, check) {
           ctx.drawImage(canvas, 0, 0)
           return ctx.getImageData(0, 0, width, height).data
         }
+        if (method === 'sweep') {
+          check(
+            choice + ' uses the unclustered two-lamp path',
+            !renderer.shadows.clusterGroup && renderer.shadows.blocks.size === maxLights / 8,
+          )
+        }
+        const dark = method === 'sweep' ? frame(false, []) : null
         const direct = frame(false)
+        if (dark) check(choice + ' responds to lamps after blackout', delta(direct, dark) > 1)
         samples[choice] ??= direct
         const error = delta(direct, samples[choice])
         const tolerance = method === 'links' && !plan.direct.shared ? 1 : 0.02

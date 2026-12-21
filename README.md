@@ -71,6 +71,7 @@ node scripts/headless.mjs imported sponza
 node scripts/headless.mjs lighting stairs
 node scripts/headless.mjs shadows arcade/pillar
 node scripts/headless.mjs shadows wells
+node scripts/headless.mjs shadow-timing arcade/pillar 2
 ```
 
 See the [research notes](src/3d/README.md#faster-relighting-and-better-ray-coverage) for the paired measurements and experimental tradeoffs.

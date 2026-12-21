@@ -5,7 +5,7 @@ import { createElement } from 'react'
 import { renderToStaticMarkup } from 'react-dom/server'
 import { SolverComparison, citadelBenchmarks, lampBenchmarks } from '../src/3d/SolverComparison'
 import { shadowScores } from '../src/3d/shadow-scores'
-import { shadowViews, lampFidelityView } from './quality3d.js'
+import { shadowViews, lampFidelityView, lampTimingView } from './quality3d.js'
 import { lampMethods } from './benchmark3d.js'
 
 test('Independent timestamps count overlapping passes once within each category', () => {
@@ -66,6 +66,8 @@ test('Shadow scores cover all three camera positions in each benchmark scene', (
   })
   assert.deepEqual(shadowScores.map(({ scene, view }) => scene + '/' + view).toSorted(), expected.toSorted())
   assert.throws(() => lampFidelityView('pillar', 64, 'citadel'), /Unknown shadow view/)
+  assert.throws(() => lampTimingView('stairs', 'arcade'), /Unknown shadow view/)
+  assert.throws(() => lampTimingView('pillar', 'arcade', -1), /rotation/)
 })
 
 test('Frame bounds cover out-of-order starts and finishes without counting idle time as updates', () => {

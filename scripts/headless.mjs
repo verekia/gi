@@ -2,7 +2,7 @@
 // Run one workload per invocation. Never fall back to a visible browser.
 import { execFileSync } from 'node:child_process'
 
-const [command = 'smoke', option] = process.argv.slice(2)
+const [command = 'smoke', option, rotation = '0'] = process.argv.slice(2)
 const mac = process.platform === 'darwin'
 const cool = () =>
   !mac ||
@@ -62,7 +62,8 @@ try {
     (mac && gpu.vendor !== 'apple' && !gpu.architecture.startsWith('metal'))
   )
     throw Error('Cannot verify a hardware GPU')
-  if (['timing', 'gi', 'lamps'].includes(command) && !gpu.timestamps) throw Error('GPU timestamps unavailable')
+  if (['timing', 'gi', 'lamps', 'shadow-timing'].includes(command) && !gpu.timestamps)
+    throw Error('GPU timestamps unavailable')
   if (command === 'smoke') {
     await page.goto('http://127.0.0.1/tests/gpu.html')
     await page.waitForFunction(() => /FAIL|Done/.test(document.querySelector('#log').textContent))
@@ -71,7 +72,7 @@ try {
     console.log(log.match(/PASS /g).length, 'GPU checks passed')
   } else {
     const result = await page.evaluate(
-      async ({ job, arg }) => {
+      async ({ job, arg, offset }) => {
         if (job === 'imported' && ['sponza', 'bistro'].includes(arg)) {
           const tests = await import('./imported.js')
           return tests.checkImported(arg)
@@ -93,6 +94,10 @@ try {
           return b.benchmarkHybrid(128, 13, 1280, 158, [...list.slice(rotate), ...list.slice(0, rotate)])
         }
         const q = await import('./quality3d.js')
+        if (job === 'shadow-timing') {
+          const [scene, shot] = (arg ?? '').split('/')
+          return q.lampTimingView(shot, scene, Number(offset))
+        }
         if (job === 'shadows') {
           const [scene, shot] = (arg ?? '').split('/')
           if (!Object.hasOwn(q.shadowViews, scene)) throw Error('Choose citadel, arcade, wells or room')
@@ -111,9 +116,9 @@ try {
         if (job === 'fidelity') return q.fidelityView(arg)
         if (job === 'lighting') return q.lightingView(arg)
         if (job === 'motion') return q.motionView(arg)
-        throw Error('Choose smoke, imported, timing, gi, lamps, shadows, fidelity, lighting or motion')
+        throw Error('Choose smoke, imported, timing, gi, lamps, shadows, shadow-timing, fidelity, lighting or motion')
       },
-      { job: command, arg: option },
+      { job: command, arg: option, offset: rotation },
     )
     console.log(JSON.stringify(result))
   }

@@ -136,7 +136,7 @@ export async function materialPipelines(device, volumeLighting) {
     let cosine=dot(n,l);
     if(cosine<=0. || dot(normal,l)<=0.){continue;}
     let attenuation=min(1.,max(lamp.sphere.w*lamp.sphere.w,sources.info.z)/max(.0001,dot(delta,delta)));
-    color+=lamp.color.rgb*(cosine*attenuation*visible(-delta,normal,j,vec3f(0)))*brdf(s,eye,l);
+    color+=lamp.color.rgb*(cosine*attenuation*visible(-delta,normal,j,vec3f(0),false))*brdf(s,eye,l);
   }
  `
   const code = (separate, imageLighting, shared = false) =>

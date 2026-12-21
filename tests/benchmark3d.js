@@ -1,3 +1,4 @@
+import { lampColor, sceneLamps } from '../src/3d/lamps.js'
 import { FrameTiming, queriesPerFrame, updateMedian } from '../src/3d/frame-timing.js'
 import { assetStem } from '../src/3d/routes.js'
 import { decodeAPV, lampKey } from '../src/3d/apv.js'
@@ -496,7 +497,14 @@ export async function benchmarkHybrid(
   width = 1280,
   distance = 158,
   methods = [{ solver: 'sweep' }, { solver: 'hybrid' }],
+  { name = 'citadel', shot } = {},
 ) {
+  const city = name === 'citadel'
+  if (
+    !city &&
+    (!['arcade', 'wells', 'room'].includes(name) || !shot || count !== 2 || methods.some(m => m.solver !== 'sweep'))
+  )
+    throw RangeError('Expected a two-lamp Sweep RC benchmark with an explicit camera')
   const { Renderer, camera } = await import('../src/3d/render.js')
   const adapter = await navigator.gpu.requestAdapter({ powerPreference: 'high-performance' })
   if (!adapter?.features.has('timestamp-query')) throw Error('GPU timestamps unavailable')
@@ -508,10 +516,11 @@ export async function benchmarkHybrid(
   try {
     const renderer = await Renderer.create(device, canvas)
     renderer.resize(width)
-    const scene = await prepareComparison(renderer, methods)
+    const scene = await prepareComparison(renderer, methods, name)
     const kernels = await createKernels(device)
     const emit = await LightPass.create(device)
-    const lights = citadelLights(count)
+    const [yaw, pitch, radius, target] = shot ?? [0.32, 0.55, distance, [48, 17, 48]]
+    const lights = city ? citadelLights(count) : sceneLamps(name).map(lamp => ({ ...lamp, color: lampColor(lamp) }))
     const origins = lights.map(l => l.position.slice())
     // Reserve the last slot for the initial lighting update.
     const countQueries = queriesPerFrame * (samples + 1)
@@ -551,8 +560,15 @@ export async function benchmarkHybrid(
       const frameStart = performance.now()
       for (let i = -6; i < samples; i++) {
         const time = i / 30
-        const view = camera(0.32 + time * 0.15, 0.55, distance, canvas.width / canvas.height, [48, 17, 48])
-        if (!volume.baked) moveLanterns(lights, origins, time)
+        const view = camera(yaw + time * 0.15, pitch, radius, canvas.width / canvas.height, target)
+        if (!city) {
+          // Follow both orbits in the interactive two-lamp scenes.
+          lights.forEach((lamp, j) => {
+            const angle = time * (j ? -0.68 : 0.79)
+            lamp.position[0] = origins[j][0] + 1.9 * Math.sin(angle)
+            lamp.position[2] = origins[j][2] + 1.8 * (Math.cos(angle) - 1)
+          })
+        } else if (!volume.baked) moveLanterns(lights, origins, time)
         else if (i === -6)
           lights.forEach((l, j) => {
             l.position = origins[j].slice()
@@ -568,7 +584,7 @@ export async function benchmarkHybrid(
           encoder,
           view,
           lights,
-          [32, 0.44, 0, 0.34],
+          [32, city ? 0.44 : 1, 0, 0.34],
           false,
           true,
           0,
