@@ -67,6 +67,7 @@ For windowless tests, use Node 25+, Chrome and an external installation of playw
 
 ```sh
 node scripts/headless.mjs smoke
+node scripts/headless.mjs profile alpine-river day-pan,pan,walk,pan:mesh
 node scripts/headless.mjs timing
 node scripts/headless.mjs timing reverse
 node scripts/headless.mjs imported sponza
@@ -76,7 +77,7 @@ node scripts/headless.mjs shadows wells
 node scripts/headless.mjs shadow-timing arcade/pillar 2
 ```
 
-See the [research notes](src/3d/README.md#faster-relighting-and-better-ray-coverage) for the paired measurements and experimental tradeoffs.
+See the [performance audit](src/3d/performance.md) for renderer timings and profiling instructions. See the [research notes](src/3d/README.md#faster-relighting-and-better-ray-coverage) for the paired measurements and experimental tradeoffs.
 
 ### Interactive checks
 

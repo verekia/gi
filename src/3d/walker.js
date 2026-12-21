@@ -19,8 +19,18 @@ function collisionMesh({ model, mesh, staticMesh }) {
 
 // Threaded BVH traversal, matching the reference tracer. The nearest hit
 // bounds subsequent tests for the feet, head, shoulders and camera arm.
+const collisionCache = new WeakMap()
 export function collisionRays(scene) {
-  const { nodes, triangles, positions: mesh, stride } = hierarchy(collisionMesh(scene))
+  const geometry = scene.model ?? scene.staticMesh ?? scene.mesh
+  if (!collisionCache.has(geometry)) collisionCache.set(geometry, buildCollision(scene))
+  return collisionCache.get(geometry)
+}
+
+function buildCollision(scene) {
+  const { nodes: tree, triangles, positions: mesh, stride } = hierarchy(collisionMesh(scene))
+  // Retain only live nodes across repeated entries, not the builder's
+  // worst-case allocation for two nodes per triangle.
+  const nodes = tree.slice()
   const ids = new Uint32Array(nodes.buffer)
   return (x, y, z, dx, dy, dz, limit) => {
     const rx = 1 / (dx || 1e-15),
@@ -169,6 +179,17 @@ export class Walker {
     if (id === this.stick?.id) this.stick = null
     if (id === this.look?.id) this.look = null
   }
+  get active() {
+    return (
+      !this.grounded ||
+      this.jump ||
+      this.keys.size > 0 ||
+      (this.stick && Math.hypot(this.stick.dx, this.stick.dy) > deadZone) ||
+      this.speed > 1e-7 ||
+      this.air > 1e-7 ||
+      Math.abs(this.renderY - this.y) + Math.abs(this.focusY - this.y) + Math.abs(this.rise) > 1e-7 * this.scale
+    )
+  }
   press(code) {
     if (code === 'Space' && !this.keys.has(code) && this.grounded) this.jump = true
     this.keys.add(code)
@@ -198,6 +219,7 @@ export class Walker {
   advance(seconds) {
     // Substeps avoid tunnelling through a stair or a thin wall on slow frames.
     const dt = Math.min(0.12, seconds)
+    if (!dt) return
     const key = (a, b) => Number(this.keys.has(a) || this.keys.has(b))
     let f = key('KeyW', 'ArrowUp') - key('KeyS', 'ArrowDown')
     let r = key('KeyD', 'ArrowRight') - key('KeyA', 'ArrowLeft')

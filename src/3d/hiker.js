@@ -245,7 +245,11 @@ export class HikerDraw {
       entries: [{ binding: 0, resource: { buffer: options } }],
     })
   }
-  update(player, sun, lamps, uniforms) {
+  updatePose(player) {
+    const { x, renderY, z, scale, facing, phase, speed, air } = player
+    const key = [x, renderY, z, scale, facing, phase, speed, air]
+    if (this.poseKey && key.every((v, i) => v === this.poseKey[i])) return
+    this.poseKey = key
     const pose = this.mesh.pose(player)
     if (!this.vertices) {
       this.vertices = this.device.createBuffer({
@@ -261,6 +265,9 @@ export class HikerDraw {
       this.indices.unmap()
     }
     this.device.queue.writeBuffer(this.vertices, 0, pose)
+  }
+  update(player, sun, lamps, uniforms) {
+    this.updatePose(player)
     const { x, renderY, z, scale } = player
     const center = [x, renderY + 0.9 * scale, z]
     uniforms.set([...center, scale], 36)
@@ -275,8 +282,13 @@ export class HikerDraw {
     const sum = top.reduce((v, l) => v + l[3], 0.15)
     top.forEach(([u, v, w, p], i) => uniforms.set([u, v, w, (0.78 * p) / sum], 40 + i * 4))
   }
-  cast(encoder, uniforms) {
+  cast(encoder, uniforms, timing) {
+    if (this.shadowPose === this.poseKey && this.shadowLights.every((v, i) => v === uniforms[40 + i])) return
+    this.shadowPose = this.poseKey
+    this.shadowLights = uniforms.slice(40, 48)
     const pass = encoder.beginRenderPass({
+      label: 'Character shadows',
+      timestampWrites: timing?.pass('draw'),
       colorAttachments: [],
       depthStencilAttachment: {
         view: this.view,

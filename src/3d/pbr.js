@@ -96,9 +96,9 @@ ${surfaceView}
 `
 // Both image passes use the same projection, texture derivatives, cutouts
 // and normal orientation as the full-resolution material draw.
-const readMaterial = ` let base=textureSample(baseMap,repeatSampler,i.uv,i.layer);
+const readMaterial = opaque => ` let base=textureSample(baseMap,repeatSampler,i.uv,i.layer);
  let detail=textureSample(detailMap,repeatSampler,i.uv,i.layer);
- if(base.a<.5){discard;}
+ ${opaque ? '' : 'if(base.a<.5){discard;}'}
  let eye=normalize(v.eye.xyz-i.world);
  let leaf=i.kind>.5;
  let normal=normalize(i.n)*select(-1.,1.,sources.info.w<0.||leaf||dot(eye,i.n)>0.);
@@ -111,7 +111,7 @@ const imageSurface =
   `
 struct Out { @location(0) position:vec4f, @location(1) color:vec4f }
 @fragment fn record(i:V)->Out{
-${readMaterial}
+${readMaterial(false)}
  return Out(vec4f(i.world,encodeNormal(s.normal)),vec4f(diffuse(s),incidentSun(i.world,normal)/3.));
 }
 `
@@ -172,7 +172,7 @@ const direct = clustered => `
  `
 
 export async function materialPipelines(device, volumeLighting) {
-  const code = (separate, imageLighting, shared = false, clustered = false) =>
+  const code = (separate, imageLighting, shared = false, clustered = false, opaque = false) =>
     cameraView +
     sunMaterial +
     skyBackground +
@@ -194,7 +194,7 @@ fn reflectedSky(s:Surface,eye:vec3f,f:vec3f)->vec3f {
 fn shade(i:V)->vec4f{
  let uvX=dpdx(i.uv);
  let uvY=dpdy(i.uv);
-${readMaterial}
+${readMaterial(opaque)}
  var ao=1.;
  if(v.effects.w>0.){ao=textureSampleGrad(materialAO,repeatSampler,i.uv,i.layer,uvX,uvY).r;}
  return illuminate(i,s,normal,eye,ao);
@@ -232,7 +232,7 @@ ${separate ? direct(clustered) : ''}
 }
 @fragment fn material(i:V)->@location(0) vec4f{return shade(i);}
 `
-  const make = async (source, depth = '', terrain = '') => {
+  const make = async (source, depth = '', terrain = '', solidDepth = false) => {
     const fullscreen = terrain === 'lightTerrain'
     const record = source === imageSurface
     const module = device.createShaderModule({ code: source })
@@ -241,18 +241,20 @@ ${separate ? direct(clustered) : ''}
     return device.createRenderPipelineAsync({
       layout: 'auto',
       vertex: { module, entryPoint: fullscreen ? 'triangle' : depth || 'draw', buffers: fullscreen ? [] : buffers },
-      fragment: {
-        module,
-        entryPoint: terrain || (depth ? 'depthFragment' : record ? 'record' : 'material'),
-        targets:
-          terrain === 'recordTerrain'
-            ? [{ format: 'rgba16uint' }, { format: 'r32float' }]
-            : depth
-              ? []
-              : record
-                ? [{ format: 'rgba16float' }, { format: 'rgba8unorm' }]
-                : [{ format: 'rgba16float' }],
-      },
+      fragment: solidDepth
+        ? undefined
+        : {
+            module,
+            entryPoint: terrain || (depth ? 'depthFragment' : record ? 'record' : 'material'),
+            targets:
+              terrain === 'recordTerrain'
+                ? [{ format: 'rgba16uint' }, { format: 'r32float' }]
+                : depth
+                  ? []
+                  : record
+                    ? [{ format: 'rgba16float' }, { format: 'rgba8unorm' }]
+                    : [{ format: 'rgba16float' }],
+          },
       depthStencil: {
         format: 'depth24plus',
         depthWriteEnabled: true,
@@ -262,16 +264,28 @@ ${separate ? direct(clustered) : ''}
       multisample: { count: (depth && depth !== 'draw') || record ? 1 : 4 },
     })
   }
-  const [draw, shadowed, depth, sun, cameraDepth] = await Promise.all([
+  const opaque = new Map()
+  async function material(separate, lighting, shared = false) {
+    const [cutout, solid] = await Promise.all([
+      make(code(separate, lighting, shared)),
+      make(code(separate, lighting, shared, false, true)),
+    ])
+    opaque.set(cutout, solid)
+    return cutout
+  }
+  const [draw, shadowed, depth, sun, cameraDepth, solidDepth] = await Promise.all([
     make(code(false)),
-    make(code(true)),
+    material(true),
     make(code(true), 'depthVertex'),
     make(code(false), 'sunVertex'),
     make(code(false), 'draw'),
+    make(code(true), 'depthVertex', '', true),
   ])
   return {
     draw,
     shadowed,
+    opaque,
+    solidDepth,
     depth,
     sun,
     cameraDepth,
@@ -284,12 +298,12 @@ ${separate ? direct(clustered) : ''}
       )
     },
     async prepareGrid() {
-      this.grid ??= await make(code(true, null, true))
+      this.grid ??= await material(true, null, true)
     },
     async prepareImage(lighting, separate, shared) {
       this.imageSurface ??= await make(imageSurface)
       const key = !separate ? 'image' : shared ? 'imageGrid' : 'imageMesh'
-      this[key] ??= await make(code(separate, lighting, shared))
+      this[key] ??= await material(separate, lighting, shared)
     },
   }
 }

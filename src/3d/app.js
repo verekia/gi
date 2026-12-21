@@ -342,7 +342,7 @@ function gpuTimer() {
         skipped ||= relight
         return
       }
-      if (animating() && time - last < 350) return
+      if ((animating() || walker?.active) && time - last < 350) return
       skipped = false
       last = time
       pending = true
@@ -535,7 +535,8 @@ function frame(time) {
   requested = false
   if ($('main').inert || loading || stopped || guide.open || comparison.open) return
   if (queued >= 2) return redraw()
-  if (walker && !capture) walker.advance(Math.max(0, (time - previous) / 1000))
+  if (!previous) previous = lastCount = time
+  if (walker?.active && !capture) walker.advance(Math.max(0, (time - previous) / 1000))
   const historyMs = running && !dirty ? time - previous : 0
   if (running) {
     elapsed += animationSpeed * clamp((time - previous) * 0.001, 0, 0.06)
@@ -625,7 +626,7 @@ function frame(time) {
   if (stamp) timer.read(solver, stamp).catch(fail)
   queued++
   device.queue.onSubmittedWorkDone().then(() => queued--, fail)
-  if (animating() || (walker && !capture)) {
+  if (animating() || (walker?.active && !capture)) {
     frames++
     if (time - lastCount >= 800) {
       $('#rate').value = Math.round((1000 * frames) / (time - lastCount)) + ' FPS'
@@ -634,6 +635,12 @@ function frame(time) {
     }
     redraw()
   } else if (renderer.shafts.pending) redraw()
+  else if (walker) {
+    // Let a paused scene sleep after the feet and camera settle. Don't
+    // integrate the time spent asleep into the first input after waking.
+    previous = frames = 0
+    $('#rate').value = ''
+  }
 }
 
 let resumeAfterBake = false
@@ -1178,6 +1185,7 @@ function interaction() {
       const rect = canvas.getBoundingClientRect()
       walker.touchMove(e.pointerId, e.clientX - rect.left, e.clientY - rect.top)
       if (walker.stick?.id === e.pointerId) showStick()
+      redraw()
       return
     }
     if (!fingers.has(e.pointerId)) {
@@ -1233,12 +1241,17 @@ function interaction() {
     fingers.clear()
     setWalking(!walker, touch)
   })
+  const jump = () => {
+    if (!walker?.grounded) return
+    walker.jump = true
+    redraw()
+  }
   $('#jump').addEventListener('pointerdown', e => {
     e.preventDefault()
-    if (walker?.grounded) walker.jump = true
+    jump()
   })
   $('#jump').addEventListener('click', e => {
-    if (!e.detail && walker?.grounded) walker.jump = true
+    if (!e.detail) jump()
   })
   document.addEventListener('pointerlockchange', () => {
     fingers.clear()
@@ -1362,7 +1375,10 @@ function interaction() {
   new ResizeObserver(() => redraw()).observe(canvas)
   new IntersectionObserver(([entry]) => {
     renderer.showPreview = entry.isIntersecting
-    if (entry.isIntersecting) redraw()
+    if (entry.isIntersecting) {
+      renderer.staticFrame = null
+      redraw()
+    }
   }).observe(preview)
 }
 
@@ -1374,9 +1390,11 @@ async function init() {
   device.lost.then(info => fail(Error('GPU device lost. Reload to resume. ' + info.message)))
   device.addEventListener('uncapturederror', e => fail(e.error))
   if (timing) timer = gpuTimer()
-  kernels = await createKernels(device)
-  sources = await LightPass.create(device)
-  renderer = await Renderer.create(device, canvas, preview)
+  ;[kernels, sources, renderer] = await Promise.all([
+    createKernels(device),
+    LightPass.create(device),
+    Renderer.create(device, canvas, preview),
+  ])
   await changeScene(true)
   interaction()
   $('main').inert = false

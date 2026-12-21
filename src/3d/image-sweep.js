@@ -131,6 +131,7 @@ fn trace(@builtin(workgroup_id) group:vec3u,@builtin(local_invocation_index) lan
   let v=(axis+2)%3;
   let reverse=ray.local.y>0;
   let n=p.n;
+  let shift=firstLeadingBit(n);
   let step=vec2u(select(vec2i(-1),vec2i(1),ray.local.zw>vec2f(0)));
   let uv=abs(ray.local.zw);
   let travel=length(vec3f(1,uv));
@@ -138,7 +139,7 @@ fn trace(@builtin(workgroup_id) group:vec3u,@builtin(local_invocation_index) lan
   for(var slice=0u;slice<n;slice++){
     let x=select(slice,n-1-slice,reverse);
     for(var j=lane;j<n*n;j+=256){
-      let q=vec2u(j%n,j/n);
+      let q=vec2u(j&(n-1),j>>shift);
       let valid=q+step<vec2u(n);
       let offset=select(vec2u(0),step*vec2u(1,n),valid);
       let a=unpack(planes[j]);
@@ -178,8 +179,8 @@ fn trace(@builtin(workgroup_id) group:vec3u,@builtin(local_invocation_index) lan
     for(var j=lane;j<n*n;j+=256){
       var pos=vec3u(0);
       pos[axis]=x;
-      pos[u]=j%n;
-      pos[v]=j/n;
+      pos[u]=j&(n-1);
+      pos[v]=j>>shift;
       let incoming=incident[j/256];
       planes[1024+j]=pack(incoming);
       planes[j]=pack(transport(pos,incoming,travel));
@@ -344,6 +345,7 @@ export class ImageSweep {
     return b
   }
   setScene(scene, sources, options, modelSurface) {
+    this.receiverKey = null
     this.model = scene.model
     this.surfacePipeline = this.model ? modelSurface : this.kernels.surface
     if (this.solids?.size !== scene.columns.byteLength || this.sources !== sources) {
@@ -379,6 +381,7 @@ export class ImageSweep {
     const width = Math.max(1, Math.round(w * scale)),
       height = Math.max(1, Math.round(h * scale))
     if (width === this.width && height === this.height && margin === this.margin) return false
+    this.receiverKey = null
     this.margin = margin
     this.paddedWidth = width + 2 * margin
     this.paddedHeight = height + 2 * margin
@@ -437,16 +440,17 @@ export class ImageSweep {
       }
     }
     const blocks = Math.ceil(size / 128)
-    this.steps = [
+    this.sortSteps = [
       step('count', [0, 1, 2, 3, 4], blocks),
       step('prefix', [0, 3], 1),
       step('scatter', [0, 1, 2, 3, 4], blocks),
-      step('trace', [0, 1, 2, 3, 4, 5, 6, 7, 8], this.count),
-      step('resolve', [0, 1, 2, 5, 9, 10], Math.ceil(width / 8), Math.ceil(height / 8)),
     ]
+    this.trace = step('trace', [0, 1, 2, 3, 4, 5, 6, 7, 8], this.count)
+    this.resolve = step('resolve', [0, 1, 2, 5, 9, 10], Math.ceil(width / 8), Math.ceil(height / 8))
     return true
   }
   upload(lights, view) {
+    this.resolved = false
     const { n, columns, indices } = this
     const scale = n / this.extent
     this.sources.upload(lights, view)
@@ -468,7 +472,7 @@ export class ImageSweep {
     indices[n * n] = next
     this.device.queue.writeBuffer(this.lamps, 0, indices, 0, next)
   }
-  encode(encoder, mesh, uniforms, bounce, contacts, timestampWrites, frameStart) {
+  rasterize(encoder, mesh, uniforms, frameStart) {
     // Widen only the receiver pass. A one-pixel step in the visible
     // rectangle still covers exactly one pixel in the wider projection.
     if (this.margin) {
@@ -477,16 +481,6 @@ export class ImageSweep {
       projection[11] *= this.height / this.paddedHeight
       this.device.queue.writeBuffer(this.camera, 0, projection)
     }
-    this.device.queue.writeBuffer(
-      this.params,
-      0,
-      new Uint32Array([
-        this.n,
-        this.paddedWidth,
-        this.paddedHeight,
-        +bounce + 2 * contacts + 4 * Number(!!this.indirectOnly) + this.margin * 8,
-      ]),
-    )
     const raster = encoder.beginRenderPass({
       timestampWrites: frameStart,
       colorAttachments: [this.receivers, this.albedo].map(view => ({
@@ -505,16 +499,36 @@ export class ImageSweep {
       raster.drawIndexed(this.model.indices.length)
     } else raster.draw(mesh.size / 36)
     raster.end()
+  }
+  encode(encoder, mesh, uniforms, bounce, contacts, timing, stamp) {
+    // Receivers contain world position, normal, albedo and direct sun.
+    // Moving lamps affect the sweep but never the raster or its slab lists.
+    const { data, header, scene } = this.sources
+    const key = [...uniforms.slice(0, 16), uniforms[25], ...data.subarray(header - 4, header)]
+    if (scene.motion || !this.receiverKey || key.some((v, i) => v !== this.receiverKey[i])) {
+      this.rasterize(encoder, mesh, uniforms, timing?.pass('gi'))
+      this.receiverKey = key
+      this.sorted = this.resolved = false
+    }
+    const flags = +bounce + 2 * contacts + 4 * Number(!!this.indirectOnly) + this.margin * 8
+    if (this.resolved && flags === this.flags && !stamp) return false
+    this.flags = flags
+    this.resolved = true
+    this.device.queue.writeBuffer(this.params, 0, new Uint32Array([this.n, this.paddedWidth, this.paddedHeight, flags]))
     const trace = bounce || !this.indirectOnly
     if (trace) {
-      encoder.clearBuffer(this.bins)
+      if (!this.sorted) encoder.clearBuffer(this.bins)
       encoder.clearBuffer(this.energy)
     }
-    const pass = encoder.beginComputePass({ label: 'Image sweep', timestampWrites })
+    const pass = encoder.beginComputePass({ label: 'Image sweep', timestampWrites: timing?.pass('gi') ?? stamp })
     if (trace) {
-      for (const step of this.steps) step(pass)
-    } else this.steps.at(-1)(pass)
+      if (!this.sorted) for (const step of this.sortSteps) step(pass)
+      this.sorted = true
+      this.trace(pass)
+    }
+    this.resolve(pass)
     pass.end()
+    return true
   }
   dispose() {
     this.solids?.destroy()

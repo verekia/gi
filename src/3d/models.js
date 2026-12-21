@@ -313,6 +313,26 @@ export function uploadMaterialAO(device, bytes, size, count) {
   return texture
 }
 
+const tag = (m, i) => String.fromCharCode(m[i], m[i + 1], m[i + 2], m[i + 3])
+// Only the simple lossy WebP format (first chunk "VP8 ") guarantees
+// no alpha channel. Treat extended and unknown encodings as cutouts.
+export function opaqueLayers(maps) {
+  return maps.filter((_, i) => !(i & 1)).map(m => tag(m, 0) === 'RIFF' && tag(m, 8) === 'WEBP' && tag(m, 12) === 'VP8 ')
+}
+
+// Preserve the source triangle order, including equal-depth surfaces.
+export function materialRuns(vertices, indices, opaque) {
+  if (opaque.every(Boolean)) return [{ start: 0, count: indices.length, solid: true }]
+  const runs = []
+  for (let i = 0; i < indices.length; i += 3) {
+    const solid = opaque[vertices[indices[i] * 6 + 1] >>> 16]
+    const last = runs[runs.length - 1]
+    if (last?.solid !== solid) runs.push({ start: i, count: 3, solid })
+    else last.count += 3
+  }
+  return runs
+}
+
 export async function loadModel(device, name, status, directory = '/scenes/') {
   const response = await fetch(directory + assetStem(name) + '.rcz')
   if (!response.ok) throw Error('Scene unavailable (' + response.status + ')')
@@ -359,8 +379,14 @@ export async function loadModel(device, name, status, directory = '/scenes/') {
     throw e
   }
   const aoTexture = ao ? uploadMaterialAO(device, ao, size, count) : null
+  const opaque = opaqueLayers(maps)
+  // Grid resolution and storage mode determine voxelization. Switching
+  // shadow methods only changes the independent blocker texture.
+  let field, grid, streamed, coverage
   const model = {
     name,
+    opaque,
+    runs: name === 'alpine-river' ? null : materialRuns(vertices, indices, opaque),
     lampReach: models[name].lampReach,
     ao: aoTexture?.createView({ dimension: '2d-array' }),
     vertices: vertices.slice(),
@@ -381,10 +407,17 @@ export async function loadModel(device, name, status, directory = '/scenes/') {
       }),
     ],
     scene(n, stream = false, blockerSize = 0) {
-      const blockers = blockerSize > 1 && blockerSize !== modelClearanceSize ? modelBlockers(this, blockerSize) : null
-      return { ...voxelize(this, n, stream), model: this, blockers, blockerSize }
+      if (grid !== n || streamed !== stream) {
+        field = voxelize(this, n, stream)
+        grid = n
+        streamed = stream
+      }
+      const sampled = blockerSize > 1 && blockerSize !== modelClearanceSize
+      if (sampled && coverage?.length !== blockerSize ** 3) coverage = modelBlockers(this, blockerSize)
+      return { ...field, model: this, blockers: sampled ? coverage : null, blockerSize }
     },
     dispose() {
+      field = coverage = null
       this.vertex.destroy()
       this.index.destroy()
       this.batchIndex?.destroy()
@@ -395,57 +428,81 @@ export async function loadModel(device, name, status, directory = '/scenes/') {
   return model
 }
 
-// Build one index list per cube face for the entire lamp orbit. Include
-// the filter margin at cube edges. Use the full mesh for manual positioning.
-export function shadowFaces({ vertices, indices, lampReach = Infinity }, center, margin) {
-  const masks = new Uint8Array(indices.length / 3)
-  const sizes = new Uint32Array(6)
-  const scale = 32 / 65535
-  const lo = new Float32Array(3),
-    hi = new Float32Array(3),
-    gap = new Float32Array(3)
+// Decode triangle bounds only once for all six faces and all moving
+// lights. Keep them quantized in the same units as the vertex buffer.
+export function casterBounds({ vertices, indices, opaque }) {
+  const data = new Uint16Array(vertices.buffer, vertices.byteOffset, vertices.byteLength / 2)
+  const bounds = new Uint16Array(indices.length * 2)
+  const solid = new Uint8Array(indices.length / 3)
   for (let t = 0; t < indices.length; t += 3) {
-    const a = indices[t] * 6,
-      b = indices[t + 1] * 6,
-      c = indices[t + 2] * 6
+    const a = indices[t] * 12,
+      b = indices[t + 1] * 12,
+      c = indices[t + 2] * 12
     for (let k = 0; k < 3; k++) {
-      const i = k >> 1,
-        s = (k % 2) * 16
-      const x = (vertices[a + i] >>> s) & 65535,
-        y = (vertices[b + i] >>> s) & 65535,
-        z = (vertices[c + i] >>> s) & 65535
-      lo[k] = scale * Math.min(x, y, z) - center[k] - margin[k]
-      hi[k] = scale * Math.max(x, y, z) - center[k] + margin[k]
-      gap[k] = Math.max(lo[k], -hi[k], 0)
+      const x = data[a + k],
+        y = data[b + k],
+        z = data[c + k]
+      bounds[2 * t + k] = Math.min(x, y, z)
+      bounds[2 * t + k + 3] = Math.max(x, y, z)
     }
-    // Distance to the expanded triangle bounds is conservative over the entire orbit.
-    if (gap[0] ** 2 + gap[1] ** 2 + gap[2] ** 2 > lampReach ** 2) continue
-    let mask = 0
-    for (let k = 0; k < 3; k++) {
-      const depth = 0.97 * Math.max(gap[(k + 1) % 3], gap[(k + 2) % 3])
-      if (hi[k] >= depth) {
-        mask |= 1 << (2 * k)
-        sizes[k * 2] += 3
-      }
-      if (-lo[k] >= depth) {
-        mask |= 2 << (2 * k)
-        sizes[k * 2 + 1] += 3
-      }
-    }
-    masks[t / 3] = mask
+    solid[t / 3] = +!!opaque?.[data[a + 3]]
   }
+  return { bounds, solid }
+}
+
+// Build one index list per cube face for the entire lamp orbit. Keep
+// opaque triangles first so only cutouts need a fragment shader.
+export function shadowFaces(model, center, margin, casters = casterBounds(model)) {
+  const { indices, lampReach = Infinity } = model
+  const { bounds, solid: opaque } = casters
+  const masks = new Uint8Array(indices.length / 3)
+  const sizes = new Uint32Array(6),
+    solid = new Uint32Array(6)
+  const scale = 32 / 65535
+  const [x, y, z] = center,
+    [mx, my, mz] = margin
+  for (let t = 0; t < masks.length; t++) {
+    const i = t * 6
+    const x0 = Math.fround(bounds[i] * scale - x - mx),
+      x1 = Math.fround(bounds[i + 3] * scale - x + mx)
+    const y0 = Math.fround(bounds[i + 1] * scale - y - my),
+      y1 = Math.fround(bounds[i + 4] * scale - y + my)
+    const z0 = Math.fround(bounds[i + 2] * scale - z - mz),
+      z1 = Math.fround(bounds[i + 5] * scale - z + mz)
+    const dx = Math.max(x0, -x1, 0),
+      dy = Math.max(y0, -y1, 0),
+      dz = Math.max(z0, -z1, 0)
+    if (dx * dx + dy * dy + dz * dz > lampReach * lampReach) continue
+    const sx = 0.97 * Math.max(dy, dz),
+      sy = 0.97 * Math.max(dx, dz),
+      sz = 0.97 * Math.max(dx, dy)
+    const mask =
+      Number(x1 >= sx) |
+      (Number(-x0 >= sx) << 1) |
+      (Number(y1 >= sy) << 2) |
+      (Number(-y0 >= sy) << 3) |
+      (Number(z1 >= sz) << 4) |
+      (Number(-z0 >= sz) << 5)
+    masks[t] = mask
+    const counts = opaque[t] ? solid : sizes
+    for (let bits = mask; bits; bits &= bits - 1) counts[31 - Math.clz32(bits & -bits)] += 3
+  }
+  for (let i = 0; i < 6; i++) sizes[i] += solid[i]
   const offsets = new Uint32Array(6)
   for (let j = 1; j < 6; j++) offsets[j] = offsets[j - 1] + sizes[j - 1]
   const ordered = new Uint32Array(offsets[5] + sizes[5])
+  const cutouts = offsets.map((start, i) => start + solid[i])
   for (let t = 0; t < masks.length; t++) {
+    if (!masks[t]) continue
+    const cursor = opaque[t] ? offsets : cutouts
     for (let bits = masks[t]; bits; bits &= bits - 1) {
       const face = 31 - Math.clz32(bits & -bits)
-      const i = offsets[face]
+      const i = cursor[face]
       ordered[i] = indices[3 * t]
       ordered[i + 1] = indices[3 * t + 1]
       ordered[i + 2] = indices[3 * t + 2]
-      offsets[face] += 3
+      cursor[face] += 3
     }
   }
-  return { sizes, ordered }
+  return { sizes, solid, ordered }
 }

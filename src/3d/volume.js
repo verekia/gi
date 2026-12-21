@@ -93,12 +93,13 @@ async function pipelines(device, code, entries) {
 }
 
 export async function createKernels(device) {
-  return {
-    ...(await pipelines(device, coneShader, ['seed', 'reduce', 'integrate', 'integrateAligned'])),
-    ...(await pipelines(device, sweep, ['trace', 'gather'])),
-    sun: await pipelines(device, resolve(true), ['bounce', 'bounceOnly', 'bounceWithFill']),
-    ...(await pipelines(device, resolve(false), ['bounce', 'bounceOnly', 'bounceWithFill', 'publish'])),
-  }
+  const [cones, sweeps, sun, output] = await Promise.all([
+    pipelines(device, coneShader, ['seed', 'reduce', 'integrate', 'integrateAligned']),
+    pipelines(device, sweep, ['trace', 'gather']),
+    pipelines(device, resolve(true), ['bounce', 'bounceOnly', 'bounceWithFill']),
+    pipelines(device, resolve(false), ['bounce', 'bounceOnly', 'bounceWithFill', 'publish']),
+  ])
+  return { ...cones, ...sweeps, sun, ...output }
 }
 
 // Keep spatial resolution independent of the angular sampling budget.

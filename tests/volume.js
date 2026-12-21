@@ -61,11 +61,12 @@ async function checkImage(device, kernels, check) {
       const render = (
         solver,
         lights = lamps,
-        { contacts = false, bounce = false, shaded = false, eye = view, margin = 0, limit } = {},
+        { contacts = false, bounce = false, shaded = false, eye = view, margin = 0, limit, reuse = false } = {},
       ) => {
         const encoder = device.createCommandEncoder()
-        if (solver instanceof ImageSweep) solver.upload(lights)
-        else {
+        if (solver instanceof ImageSweep) {
+          if (!reuse) solver.upload(lights)
+        } else {
           emit.encode(encoder, lights)
           solver.encodeGPU(encoder, false)
         }
@@ -87,7 +88,14 @@ async function checkImage(device, kernels, check) {
       const image = new ImageSweep(device, compiled, n, 2)
       init(image, true)
       const direct = render(image)
+      const key = image.receiverKey
+      const cached = render(image, lamps, { reuse: true })
+      check(
+        'Image sweep reuses an unchanged result at ' + n,
+        direct.every((v, i) => v === cached[i]),
+      )
       const dark = render(image, [])
+      check('Lamp edits preserve receiver bins at ' + n, !!key && image.receiverKey === key && image.sorted)
       const bounced = render(image, lamps, { bounce: true })
       const shaded = render(image, lamps, { shaded: true })
       const contacts = render(image, lamps, { shaded: true, contacts: true })
@@ -117,6 +125,7 @@ async function checkImage(device, kernels, check) {
         'Image sweep retains lamps behind camera at ' + n,
         diff(render(image, behind, { eye }), render(image, [], { eye })) > 1,
       )
+      check('Camera motion invalidates receivers at ' + n, image.receiverKey !== key)
       if (n === 32) {
         // The red wall ends at x=5, z=8. Its far edge projects five
         // light pixels to the left of the viewport. Only the wider

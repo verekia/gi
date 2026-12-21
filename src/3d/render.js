@@ -553,7 +553,7 @@ export class Renderer {
     if (pipeline === this.modelDraw && this.terrain) {
       resources[19] = this.terrain.views[0]
       resources[20] = this.terrain.views[1]
-    } else if (pipeline === this.modelDraw && this.scene.model)
+    } else if ((pipeline === this.modelDraw || pipeline === this.solidDraw) && this.scene.model)
       resources[18] = this.scene.model.ao ?? this.scene.model.maps[1]
     return this.bind(pipeline, ...resources)
   }
@@ -626,6 +626,8 @@ export class Renderer {
     // frame, whose display bindings are created lazily on resize.
     if (scene.model && this.shadows && !this.shadows.shared) {
       const [base, , sampler] = scene.model.maps
+      this.shadows.solidDepth = this.materials.solidDepth
+      this.shadows.solidGroup = this.bind(this.materials.solidDepth, null, null, null, { buffer: sources.lights })
       this.shadows.materialGroup = this.bind(
         this.materials.depth,
         null,
@@ -690,16 +692,20 @@ export class Renderer {
       }
       this.modelDraw = deferred || this.materials[material]
       const visibility = this.shadows?.resources ?? []
-      this.modelGroup = this.bindScene(
-        this.modelDraw,
-        ...this.resources,
-        null,
-        visibility[0],
-        visibility[1],
-        this.terrain ? visibility[2] : null,
-        ...(this.terrain ? [] : maps),
-      )
-    } else this.modelDraw = this.modelGroup = null
+      const materialGroup = pipeline =>
+        this.bindScene(
+          pipeline,
+          ...this.resources,
+          null,
+          visibility[0],
+          visibility[1],
+          this.terrain ? visibility[2] : null,
+          ...(this.terrain ? [] : maps),
+        )
+      this.modelGroup = materialGroup(this.modelDraw)
+      this.solidDraw = this.scene.model.runs && this.materials.opaque.get(this.modelDraw)
+      this.solidGroup = this.solidDraw && materialGroup(this.solidDraw)
+    } else this.solidDraw = this.solidGroup = this.modelDraw = this.modelGroup = null
     if (this.shadows?.cache)
       this.shadows.cache.drawGroup = this.bindScene(this.cacheDraw, ...this.resources, null, ...this.cacheResources)
     if (this.map) this.map.group = this.mapGroup(this.map.texture)
@@ -901,7 +907,7 @@ export class Renderer {
     screenOptions.set(uniforms)
     if (landscapeView) screenOptions.set([sun?.[0] ?? 0, sun?.[1] ?? 0, sun?.[2] ?? 0, 1 + (display.time ?? 0)], 32)
     this.device.queue.writeBuffer(this.options, 0, screenOptions)
-    if (walking) this.hiker.cast(encoder, screenOptions)
+    if (walking) this.hiker.cast(encoder, screenOptions, timing)
     if (this.image) {
       this.staticSun?.encode(encoder, this.mesh, this.scene.sun, timing)
       const { bounce, contacts, stamp, limit, margin = 0 } = imageOptions
@@ -910,8 +916,7 @@ export class Renderer {
         this.resources?.[1] !== this.image.view
       )
         this.bindLighting(this.image.view)
-      const receivers = timing?.pass('gi')
-      this.image.encode(encoder, this.mesh, uniforms, bounce, contacts, timing?.pass('gi') ?? stamp, receivers)
+      if (this.image.encode(encoder, this.mesh, uniforms, bounce, contacts, timing, stamp)) this.staticFrame = null
     }
     const draw = this.activeDraw
     const drawTime = timing?.pass('draw')
@@ -931,12 +936,19 @@ export class Renderer {
     }
     // With only the river in motion we can reuse the shaded HDR frame,
     // depth, occlusion and bloom. The final pass still animates reflections.
-    const staticView = landscapeView && !walking && !this.image && !this.fog && this.sources.data[0] === 0
-    if (staticView && this.staticFrame && uniforms.every((value, i) => value === this.staticFrame[i])) {
+    const staticView = landscapeView && !this.fog && this.sources.data[0] === 0
+    const pose = walking ? this.hiker.poseKey : null
+    if (
+      staticView &&
+      this.staticFrame &&
+      pose === this.staticPose &&
+      uniforms.every((value, i) => value === this.staticFrame[i])
+    ) {
       post(this.context.getCurrentTexture().createView(), this.compose, this.final, drawTime)
       return
     }
     this.staticFrame = staticView ? uniforms : null
+    this.staticPose = pose
     const deferred = this.terrain && settings[2] !== 2
     const recorded = deferred && this.terrain.record(encoder, this.depth, view, uniforms[25], start, earlyAO)
     if (earlyAO) {
@@ -959,7 +971,13 @@ export class Renderer {
       else {
         main.setVertexBuffer(0, model.vertex)
         main.setIndexBuffer(model.index, 'uint32')
-        main.drawIndexed(model.indices.length)
+        if (this.solidDraw) {
+          for (const run of model.runs) {
+            main.setPipeline(run.solid ? this.solidDraw : this.modelDraw)
+            main.setBindGroup(0, run.solid ? this.solidGroup : this.modelGroup)
+            main.drawIndexed(run.count, 1, run.start)
+          }
+        } else main.drawIndexed(model.indices.length)
       }
     } else {
       main.setPipeline(mapped ? this.activeMapped : cache ? this.cacheDraw : draw)

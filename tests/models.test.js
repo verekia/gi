@@ -7,7 +7,17 @@ import { camera } from '../src/3d/render.js'
 import { buildScene } from '../src/3d/scene.js'
 import { readFileSync } from 'node:fs'
 import { gunzipSync } from 'node:zlib'
-import { unpack, voxelize, shadowFaces, models, driftBounds, moveModelLight, movingLights } from '../src/3d/models.js'
+import {
+  unpack,
+  voxelize,
+  shadowFaces,
+  models,
+  driftBounds,
+  moveModelLight,
+  movingLights,
+  materialRuns,
+  opaqueLayers,
+} from '../src/3d/models.js'
 
 function sample() {
   const bytes = new ArrayBuffer(20 + 16 + 72 + 12 + 10)
@@ -72,6 +82,24 @@ test('Orbit lists keep a triangle on the relevant cube faces', () => {
   assert.deepEqual([...sizes], [3, 0, 0, 0, 0, 0])
   assert.deepEqual([...ordered], [0, 1, 2])
   assert.equal(shadowFaces(m, [22, 16, 16], [2, 2, 2]).ordered.length, 18)
+})
+const chunk = tag => new TextEncoder().encode('RIFF0000WEBP' + tag)
+test('Only simple opaque WebP layers skip alpha testing, with stable camera order', () => {
+  const opaque = opaqueLayers(['VP8 ', 'VP8X', 'VP8L', '????'].flatMap(t => [chunk(t), chunk('VP8 ')]))
+  assert.deepEqual(opaque, [true, false, false, false])
+  const mesh = unpack(sample())
+  mesh.indices = new Uint32Array([3, 4, 5, 0, 1, 2, 0, 1, 2, 3, 4, 5])
+  mesh.vertices = new Uint32Array([...mesh.vertices, ...mesh.vertices])
+  for (let i = 3; i < 6; i++) mesh.vertices[i * 6 + 1] |= 1 << 16
+  assert.deepEqual(materialRuns(mesh.vertices, mesh.indices, opaque), [
+    { start: 0, count: 3, solid: false },
+    { start: 3, count: 6, solid: true },
+    { start: 9, count: 3, solid: false },
+  ])
+  const { solid, sizes, ordered } = shadowFaces({ ...mesh, opaque }, [16, 16, 16], [1, 1, 1])
+  assert.equal(solid[0], 6)
+  assert.equal(sizes[0], 12)
+  assert.deepEqual([...ordered], [0, 1, 2, 0, 1, 2, 3, 4, 5, 3, 4, 5])
 })
 test('Local shadow lists only discard triangles beyond the entire lamp orbit', () => {
   const model = { ...unpack(sample()), lampReach: 4.5 }

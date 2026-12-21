@@ -100,6 +100,29 @@ test('Walking climbs steps, stops at walls and pulls the camera in', () => {
   room.yaw = Math.PI
   assert.ok(room.camera()[2] < 1)
 })
+test('A resting walker can sleep, jump on wake and reuse static collision data', () => {
+  const scene = { ...buildScene('room', 16), name: 'room' }
+  const w = new Walker(scene)
+  assert.equal(w.active, false)
+  assert.equal(new Walker(scene).cast, w.cast)
+  w.touchStart(1, 50, 50, 200)
+  assert.equal(w.active, false)
+  w.touchMove(1, 50, 20)
+  assert.equal(w.active, true)
+  advance(w, 4)
+  w.touchEnd(1)
+  assert.equal(w.active, true)
+  advance(w, 160)
+  assert.equal(w.active, false)
+  w.press('Space')
+  w.advance(0)
+  w.keys.clear()
+  assert.equal(w.active, true)
+  advance(w, 5)
+  assert.equal(w.grounded, false)
+  advance(w, 220)
+  assert.equal(w.active, false)
+})
 test('Hiker keeps a finite indexed mesh through the stride and jump', () => {
   const w = spawn('room'),
     h = new Hiker()

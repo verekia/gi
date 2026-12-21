@@ -105,6 +105,7 @@ fn trace(@builtin(workgroup_id) group:vec3u,@builtin(local_invocation_index) lan
   let d=dirs[group.x+p.start].local;
   let n=p.n;
   let area=n*n;
+  let shift=firstLeadingBit(n);
   let step=vec2u(select(vec2i(-1),vec2i(1),d.zw>vec2f(0)));
   let uv=abs(d.zw);
   let distance=length(vec3f(1,uv));
@@ -116,7 +117,7 @@ fn trace(@builtin(workgroup_id) group:vec3u,@builtin(local_invocation_index) lan
     let x=select(slice,n-1-slice,d.y>0);
     let prev=1024*(slice&1);
     for(var laneIndex=lane;laneIndex<area;laneIndex+=256) {
-      let q=vec2u(laneIndex%n,laneIndex/n);
+      let q=vec2u(laneIndex&(n-1),laneIndex>>shift);
       let other=q+step;
       let valid=other<vec2u(n);
       let offset=select(vec2u(0),step*vec2u(1,n),valid);

@@ -1,5 +1,5 @@
 import { solarFlux, solarLighting, SunMap } from './sun.js'
-import { shadowFaces, upload, models, movingLights, driftBounds } from './models.js'
+import { casterBounds, shadowFaces, upload, models, movingLights, driftBounds } from './models.js'
 import { coordinates, layout } from './mesh-ao.js'
 import { cityRange, lightTypes, maxLights } from './lights.js'
 import { cacheResolution, faceBounds, surfacePoints, writeCharts, writeContacts } from './surface-sampling.js'
@@ -739,6 +739,26 @@ export class Shadows {
       )
   }
 
+  beginAtlas(encoder, mesh, timing) {
+    const pass = encoder.beginRenderPass({
+      label: 'Lamp shadow atlas',
+      timestampWrites: timing?.pass('lampShadows'),
+      colorAttachments: [],
+      depthStencilAttachment: {
+        view: this.view,
+        depthClearValue: 1,
+        depthLoadOp: this.model ? 'load' : 'clear',
+        depthStoreOp: 'store',
+      },
+    })
+    if (!this.model) {
+      pass.setPipeline(this.pipelines.draw)
+      pass.setBindGroup(0, this.drawGroup)
+    }
+    pass.setVertexBuffer(0, this.model?.vertex ?? mesh)
+    return pass
+  }
+
   encode(encoder, mesh, lights, dt = 0, timing) {
     if (!this.shared && lights.length > this.capacity) throw RangeError('Shadow atlas capacity exceeded')
     if (lights.length && this.clusterGroup) {
@@ -759,20 +779,10 @@ export class Shadows {
       this.cache?.encode(encoder, mesh, dt, timing)
       return
     }
-    const pass = encoder.beginRenderPass({
-      label: 'Lamp shadow atlas',
-      timestampWrites: timing?.pass('lampShadows'),
-      colorAttachments: [],
-      depthStencilAttachment: {
-        view: this.view,
-        depthClearValue: 1,
-        depthLoadOp: this.model ? 'load' : 'clear',
-        depthStoreOp: 'store',
-      },
-    })
-    pass.setPipeline(this.model ? this.pipelines.materialDepth : this.pipelines.draw)
-    pass.setBindGroup(0, this.materialGroup ?? this.drawGroup)
-    pass.setVertexBuffer(0, this.model?.vertex ?? mesh)
+    // Imported maps survive across frames. Avoid loading and storing
+    // the entire depth atlas when editing only lamp color or sun.
+    let pass = this.model ? null : this.beginAtlas(encoder, mesh, timing)
+    let boundsForFrame
     for (const [i, lamp] of lights.entries()) {
       if (!(this.sources.mask[i >> 5] & (1 << (i & 31)))) continue
       if (!lamp.color.some(c => c > 0)) continue
@@ -789,19 +799,30 @@ export class Shadows {
           left = ((i - movingLights) % 4) * 6 * width
           top = this.width + Math.floor((i - movingLights) / 4) * width
         }
+        pass ??= this.beginAtlas(encoder, mesh, timing)
         pass.setPipeline(this.pipelines.clear)
         pass.setViewport(left, top, 6 * width, width, 0, 1)
         pass.draw(3)
-        pass.setPipeline(this.pipelines.materialDepth)
-        pass.setBindGroup(0, this.materialGroup)
         // Only moving lamps need persistent per-face geometry lists.
         if (!list && lamp.drift) {
           const center = lamp.origin.slice(),
             margin = driftBounds(lamp)
-          const { sizes, ordered } = shadowFaces(this.model, center, margin)
-          list = this.lists[i] = { sizes, center, margin, buffer: upload(this.device, ordered, GPUBufferUsage.INDEX) }
+          boundsForFrame ??= casterBounds(this.model)
+          const { sizes, solid, ordered } = shadowFaces(this.model, center, margin, boundsForFrame)
+          list = this.lists[i] = {
+            sizes,
+            solid,
+            center,
+            margin,
+            buffer: upload(this.device, ordered, GPUBufferUsage.INDEX),
+          }
         }
         if (list && lamp.position.some((v, k) => Math.abs(v - list.center[k]) > list.margin[k])) list = null
+        if (!list) {
+          const solid = this.model.opaque?.every(Boolean)
+          pass.setPipeline(solid ? this.solidDepth : this.pipelines.materialDepth)
+          pass.setBindGroup(0, solid ? this.solidGroup : this.materialGroup)
+        }
         pass.setIndexBuffer(list?.buffer ?? this.model.index, 'uint32')
       }
       if (this.city) {
@@ -821,13 +842,25 @@ export class Shadows {
         if (list && !list.sizes[k]) continue
         pass.setViewport(left + k * width, top, width, width, 0, 1)
         if (list) {
-          pass.drawIndexed(list.sizes[k], 1, start, 0, face)
+          const solid = list.solid?.[k] ?? 0
+          if (solid) {
+            pass.setPipeline(this.solidDepth)
+            pass.setBindGroup(0, this.solidGroup)
+            pass.drawIndexed(solid, 1, start, 0, face)
+          }
+          if (solid < list.sizes[k]) {
+            if (this.model) {
+              pass.setPipeline(this.pipelines.materialDepth)
+              pass.setBindGroup(0, this.materialGroup)
+            }
+            pass.drawIndexed(list.sizes[k] - solid, 1, start + solid, 0, face)
+          }
           start += list.sizes[k]
         } else if (this.model) pass.drawIndexed(this.model.indices.length, 1, 0, 0, face)
         else pass.draw(mesh.size / 36, 1, 0, face)
       }
     }
-    pass.end()
+    pass?.end()
     this.environment?.encode(encoder, mesh, undefined, timing)
     this.cache?.encode(encoder, mesh, this.environment ? 0 : dt, timing)
   }
