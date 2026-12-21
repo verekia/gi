@@ -555,7 +555,7 @@
   tbody th {
     padding: 0 6px;
   }
-  tbody button {
+  tbody th button {
     width: 100%;
     height: auto;
     justify-content: flex-start;
@@ -665,14 +665,46 @@
   .cached {
     color: var(--muted);
   }
-  .gi .amount,
-  .lamps .amount,
-  .frame .amount {
+  .timing {
+    position: relative;
+    width: auto;
+    height: auto;
     font-weight: 600;
-  }
-  .frame sup {
-    color: var(--accent);
-    line-height: 0;
+    padding-block: 4px;
+    cursor: help;
+    [role='tooltip'] {
+      display: none;
+      position: absolute;
+      z-index: 2;
+      bottom: 100%;
+      left: 50%;
+      transform: translateX(-50%);
+      padding: 8px 12px;
+      border: 1px solid #454851;
+      border-radius: 8px;
+      background: #202228;
+      color: var(--muted);
+      text-align: left;
+      font-size: 12px;
+      font-weight: 400;
+      box-shadow: 0 4px 14px #0006;
+      strong {
+        color: #fff;
+      }
+    }
+    &:focus-visible [role='tooltip'] {
+      display: grid;
+    }
+    @media (hover: none) {
+      &:focus [role='tooltip'] {
+        display: grid;
+      }
+    }
+    @media (hover: hover) {
+      &:hover [role='tooltip'] {
+        display: grid;
+      }
+    }
   }
   .cutoffs {
     padding-left: 18px;
@@ -793,17 +825,23 @@
       color: var(--muted);
       font-size: 11px;
     }
-    .gi,
-    .lamps,
-    .frame {
-      grid-column: span 6;
+    .timing {
+      padding-block: 0;
+      [role='tooltip'] {
+        left: 0;
+        transform: none;
+      }
+    }
+    .lamps {
+      grid-column: 1/-1;
+      .metric-label {
+        display: inline;
+        margin-right: 5px;
+      }
     }
     .explanation {
       grid-column: 1/-1;
     }
-    .ram,
-    .vram,
-    .file,
     .lighting-errors .metric {
       grid-column: span 4;
     }
@@ -853,7 +891,7 @@
       display: block;
       padding: 4px 8px 10px;
     }
-    tbody button {
+    tbody th button {
       font-size: 14px;
       padding: 6px 0;
     }

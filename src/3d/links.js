@@ -142,7 +142,8 @@ fn trace(@builtin(global_invocation_id) id:vec3u){
   let probe=i/params.count;
   let p=vec3f(f32(probe%n),f32((probe/n)%n),f32(probe/(n*n)))+.5;
   let d=dirs[rayIndex(vec3u(p),j)].xyz;
-  links[i]=hitTest(p,d,false,i);
+  let slot=probe+j*n*n*n;
+  links[slot]=hitTest(p,d,false,slot);
 }
 
 @compute @workgroup_size(4,4,4)
@@ -194,7 +195,8 @@ fn project(id:vec3u,recycle:bool){
   let tint=select(vec3f(0),sunlightColor(params.sunHeight),params.sunHeight>0.);
   var sum:array<vec3f,6>;
   for(var j=0u;j<params.count;j++){
-    let hit=links[i*params.count+j];
+    let slot=i+n*n*n*j;
+    let hit=links[slot];
     if(hit==0u){continue;}
     let pixel=hit&0xfffffu;
     let coord=vec2u(pixel%params.stride,pixel/params.stride);
@@ -205,7 +207,7 @@ fn project(id:vec3u,recycle:bool){
     if(recycle){
       // Replace the field with T(direct + previous / pi). Adding the
       // previous field to the output would count the first bounce twice.
-      let other=links[n*n*n*(params.count+1)+i*params.count+j];
+      let other=links[n*n*n*(params.count+1)+slot];
       let xyz=vec3u(other%n,(other/n)%n,other/(n*n));
       incoming+=textureLoad(raw,xyz,0).rgb/3.14159265;
     }
@@ -277,8 +279,8 @@ export class SurfaceLinks {
       b.unmap()
       return b
     }
-    // One entry per ray, then one connectivity mask per probe. Multi-bounce
-    // adds a parallel table of probe addresses after the masks.
+    // Ray-major layout: one contiguous probe grid per direction, then one
+    // connectivity mask per probe. Recycled addresses use the same order.
     const settings = new Uint32Array([n, count, 0, width, Number(this.canRecycle), 0, 0, 0])
     new Float32Array(settings.buffer)[2] = scene.extent / n
     const params = buffer(settings, GPUBufferUsage.UNIFORM | GPUBufferUsage.COPY_DST)

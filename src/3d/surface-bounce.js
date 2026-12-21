@@ -49,9 +49,21 @@ fn connect(@builtin(global_invocation_id) id:vec3u) {
   let i=id.x+id.y*16384u;
   let index=i/params.count;
   if(index>=update.total){return;}
-  let hit=shoot(index,f32(i%params.count),f32(params.count),0.);
+  // Rotate the short Game spiral in lightmap space. Adjacent bilinear
+  // taps sample different angles even on a flat wall. The pattern stays
+  // fixed across frames and independent of sorting and camera motion.
+  var phase=0.;
+  if(params.count==16u){
+    let pixel=receivers[3*index+2]&0xfffffu;
+    let x=f32(pixel%params.stride);
+    let y=f32(pixel/params.stride);
+    // Interleaved gradient noise (Jimenez).
+    phase=6.2831853*fract(52.982*fract(.06711056*x+.00583715*y));
+  }
+  let hit=shoot(index,f32(i%params.count),f32(params.count),phase);
   // Zero reflectance carries no radiance. Reserve 1 for sky.
-  links[i]=select(select(hit.packed,0u,hit.packed<0x100000u),1u,isSky(hit));
+  // Adjacent receivers read adjacent words during each refresh iteration.
+  links[index+update.total*(i%params.count)]=select(select(hit.packed,0u,hit.packed<0x100000u),1u,isSky(hit));
   if(hit.packed!=0u){markSource(index,hit);}
 }
 
@@ -115,7 +127,7 @@ fn refresh(@builtin(workgroup_id) block:vec3u,@builtin(local_invocation_index) l
     if(update.reset==2u){limit=0u;}
   }
   for(var j=0u;j<limit;j++){
-    let hit=links[select(i*params.count+j,i+update.total*(j+1),compacted)];
+    let hit=links[i+update.total*(j+u32(compacted))];
     if(!compacted && hit==1u){sky+=1.;continue;}
     if(!compacted && (hit==0u||update.reset==2u)){continue;}
     let texel=hit&0xfffffu;

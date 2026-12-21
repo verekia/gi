@@ -46,6 +46,27 @@ In the Citadel, the renderer injects both groups in one dispatch. The cone pass 
 
 Start `bun dev` and compare the [control](https://gi.dev/citadel/?solver=surface&visibility=grid&mode=game) with [compact GI](https://gi.dev/citadel/?solver=surface&visibility=grid&mode=game&compact=on), [clearance shadows](https://gi.dev/citadel/?solver=surface&visibility=grid&mode=game&clearance=on) or [both](https://gi.dev/citadel/?solver=surface&visibility=grid&mode=game&compact=on&clearance=on). Choose **Compact GI** and **Clearance shadows** independently in **Compare methods** or the sidebar. Compact GI is specific to the Citadel. Clearance shadows works in every scene. Compact GI uses a fixed ray budget. Switching back to Surface cache restores the regular quality selector. The comparison table uses the three standard views and 2,048 samples per pixel. The six-view research test below has a separate reference budget.
 
+### Faster relighting and better ray coverage
+
+**Culling lamps before shadow tests.** A floor can ignore lights below it. On the Citadel, [the cluster pass](shadows.js) builds two masks for each of 64 slices along each axis. Every cluster shares these masks. An axis-aligned receiver intersects its cluster list with the mask for its slice and facing direction. A lamp within the slice stays in both lists. Slopes keep the full cluster list. The original distance, cosine and shadow tests still decide the contribution. This costs 12 KiB for 256 lamps. The GPU test checks all 98,304 decisions, including lights exactly on boundaries. This is a separable version of the normal-based light rejection in [Clustered Deferred and Forward Shading](https://diglib.eg.org/bitstream/handle/10.2312/EGGH.HPG12.087-096/087-096.pdf?sequence=1#page=6).
+
+**Spreading the ray directions.** Previously, neighboring samples on the same wall traced identical spirals. If the spiral missed a bright patch, several samples could all miss it. Game Surface cache now rotates its 16 rays per receiver with Jorge Jimenez’s interleaved gradient noise in lightmap coordinates. The pattern stays fixed as the camera moves. This uses the intuition behind [dithered sampling](https://www.iliyan.com/publications/DitheredSampling/), with the lightmap’s bilinear filter combining the samples. Compact GI retains its existing rotation and selection rule.
+
+In the three standard views, Surface cache bounce error fell from 13.31 to 12.31. Lamp flicker stayed at 1.41 and camera flicker went from 7.27 to 7.25. Direct leak stayed at 18.30. At 2,048 reference samples per pixel, the average RGB SSIM × 100 rose from 86.76 to 86.85. Stairs and terraces improved. Arches slipped from 84.83 to 84.80. In a separate six-view check at 192 samples per pixel, average bounce error fell from 12.79 to 11.89. The overhead view lost 0.09 SSIM points. The sampler helps on average and has no per-frame randomness.
+
+**Memory order.** Surface cache and Surface links now store the first ray of every receiver together, then the second ray of every receiver, and so on. Threads that refresh neighboring receivers read nearby words. Surface links applies the same order to its second-bounce addresses in both procedural and imported scenes. This is most useful when several bounces reread the table.
+
+**Paired measurements.** Same headless Chrome 159, Apple M3, 128 moving lamps, Citadel at 1280 × 720. Compare against [7d173d7](https://github.com/verekia/gi/commit/7d173d7). Each variant ran once in each order with six warmups and 35 timed frames. Times below are ranges of run medians in milliseconds. A single timer tick here is about 0.066 ms. These comparisons are separate from the dialog’s four runs.
+
+| Workload                                          | GPU stage | Before |     After | Frame before | Frame after |
+| ------------------------------------------------- | --------- | -----: | --------: | -----------: | ----------: |
+| Surface cache, Shared grid                        | Lamps     |   0.92 |      0.85 |         1.38 |        1.38 |
+| Compact GI, Clearance                             | Lamps     |   0.85 | 0.79–0.85 |         1.38 |        1.31 |
+| Surface links, Quality, four bounces, Shared grid | GI        |   1.38 |      1.18 |    2.62–2.69 |        2.42 |
+| Surface cache, Unshadowed                         | Lamps     |   0.39 |      0.33 |         0.92 |        0.85 |
+
+**Experiments we set aside.** On this scene, Compact GI’s 69,078 receivers averaged 15.05 reflecting hits out of 32 candidates, yet only 10.13 fit on average after the per-receiver cap of 15. A prototype paired opposite halves of the receiver list. Each pair wrote from opposite ends of a shared 30-hit budget. Each side could borrow unused slots from the other. In a 128-sample arches test, bounce error fell from 13.35 to 13.19, but GI time rose from about 0.13 to 0.20 ms, close to storing all 32 rays. Reducing the pair to 22 hits made error worse at 13.76. A future test could sort the pairs by predicted sky visibility before tracing. Moving static receivers toward chart interiors also hurt some views. Shifting the first shadow sample away from the receiver improved some stills but increased light leaks. None of these changes is enabled.
+
 ### Can we spend the same 64 bytes on twice as many directions?
 
 Game normally stores one word for each of 16 directions leaving a point. A ray escaping to the sky costs just as much space as a ray hitting a colored wall. With `compact=on`, [Surface cache](surface-bounce.js) traces 32 directions once at load. Each receiver gets its own fixed rotation. One word records both the sky count and the number of reflecting hits. The remaining 15 words store only reflectors, with neighboring receivers side by side in memory.
@@ -324,7 +345,7 @@ The dialog reports **still-image fidelity** for three Citadel views. We keep the
 | Baked APV      |  88.31 |    87.79 |  83.78 |       87 |
 | Surface links  |  88.15 |    87.41 |  84.24 |       87 |
 | Image sweep    |  85.44 |    85.63 |  81.53 |       84 |
-| Surface cache  |  88.07 |    87.37 |  84.83 |       87 |
+| Surface cache  |  88.19 |    87.56 |  84.80 |       87 |
 | Compact GI     |  88.25 |    87.72 |  85.36 |       87 |
 
 Each entry is 100 times the [structural similarity index](https://ece.uwaterloo.ca/~z70wang/publications/ssim.pdf) averaged over the three displayed RGB channels. [The implementation](../../tests/ssim.js) uses all complete 11 × 11 Gaussian windows with σ = 1.5, K1 = 0.01 and K2 = 0.03 after tone mapping. We average the three views equally and round to the nearest point. Identical images score 100. The score describes similarity, so 80 points does not mean that 80% of the light is physically correct.
@@ -469,13 +490,13 @@ The performance test uses the Citadel with 128 lamps, 1280 × 720, Game, 32³, o
 - **Sun** measures updates of the directional shadow map. **Draw** spans the main geometry pass through final composition, including any per-pixel lighting, preview, screen-space AO, bloom and god rays.
 - **Frame** spans the earliest GPU start to the latest finish across all recorded passes. It includes drawing, post-processing and any sun map update. It excludes CPU setup, network time and display synchronization. The live overlay samples at most once every 350 ms during animation. **Cached** means that stage did no work on the sampled frame.
 
-[Frame timing](frame-timing.js) merges overlapping intervals within a stage. Each update median skips cache hits and keeps measured zeros. A null result means there was no pass in that category. The benchmark reports first-frame costs separately. The comparison tables retain the original measurements. New runs use the full timestamp envelope even when GPU passes finish out of submission order.
+[Frame timing](frame-timing.js) merges overlapping intervals within a stage. Each update median skips cache hits and keeps measured zeros. A null result means there was no pass in that category. The benchmark reports first-frame costs separately. The comparison tables use the full timestamp envelope even when GPU passes finish out of submission order.
 
-We use WebGPU pass timestamps in Chrome on Apple M3. Categories can overlap each other and drawing, so adding them does not give the frame time. Each column reports its own median across four run medians. Each run uses six warmup frames and 13 timed frames. Hover over a timing for the range. Allow for timestamp precision (about 0.066 ms here) and changes in GPU load. Older tables used different lamp settings and timing conditions.
+We use WebGPU pass timestamps in headless Chrome 159 on Apple M3 with the Metal adapter. Categories can overlap each other and drawing, so adding them does not give the frame time. Each column reports its own median across four run medians. Each run uses six warmup frames and 13 timed frames. Hover over, focus or tap a GI or lamp timing to see the full frame time and ranges for both measurements. Allow for timestamp precision (about 0.066 ms here) and changes in GPU load. Older tables used different lamp settings and timing conditions.
 
-The lamp fidelity score compares direct light only. Both the test render and the reference disable bounce. We use the same fixed 128 lamps, three 192 × 144 views, RGB SSIM and 2,048 samples per pixel as the GI score. Compare scores within each table. Clearance shadows scored 90.51 on stairs, 89.37 on terraces and 85.83 on arches, averaging 89 when rounded. With Sweep RC, the lamp pass took 0.85 ms and the frame took 2.42 ms. Compact GI used 0.13 ms for bounce and 1.38 ms for the frame with Shared grid. Its bounce error was 11.50, lamp flicker was 1.40 and camera flicker was 7.23.
+The lamp fidelity score compares direct light only. Both the test render and the reference disable bounce. We use the same fixed 128 lamps, three 192 × 144 views, RGB SSIM and 2,048 samples per pixel as the GI score. Compare scores within each table. Clearance shadows scored 90.51 on stairs, 89.37 on terraces and 85.83 on arches, averaging 89 when rounded. With Sweep RC, the lamp pass took 0.79 ms and the frame took 2.36 ms. Compact GI used 0.13 ms for bounce and 1.38 ms for the frame with Shared grid. Its bounce error was 11.50, lamp flicker was 1.40 and camera flicker was 7.23.
 
-Run `bun run test:gpu` and open `http://127.0.0.1:4173/tests/` in a browser with GPU timestamps. Run one measurement at a time with breaks between runs. Rotate GI by 0, 5, 2 and 7 and lamps by 2, 0, 3 and 1.
+Run `bun run test:gpu` and open `http://127.0.0.1:4173/tests/` in a browser with GPU timestamps. Run one measurement at a time with breaks between runs. Rotate GI by 0, 2, 4 and 6 and lamps by 0, 1, 2 and 3. The [headless runner](../../scripts/headless.mjs) also accepts these offsets with the gi and lamps commands.
 
 ```js
 const { benchmarkHybrid, lampMethods } = await import('./benchmark3d.js')

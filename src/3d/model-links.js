@@ -81,13 +81,15 @@ fn traceModel(@builtin(global_invocation_id) id:vec3u){
   let point=p+d*hit.t;
   let index=address(point,normal);
   if(index==0xffffffffu){return;}
-  links[i]=(color.r<<28)|(color.g<<24)|(color.b<<20)|index;
+  // The relight pass reads the same ray number across adjacent probes.
+  let slot=probe+(i%params.count)*n*n*n;
+  links[slot]=(color.r<<28)|(color.g<<24)|(color.b<<20)|index;
   if(params.recycle!=0){
     let a=abs(normal);
     let axis=select(select(2u,1u,a.y>=a.z),0u,a.x>=max(a.y,a.z));
     let face=axis*2+u32(normal[axis]<0.);
     let q=vec3u(clamp(point/params.scale+.6*normal,vec3f(0),vec3f(f32(n-1))));
-    links[n*n*n*(params.count+1)+i]=q.x+n*(q.y+n*(q.z+n*face));
+    links[n*n*n*(params.count+1)+slot]=q.x+n*(q.y+n*(q.z+n*face));
   }
 }
 

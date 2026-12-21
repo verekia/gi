@@ -7,6 +7,7 @@ import { buildMeshClearance } from './clearance.js'
 import { clearanceSize, modelShadowSize, modelClearanceSize } from './lamp-shadows.js'
 import { orbitRadius } from './citadel.js'
 
+const facingSlices = 64
 const columns = 96
 const outdoorColumns = 48
 // Six adjacent views per light. The depth pass and lookup use identical
@@ -14,6 +15,8 @@ const outdoorColumns = 48
 export const shadowProjection = `
 const near = 0.08;
 const side = 16u;
+const clusters = side*side*side;
+const slices = ${facingSlices}u;
 const words = ${maxLights / 32}u;
 struct Block { masks:array<u32,words> }
 fn local(p:vec3f, axis:u32) -> vec3f {
@@ -61,6 +64,27 @@ fn cluster(@builtin(global_invocation_id) id:vec3u) {
   let p=(vec3f(id)+.5)*width;
   let index=id.x+side*(id.y+side*id.z);
   let count=u32(lamps.info.x);
+  // A plane perpendicular to one axis can reject a lamp behind it.
+  // Share these masks across all clusters with the same slice depth.
+  // Both signs include the entire slice to keep the boundary conservative.
+  if(arrayLength(&blocks)>clusters && index<3*slices){
+    let axis=index/slices;
+    let step=lamps.info.y/f32(slices);
+    let lo=f32(index%slices)*step-.0001;
+    let hi=lo+step+.0002;
+    for(var j=0u;j<(count+31)/32;j++){
+      var front=0u;
+      var back=0u;
+      for(var i=j*32;i<min(count,(j+1)*32);i++){
+        let d=lamps.items[i].sphere[axis];
+        let bit=1u<<(i%32);
+        if(d>lo){front|=bit;}
+        if(d<hi){back|=bit;}
+      }
+      blocks[clusters+2*index].masks[j]=front;
+      blocks[clusters+2*index+1].masks[j]=back;
+    }
+  }
   for(var j=0u;j<words;j++){
     // Citadel evaluates the unranked group separately with cone fill.
     // Elsewhere we shade both groups together in the material.
@@ -205,9 +229,19 @@ const surfaceLighting = `
 fn surfaceLight(p:vec3f,n:vec3f,contact:vec3f) -> vec3f {
   let id=vec3u(clamp(p*(f32(side)/sources.info.y),vec3f(0),vec3f(f32(side-1))));
   let block=id.x+side*(id.y+side*id.z);
+  // Never round a sloped normal to a major axis. The original light
+  // list is conservative for arbitrary normals and out-of-bounds points.
+  var slab=block;
+  if(arrayLength(&blocks)>clusters && all(n.yzx*n.zxy==vec3f(0))){
+    let axis=select(select(2u,1u,n.y!=0.),0u,n.x!=0.);
+    if(p[axis]>=0. && p[axis]<=sources.info.y){
+      let slice=min(slices-1,u32(p[axis]*(f32(slices)/sources.info.y)));
+      slab=clusters+2*(axis*slices+slice)+u32(n[axis]<0.);
+    }
+  }
   var sum=vec3f(0);
   for(var j=0u;j<(u32(sources.info.x)+31)/32;j++){
-    var mask=blocks[block].masks[j];
+    var mask=blocks[block].masks[j]&blocks[slab].masks[j];
     while(mask!=0){
       let i=j*32+countTrailingZeros(mask);
       mask&=mask-1;
@@ -544,7 +578,9 @@ export class Shadows {
     this.shared = sources.direct.shared
     this.blockerSize = sources.direct.blockerSize
     this.cacheLayout = sources.cacheLayout
-    this.blocks = device.createBuffer({ size: (16 ** 3 * maxLights) / 8, usage: GPUBufferUsage.STORAGE })
+    // The many-lamp static cache pays 12 KiB for six lists per slice.
+    const extra = this.city && !scene.motion ? 6 * facingSlices : 0
+    this.blocks = device.createBuffer({ size: ((16 ** 3 + extra) * maxLights) / 8, usage: GPUBufferUsage.STORAGE })
     this.clusterGroup = device.createBindGroup({
       layout: pipelines.cluster.getBindGroupLayout(0),
       entries: [

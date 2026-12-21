@@ -1,7 +1,9 @@
 import { test } from 'node:test'
 import assert from 'node:assert/strict'
 import { FrameTiming, queriesPerFrame, updateMedian } from '../src/3d/frame-timing.js'
-import { citadelBenchmarks, lampBenchmarks } from '../src/3d/SolverComparison'
+import { createElement } from 'react'
+import { renderToStaticMarkup } from 'react-dom/server'
+import { SolverComparison, citadelBenchmarks, lampBenchmarks } from '../src/3d/SolverComparison'
 import { lampMethods } from './benchmark3d.js'
 
 test('Independent timestamps count overlapping passes once within each category', () => {
@@ -65,4 +67,18 @@ test('Median update time excludes cache hits but keeps measured zeros', () => {
   const frames = [null, null, null, 2, 0, 4].map(gi => ({ gi }))
   assert.equal(updateMedian(frames, 'gi'), 2)
   assert.equal(updateMedian(frames.slice(0, 2), 'gi'), null)
+})
+
+test('Full frame timings stay in tooltips, including cached APV', () => {
+  const html = renderToStaticMarkup(createElement(SolverComparison))
+  assert.doesNotMatch(html, /<th[^>]*>Frame<|class="metric frame"/)
+  const rows = [
+    ...Object.entries(citadelBenchmarks).map(([id, row]) => ['gi', id, row]),
+    ...lampBenchmarks.map(row => ['lamps', row.id, row]),
+  ]
+  for (const [topic, id, row] of rows) {
+    const tip = 'timing-' + topic + '-' + id
+    assert.ok(html.includes('aria-describedby="' + tip + '"'))
+    assert.ok(html.includes('id="' + tip + '"><strong>Full frame ' + row.ms.toFixed(2) + ' ms</strong>'))
+  }
 })

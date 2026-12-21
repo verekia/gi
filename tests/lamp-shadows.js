@@ -2,7 +2,7 @@ import { lightingPlan } from '../src/3d/lamp-shadows.js'
 import { bindLighting, createTransport, transportSettings, encodeLighting } from '../src/3d/lighting.js'
 import { Renderer, camera } from '../src/3d/render.js'
 import { buildScene } from '../src/3d/scene.js'
-import { LightPass } from '../src/3d/lights.js'
+import { LightPass, maxLights } from '../src/3d/lights.js'
 import { imageKernels } from '../src/3d/image-sweep.js'
 
 // With bounce, sky, AO and sunlight off, changing GI solver should leave
@@ -174,6 +174,7 @@ export async function checkLampShadows(device, kernels, check) {
       const solver = createTransport(device, renderer, kernels, imageK, n, transportSettings(plan, n))
       bindLighting(renderer, emit, city, solver, plan, kernels)
       const encoder = device.createCommandEncoder()
+      if (method === 'cones') await checkFacingMasks(device, renderer, emit, check)
       const stages = []
       encodeLighting(renderer, encoder, solver, pair, cityView, false, 0, {
         pass(stage) {
@@ -239,5 +240,58 @@ export async function checkLampShadows(device, kernels, check) {
     emit.dispose()
   } finally {
     canvas.remove()
+  }
+}
+
+// Read the actual cluster pass. Exercise both sides of every plane,
+// including lamps at slice boundaries and across all eight mask words.
+async function checkFacingMasks(device, renderer, emit, check) {
+  const pipeline = renderer.shadowPipelines.cluster
+  const size = renderer.shadows.blocks.size
+  const stride = maxLights / 32
+  const offset = 16 ** 3 * stride * 4
+  const slices = (size - offset) / (6 * stride * 4)
+  check('Facing lists share a single depth axis per orientation', slices === 64)
+  const blocks = device.createBuffer({ size, usage: GPUBufferUsage.STORAGE | GPUBufferUsage.COPY_SRC })
+  const staging = device.createBuffer({ size: size - offset, usage: GPUBufferUsage.COPY_DST | GPUBufferUsage.MAP_READ })
+  try {
+    const width = emit.extent / slices
+    const lamps = Array.from({ length: maxLights }, (_, i) => ({
+      position: [1, 17, 43].map(step => (((i * step) % slices) + Math.floor(i / slices) * 0.25) * width),
+      color: [1, 1, 1],
+      radius: 1,
+    }))
+    emit.upload(lamps)
+    const enc = device.createCommandEncoder()
+    const pass = enc.beginComputePass()
+    pass.setPipeline(pipeline)
+    pass.setBindGroup(
+      0,
+      device.createBindGroup({
+        layout: pipeline.getBindGroupLayout(0),
+        entries: [emit.lights, blocks].map((buffer, binding) => ({ binding, resource: { buffer } })),
+      }),
+    )
+    pass.dispatchWorkgroups(4, 4, 4)
+    pass.end()
+    enc.copyBufferToBuffer(blocks, offset, staging, 0, size - offset)
+    device.queue.submit([enc.finish()])
+    await staging.mapAsync(GPUMapMode.READ)
+    const masks = new Uint32Array(staging.getMappedRange())
+    let mismatches = 0
+    for (let k = 0; k < 3 * slices; k++) {
+      const lo = (k % slices) * width
+      for (const [i, lamp] of lamps.entries()) {
+        const x = lamp.position[Math.floor(k / slices)]
+        const word = 2 * k * stride + (i >> 5)
+        const bit = 1 << (i % 32)
+        if (Boolean(masks[word] & bit) !== x >= lo) mismatches++
+        if (Boolean(masks[word + stride] & bit) !== x <= lo + width) mismatches++
+      }
+    }
+    check('Facing masks reject only lamps strictly behind each slice', mismatches === 0)
+  } finally {
+    staging.destroy()
+    blocks.destroy()
   }
 }

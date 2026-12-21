@@ -73,23 +73,23 @@ export const giMethods = [
 // Citadel, Game, shared grid, 128 lamps. Each row uses the same direct pass.
 // Ranges cover four run medians, rotating the starting solver each time.
 export const citadelBenchmarks = {
-  sweep: { gi: 1.11, giRange: [1.11, 1.11], ms: 2.42, range: [2.42, 2.42], ram: 12.78, vram: 35.32 },
-  cones: { gi: 0.33, giRange: [0.33, 0.33], ms: 1.64, range: [1.64, 1.64], ram: 12.78, vram: 29.61 },
-  sh: { gi: 0.2, giRange: [0.2, 0.26], ms: 1.44, range: [1.44, 1.97], ram: 12.78, vram: 27.34 },
+  sweep: { gi: 1.18, giRange: [1.11, 1.18], ms: 2.42, range: [2.42, 2.42], ram: 12.78, vram: 35.34 },
+  cones: { gi: 0.36, giRange: [0.33, 0.39], ms: 1.64, range: [1.64, 1.64], ram: 12.78, vram: 29.62 },
+  sh: { gi: 0.2, giRange: [0.2, 0.2], ms: 1.44, range: [1.44, 1.44], ram: 12.78, vram: 27.35 },
   apv: {
     gi: null,
     giRange: undefined,
     ms: 0.52,
     range: [0.52, 0.72],
     ram: 12.78,
-    vram: 24.03,
-    firstFrame: 1.54,
+    vram: 24.04,
+    firstFrame: 1.57,
     download: 159276,
   },
-  links: { gi: 0.13, giRange: [0.13, 0.13], ms: 1.44, range: [1.44, 1.44], ram: 12.78, vram: 29.95 },
-  image: { gi: 1.64, giRange: [1.57, 1.7], ms: 2.82, range: [2.82, 2.82], ram: 6.8, vram: 25.1 },
-  surface: { gi: 0.13, giRange: [0.13, 0.13], ms: 1.38, range: [1.38, 1.38], ram: 12.78, vram: 29.1 },
-  compact: { gi: 0.13, giRange: [0.13, 0.13], ms: 1.38, range: [1.38, 1.44], ram: 12.78, vram: 29.1 },
+  links: { gi: 0.13, giRange: [0.13, 0.13], ms: 1.38, range: [1.38, 1.38], ram: 12.78, vram: 29.96 },
+  image: { gi: 1.57, giRange: [1.57, 1.84], ms: 2.82, range: [2.82, 3.21], ram: 6.8, vram: 25.11 },
+  surface: { gi: 0.13, giRange: [0.13, 0.13], ms: 1.38, range: [1.38, 1.38], ram: 12.78, vram: 29.11 },
+  compact: { gi: 0.13, giRange: [0.13, 0.13], ms: 1.38, range: [1.38, 1.38], ram: 12.78, vram: 29.11 },
 } as const
 
 // Sweep RC for timing. Direct-only RGB SSIM with bounce disabled.
@@ -99,28 +99,28 @@ export const lampBenchmarks = [
     name: lampNames.mesh,
     description: 'Each lamp gets a shadow map. Fine detail costs more as you add lamps.',
     views: [90.26, 89.02, 85.35],
-    lamps: 4.13,
-    lampRange: [4.13, 4.65],
-    ms: 4.52,
-    range: [4.52, 5.11],
+    lamps: 3.93,
+    lampRange: [3.87, 4.65],
+    ms: 4.33,
+    range: [4.26, 5.05],
   },
   {
     id: 'budget',
     name: lampNames.budget,
     description: 'The top 64 lamps get maps in this test. The rest use cones in Citadel and grid shadows elsewhere.',
     views: [88.87, 83, 81.88],
-    lamps: 2.42,
-    lampRange: [2.42, 2.42],
-    ms: 3.15,
-    range: [3.15, 3.15],
+    lamps: 2.29,
+    lampRange: [2.29, 2.36],
+    ms: 3.08,
+    range: [3.08, 3.08],
   },
   {
     id: 'grid',
     name: lampNames.grid,
     description: 'All lamps check the same 192³ grid. Thin walls can leak light.',
     views: [88.67, 87.86, 85.18],
-    lamps: 0.92,
-    lampRange: [0.85, 0.92],
+    lamps: 0.85,
+    lampRange: [0.85, 0.85],
     ms: 2.42,
     range: [2.42, 2.42],
   },
@@ -129,18 +129,18 @@ export const lampBenchmarks = [
     name: lampNames.clearance,
     description: 'Stores distance to surfaces in a grid. Catches thinner blockers but can shimmer as the camera moves.',
     views: [90.51, 89.37, 85.83],
-    lamps: 0.85,
-    lampRange: [0.85, 0.85],
-    ms: 2.42,
-    range: [2.42, 2.56],
+    lamps: 0.79,
+    lampRange: [0.79, 0.85],
+    ms: 2.36,
+    range: [2.36, 2.36],
   },
   {
     id: 'off',
     name: lampNames.off,
     description: 'Lamps light surfaces through walls. Useful for checking how much shadows cost.',
     views: [72.1, 72.08, 71.17],
-    lamps: 0.39,
-    lampRange: [0.39, 0.39],
+    lamps: 0.33,
+    lampRange: [0.33, 0.33],
     ms: 1.9,
     range: [1.9, 1.9],
   },
@@ -155,7 +155,7 @@ const fidelity: Record<(typeof giMethods)[number]['id'], [number, number, number
   apv: [88.31, 87.79, 83.78],
   links: [88.15, 87.41, 84.24],
   image: [85.44, 85.63, 81.53],
-  surface: [88.07, 87.37, 84.83],
+  surface: [88.19, 87.56, 84.8],
   compact: [88.25, 87.72, 85.36],
 }
 
@@ -174,40 +174,75 @@ function Fidelity({ views }: { views: readonly [number, number, number] }) {
 const limits = {
   gi: { name: 'GI time', low: 0.5, medium: 1.5, unit: 'ms' },
   lamps: { name: 'Lamp time', low: 0.5, medium: 1.5, unit: 'ms' },
-  frame: { name: 'Frame', low: 2, medium: 4, unit: 'ms' },
-  ram: { name: 'RAM', low: 4, medium: 8, unit: 'MiB' },
-  vram: { name: 'VRAM', low: 16, medium: 48, unit: 'MiB' },
+  ram: { name: 'RAM', low: 8, medium: 16, unit: 'MiB' },
+  vram: { name: 'VRAM', low: 26, medium: 30, unit: 'MiB' },
   file: { name: 'GI file', low: 0, medium: 256, unit: 'KiB' },
 } as const
 
-type Topic = keyof typeof limits
+function costRating(value: number, { low, medium }: { low: number; medium: number }) {
+  return value <= low ? 'low' : value <= medium ? 'medium' : 'high'
+}
 
-function Metric({
+type TimingRange = readonly [number, number]
+
+function Timing({
+  id,
   topic,
   value,
-  fixed = false,
   range,
+  frame,
+  frameRange,
 }: {
-  topic: Topic
-  value: number
-  fixed?: boolean
-  range?: readonly [number, number]
+  id: string
+  topic: 'gi' | 'lamps'
+  value: number | null
+  range?: TimingRange
+  frame: number
+  frameRange: TimingRange
 }) {
-  const { name, low, medium, unit } = limits[topic]
-  const cost = value <= low ? 'low' : value <= medium ? 'medium' : 'high'
+  const { name } = limits[topic]
+  const cost = value === null ? undefined : costRating(value, limits[topic])
+  const tip = `timing-${topic}-${id}`
+  const spread = ([min, max]: TimingRange) =>
+    min === max ? `${min.toFixed(2)} ms` : `${min.toFixed(2)}–${max.toFixed(2)} ms`
+  return (
+    <td className={'metric ' + topic}>
+      <span className="metric-label">{name}</span>
+      <button
+        type="button"
+        className="timing"
+        aria-label={name + (value === null ? ' cached' : ' ' + value.toFixed(2) + ' ms')}
+        aria-describedby={tip}
+        onClick={event => event.currentTarget.focus({ preventScroll: true })}
+      >
+        {value === null ? (
+          <span className="amount cached">Cached*</span>
+        ) : (
+          <span className="amount" data-cost={cost}>
+            {value.toFixed(2)} <small>ms</small>
+          </span>
+        )}
+        <span role="tooltip" id={tip}>
+          <strong>Full frame {frame.toFixed(2)} ms</strong>
+          <span>Frame range {spread(frameRange)}</span>
+          <span>{range ? `${name} range ${spread(range)}` : `First frame ${citadelBenchmarks.apv.firstFrame} ms`}</span>
+        </span>
+      </button>
+    </td>
+  )
+}
+
+function Metric({ topic, value }: { topic: 'ram' | 'vram' | 'file'; value: number }) {
+  const { name, unit } = limits[topic]
+  const cost = costRating(value, limits[topic])
   return (
     <td className={'metric ' + topic}>
       <span className="metric-label">{name}</span>
       {topic === 'file' && value === 0 ? (
         <i className="amount" data-icon="slash" role="img" aria-label="No GI file" title="No GI file" />
       ) : (
-        <span
-          className="amount"
-          data-cost={cost}
-          title={range ? `Run medians ranged from ${range[0]} to ${range[1]} ms` : cost + ' cost'}
-        >
+        <span className="amount" data-cost={cost} title={cost + ' cost'}>
           {topic === 'file' ? Math.round(value) : value.toFixed(2)} <small>{unit}</small>
-          {fixed && <sup>*</sup>}
         </span>
       )}
     </td>
@@ -246,7 +281,7 @@ const errors: Record<(typeof giMethods)[number]['id'], [number, number | null, n
   apv: [16.07, null, 7.34],
   links: [13.12, 1.4, 7.42],
   image: [41.67, 1.41, 7.82],
-  surface: [13.31, 1.41, 7.27],
+  surface: [12.31, 1.41, 7.25],
   compact: [11.5, 1.4, 7.23],
 }
 
@@ -302,9 +337,8 @@ function LampComparison() {
     <section aria-labelledby="lamp-comparison">
       <h3 id="lamp-comparison">Direct lamp lighting</h3>
       <p>
-        <strong>Lamp time</strong> covers finding nearby lamps, testing shadows and lighting surfaces. Frame time
-        includes Sweep RC. Fidelity compares direct light alone with path tracing. Select a method to keep your current
-        GI and change lamp shadows.
+        <strong>Lamp time</strong> covers finding nearby lamps, testing shadows and lighting surfaces. The full frame
+        includes Sweep RC. Fidelity compares direct light alone with path tracing.
       </p>
       <table aria-labelledby="lamp-comparison">
         <thead>
@@ -315,9 +349,6 @@ function LampComparison() {
             </th>
             <th scope="col" className="metric">
               Lamp time
-            </th>
-            <th scope="col" className="metric">
-              Frame
             </th>
             <th scope="col">How shadows work</th>
           </tr>
@@ -331,8 +362,7 @@ function LampComparison() {
                 </button>
               </th>
               <Fidelity views={views} />
-              <Metric topic="lamps" value={lamps} range={lampRange} />
-              <Metric topic="frame" value={ms} range={range} />
+              <Timing id={id} topic="lamps" value={lamps} range={lampRange} frame={ms} frameRange={range} />
               <td className="explanation">{description}</td>
             </tr>
           ))}
@@ -366,8 +396,8 @@ export function SolverComparison() {
         <strong>Fidelity</strong> compares three still views with path tracing. Higher is closer. Treat a one-point
         difference as a tie.
         <br />
-        <strong>GI time</strong> covers the bounce update. Frame time also includes Shared grid lamp shadows, drawing
-        and post-processing. Pick a GI method to keep your lamp settings.
+        <strong>GI time</strong> covers the bounce update. Hover over or tap a timing for the full frame, including
+        Shared grid lamp shadows, drawing and post-processing.
       </p>
       <table aria-labelledby="gi-comparison">
         <caption>
@@ -382,9 +412,6 @@ export function SolverComparison() {
             </th>
             <th scope="col" className="metric">
               GI time
-            </th>
-            <th scope="col" className="metric">
-              Frame
             </th>
             <th scope="col" className="metric">
               RAM
@@ -421,15 +448,7 @@ export function SolverComparison() {
                   </button>
                 </th>
                 <Fidelity views={fidelity[solver.id]} />
-                {gi === null ? (
-                  <td className="metric gi">
-                    <span className="metric-label">GI time</span>
-                    <span className="amount cached">Cached</span>
-                  </td>
-                ) : (
-                  <Metric topic="gi" value={gi} range={giRange} />
-                )}
-                <Metric topic="frame" value={ms} range={range} fixed={solver.id === 'apv'} />
+                <Timing id={solver.id} topic="gi" value={gi} range={giRange} frame={ms} frameRange={range} />
                 <Metric topic="ram" value={ram} />
                 <Metric topic="vram" value={vram} />
                 <Metric topic="file" value={solver.id === 'apv' ? citadelBenchmarks.apv.download / 1024 : 0} />
@@ -502,10 +521,10 @@ export function SolverComparison() {
           ))}
         </ul>
         <p>
-          Chrome on Apple M3. Each run measured 13 GPU frames after six warmups, from the first GPU pass through tone
-          mapping. We rotated the order across four runs per table and show the median of the run medians. Hover over a
-          timing for its range. The camera moved in every test. Lamps moved in every test except APV. CPU setup and
-          display time are excluded.
+          Headless Chrome 159 on Apple M3. Each run measured 13 GPU frames after six warmups, from the first GPU pass
+          through tone mapping. We rotated the order across four runs per table and show the median of the run medians.
+          Hover over or tap a timing for its range and full frame time. The camera moved in every test. Lamps moved in
+          every test except APV. CPU setup and display time are excluded.
         </p>
         <p>
           One bounce, Smooth bloom, AO and sun off. Daylight adds a shared shadow map of about 16 MiB. Download sizes

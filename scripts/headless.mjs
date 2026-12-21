@@ -1,0 +1,110 @@
+// Like the APV baker, use the installed Chrome and an external playwright-core.
+// Run one workload per invocation. Never fall back to a visible browser.
+import { execFileSync } from 'node:child_process'
+
+const [command = 'smoke', option] = process.argv.slice(2)
+const mac = process.platform === 'darwin'
+const cool = () =>
+  !mac ||
+  execFileSync(
+    '/usr/bin/osascript',
+    ['-l', 'JavaScript', '-e', 'ObjC.import("Foundation"); $.NSProcessInfo.processInfo.thermalState'],
+    { encoding: 'utf8' },
+  ).trim() === '0'
+if (!cool()) throw Error('Mac thermal state is above nominal. Wait before measuring.')
+
+const { chromium } = await import(process.env.PLAYWRIGHT_CORE ?? 'playwright-core')
+const browser = await chromium.launch({
+  channel: 'chrome',
+  headless: true,
+  chromiumSandbox: true,
+  args: ['--enable-gpu'],
+})
+let interrupted = false
+const guard = setInterval(() => {
+  if (!cool()) {
+    interrupted = true
+    clearInterval(guard)
+    void browser.close()
+  }
+}, 2000)
+try {
+  const page = await browser.newPage()
+  const errors = []
+  page.on('pageerror', error => errors.push(error.message))
+  page.on('console', msg => {
+    if (msg.type() === 'error' || /GPUValidationError|invalid shader/i.test(msg.text())) errors.push(msg.text())
+  })
+  // Serve the same modules as test:gpu without opening a listening port.
+  await page.route('**/*', route => {
+    const { origin, pathname } = new URL(route.request().url())
+    if (origin !== 'http://127.0.0.1') return route.abort()
+    if (pathname === '/tests/') return route.fulfill({ contentType: 'text/html', body: '<title>GI checks</title>' })
+    if (
+      /^\/(tests|src\/3d)\/[a-z0-9-]+\.js$/.test(pathname) ||
+      pathname === '/tests/gpu.html' ||
+      /^\/public\/(scenes|apv)\/[a-z0-9-]+\.(bin|rcz)$/.test(pathname)
+    )
+      return route.fulfill({ path: '.' + pathname })
+    return route.fulfill({ status: 204 })
+  })
+  await page.goto('http://127.0.0.1/tests/')
+  const gpu = await page.evaluate(async () => {
+    const adapter = await navigator.gpu?.requestAdapter({ powerPreference: 'high-performance' })
+    if (!adapter) throw Error('No WebGPU adapter in headless Chrome')
+    const { vendor, architecture, isFallbackAdapter } = adapter.info
+    return { vendor, architecture, isFallbackAdapter, timestamps: adapter.features.has('timestamp-query') }
+  })
+  console.log({ chrome: browser.version(), ...gpu })
+  if (
+    gpu.isFallbackAdapter !== false ||
+    /swiftshader|llvmpipe/i.test(gpu.architecture) ||
+    (mac && gpu.vendor !== 'apple' && !gpu.architecture.startsWith('metal'))
+  )
+    throw Error('Cannot verify a hardware GPU')
+  if (['timing', 'gi', 'lamps'].includes(command) && !gpu.timestamps) throw Error('GPU timestamps unavailable')
+  if (command === 'smoke') {
+    await page.goto('http://127.0.0.1/tests/gpu.html')
+    await page.waitForFunction(() => /FAIL|Done/.test(document.querySelector('#log').textContent))
+    const log = await page.locator('#log').textContent()
+    if (!log.includes('PASS 3D GPU validation') || log.includes('FAIL')) throw Error(log.slice(-1000))
+    console.log(log.match(/PASS /g).length, 'GPU checks passed')
+  } else {
+    const result = await page.evaluate(
+      async ({ job, arg }) => {
+        if (job === 'imported' && ['sponza', 'bistro'].includes(arg)) {
+          const tests = await import('./imported.js')
+          return tests.checkImported(arg)
+        }
+        const b = await import('./benchmark3d.js')
+        if (job === 'timing') {
+          const methods = [
+            { solver: 'surface' },
+            { solver: 'compact', visibility: 'clearance' },
+            { solver: 'links', mode: 'quality', reflections: 4 },
+            { solver: 'surface', visibility: 'off' },
+          ]
+          return b.benchmarkHybrid(128, 35, 1280, 158, arg === 'reverse' ? methods.toReversed() : methods)
+        }
+        if (job === 'gi' || job === 'lamps') {
+          const { giIds } = await import('../src/3d/methods.js')
+          const list = job === 'gi' ? giIds.map(solver => ({ solver })) : b.lampMethods
+          const rotate = Number(arg ?? 0) % list.length
+          return b.benchmarkHybrid(128, 13, 1280, 158, [...list.slice(rotate), ...list.slice(0, rotate)])
+        }
+        const q = await import('./quality3d.js')
+        if (job === 'fidelity') return q.fidelityView(arg)
+        if (job === 'lighting') return q.lightingView(arg)
+        if (job === 'motion') return q.motionView(arg)
+        throw Error('Choose smoke, imported, timing, gi, lamps, fidelity, lighting or motion')
+      },
+      { job: command, arg: option },
+    )
+    console.log(JSON.stringify(result))
+  }
+  if (errors.length) throw Error(errors.join('\n'))
+} finally {
+  clearInterval(guard)
+  await browser.close()
+  if (interrupted) console.error('Stopped because the Mac thermal state rose above nominal.')
+}

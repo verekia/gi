@@ -61,6 +61,20 @@ Next.js exports the Pages Router views as static HTML. Each page loads the rende
 
 ## WebGPU checks
 
+For windowless tests, use Node 25+, Chrome and an external installation of playwright-core. Set `PLAYWRIGHT_CORE` to the absolute path of its `index.mjs` if needed. Run one command at a time from the repository root. Each run serves local files in memory, reports the GPU and closes its own browser. On macOS the runner stops if the thermal state rises above nominal. Compare GPU timings only within a consistent hardware and browser setup.
+
+```sh
+node scripts/headless.mjs smoke
+node scripts/headless.mjs timing
+node scripts/headless.mjs timing reverse
+node scripts/headless.mjs imported sponza
+node scripts/headless.mjs lighting stairs
+```
+
+See the [research notes](src/3d/README.md#faster-relighting-and-better-ray-coverage) for the paired measurements and experimental tradeoffs.
+
+### Interactive checks
+
 Run `bun run test:gpu` and open [the GPU tests](http://127.0.0.1:4173/tests/gpu.html) in a WebGPU browser. Check that the log ends with `PASS 3D GPU validation` and `Done`. For the larger scenes, run the following in the console on that page, one scene at a time.
 
 ```js
