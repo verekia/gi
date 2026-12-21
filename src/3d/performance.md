@@ -107,3 +107,42 @@ Each profile case takes the form `motion[:visibility[:solver[:lampCount]]]`. The
 The profile uses 4× MSAA, SSAO, smooth bloom and visible lamp markers for controlled comparisons. This differs from some scene presets. It collects 25 frames and omits six warm-up frames from the medians. With 19 samples the nearest-rank p95 is the maximum. Repeat runs before judging small changes. A null stage indicates no timed update. GPU timestamps were quantized to about 0.066 ms, and CPU submission times can round to zero.
 
 `setup` includes scene construction and binding after asset loading and pipeline preparation. Later cases can reuse model data. `firstCPU` and `cpu` measure encoding through queue submission. `firstGPU` and `frame` report GPU time. The final canvas hash is captured outside the timed work. Compare hashes with the same browser, adapter, frame count and test harness on both revisions.
+
+## Surface Patches in Alpine river
+
+The [experimental solver](README.md#surface-patches) improves indirect lighting slightly in the tested view, with higher GPU time and setup cost. Alpine river still defaults to Voxel cones.
+
+Five paired runs on Apple M3, Chrome 159, 1280 × 720, Game, Fine, Dusk, 18 lamps and Clearance shadows. Each pair alternated method order. The table gives the median of five run medians and the median of five run p95 values, in GPU milliseconds. Each run discarded 60 warm-up frames and measured the next 300. The benchmark submits frames without waiting for display refresh.
+
+| Camera | Cones frame | Patches frame | Cones p95 | Patches p95 | Cones GI | Patches GI |
+| ------ | ----------: | ------------: | --------: | ----------: | -------: | ---------: |
+| Fixed  |        3.01 |          3.34 |      3.28 |        3.54 |     0.33 |       0.52 |
+| Pan    |        6.16 |          7.86 |      7.27 |        9.24 |     0.46 |       1.57 |
+| Walk   |        5.96 |          7.47 |      7.08 |        9.37 |     0.59 |       1.51 |
+
+The fixed view reused 3,637 active patches. Relighting took 0.20 ms and reconstruction took 0.33 ms. During the pan, allocation took 0.26 ms, tracing and relighting 0.98 ms, and reconstruction 0.33 ms. Full-resolution evaluation is in Draw. GPU timestamps can overlap, so use the measured frame interval to compare methods. A separate pan with zero lamps took 5.77 ms with patches and 4.00 ms with cones. With one lamp the same pan took 5.96 and 4.33 ms.
+
+Patch-specific resources used 45.6 MiB including the static triangle hierarchy. The fixed view took 143 ms to set up and 22.9 ms for its first GPU frame, compared with 7.4 and 6.0 ms for cones. Setup excludes model download and pipeline compilation. No allocations were dropped on the last sampled frame of each paired run. The benchmark reads these counters once per run.
+
+### Indirect light check
+
+At 160 × 90, compare the initial Dusk view at animation time 0.8 with a 128 sample per pixel, one-bounce triangle reference. Subtract each method’s direct-only HDR frame, including a matching zero-bounce reference. Ambient, water compositing, AO and bloom are excluded. Mean absolute error uses linear RGB. SSIM uses a display curve applied to the isolated bounce.
+
+| Solver                         | Mean absolute error ↓ | SSIM ↑ |
+| ------------------------------ | --------------------: | -----: |
+| Voxel cones                    |             0.0002812 | 0.9230 |
+| Live SH probes                 |             0.0003434 | 0.9028 |
+| Surface links                  |             0.0002485 | 0.9325 |
+| Surface Patches                |             0.0002736 | 0.9329 |
+| Patches without spatial filter |             0.0002926 | 0.9235 |
+| Patches with lamp sampling     |             0.0002728 | 0.9363 |
+
+This is a single view with residual reference noise. The optional secondary mode includes additional bounce energy and needs a multi-bounce reference for a fair ranking. Mobile performance and motion artifacts need separate evaluation.
+
+Use the [hardware Chrome runner](../../scripts/headless.mjs) with `PLAYWRIGHT_CORE` set to the absolute path of the installed `playwright-core/index.mjs`. Reverse the case order on alternate runs.
+
+```sh
+node scripts/headless.mjs patches 128
+node scripts/headless.mjs sustained alpine-river fixed:clearance:patches,fixed,pan:clearance:patches,pan,walk:clearance:patches,walk
+node scripts/headless.mjs sustained alpine-river pan:clearance:patches:0,pan:clearance:cones:0,pan:clearance:patches:1,pan:clearance:cones:1
+```

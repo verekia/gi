@@ -679,6 +679,17 @@ console.table(await benchmarkHybrid(128, 17, 1280, 158, methods))
 console.table(await compareProbeReference(64))
 ```
 
+## Surface Patches
+
+Select **Surface Patches** under Global illumination in Alpine river, or open `/alpine-river/?solver=patches`. Choose Dusk to see the moving lamps. The [solver](patches.js) is an experiment inspired by [Unity’s GPC talk](https://www.youtube.com/watch?v=m15_Quyb4hw). It requires the Alpine deferred material buffer and static triangle hierarchy. It leaves direct lighting, the four coverage samples, the character and river passes in place.
+
+1. Pick a visible surface at one pixel per 2 × 2 block. Group receivers by world position, distance cascade and geometric normal. Fast and Fine provide 16,384 and 32,768 slots. Near the camera the cell width is 1/8 scene unit. Fine keeps smaller cells farther away. A randomized priority chooses one origin for each occupied key. Unused keys expire after 12 missed updates.
+2. Trace 1, 2 or 4 new hemisphere rays per patch per update in Game, Quality or Full. Cache up to 16 updates of intersections, albedo and directions. Relight these samples using current sunlight and the selected lamp visibility method. Once the camera settles, the default variant also reuses the active patch list.
+3. Store four spherical harmonic coefficients per color. **Filter patches** applies two five-tap passes guided by depth and surface normals. The final reconstruction weights neighboring patches for each surface and uses its mapped normal. Turning the filter off keeps the final upsampling step.
+4. **Secondary patches** (`patchBounce=on`) lets a visible patch request a receiver at a previous ray hit. Offscreen patches can feed later bounces through the previous frame’s light. **Sample from lamps** (`patchLamps=on`) emits 32 paths per point lamp and samples 16 candidates per patch, with one connection visibility test. A distance weight divides the lamp contribution between the two sampling directions. Both options default off. Use `patchFilter=off` to inspect the unfiltered result.
+
+Small or thin surfaces can miss a receiver. Lighting can change as a surface changes distance level or a new patch fills. The character is outside the static tracing hierarchy. See the [measurements and reproduction commands](performance.md#surface-patches-in-alpine-river).
+
 ## Surface links
 
 Try `/room/?solver=links&sky=0`. Switch **Reflections** between one and four bounces. The red and green walls tint the light that reaches shaded parts of the room. Try the Citadel with 256 lamps to see where the two shadow modes differ.

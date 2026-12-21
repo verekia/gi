@@ -1,3 +1,4 @@
+import { SurfacePatches, patchKernels, patchLighting } from './patches.js'
 import { terrainKey } from './deferred.js'
 import { SurfaceBounce } from './surface-bounce.js'
 import { ImageSweep, imageLighting, imageKernels as compileImage } from './image-sweep.js'
@@ -35,7 +36,7 @@ export function transportSettings(
 // dependent preparation in order because several variants share pipelines.
 export function prepareLighting(renderer, plan, n, options = {}) {
   const { scene, direct, independentFill } = plan
-  const { image, compact, probes, links, surfaceRays } = transportSettings(plan, n, options)
+  const { image, compact, probes, links, surfaceRays, patches } = transportSettings(plan, n, options)
   const imported = plan.imported
   const steps = []
   if (independentFill) {
@@ -69,9 +70,21 @@ export function prepareLighting(renderer, plan, n, options = {}) {
     steps.push(() => renderer.prepareLinks(imported))
   }
   if (scene === 'alpine-river') {
-    const key = terrainKey(image, direct.shared)
+    if (patches && !renderer.patchPipelines?.[direct.shared ? 'grid' : 'mesh']) {
+      steps.push(async () => {
+        renderer.patchPipelines = await patchKernels(renderer.device, direct.shared, renderer.patchPipelines)
+      })
+    }
+    const key = terrainKey(image, direct.shared, patches)
     if (!renderer.materials[key])
-      steps.push(() => renderer.materials.prepareTerrain(key, direct.shared, image ? imageLighting : null))
+      steps.push(() =>
+        renderer.materials.prepareTerrain(
+          key,
+          direct.shared,
+          patches ? patchLighting : image ? imageLighting : null,
+          patches,
+        ),
+      )
   }
   if (steps.length) return runSteps(steps)
 }
@@ -109,6 +122,7 @@ export function updateTransport(current, device, renderer, kernels, imageKernels
 // Scene changes and the benchmarks both use this factory. No preset names
 // or shadow selection enter the individual transport implementations.
 export function createTransport(device, renderer, kernels, imageKernels, n, config) {
+  if (config.patches) return new SurfacePatches(device, renderer.patchPipelines, n, config.order)
   if (config.image) return new ImageSweep(device, imageKernels, n, config.order)
   if (config.probes) return new ProbeVolume(device, renderer.probePipelines, n, config)
   if (config.links)
@@ -152,6 +166,7 @@ export function bindTransport(renderer, scene, volume, sources, preset) {
     }
   }
 
+  if (volume.patches) volume.setScene(scene, renderer)
   if (volume.probes) volume.setScene(scene, renderer.shadows, preset)
   if (volume.links) volume.setScene(scene, renderer.shadows.cache, renderer.shadows)
 }
@@ -187,5 +202,6 @@ export function encodeLighting(renderer, encoder, transport, lights, view, bounc
       moving: !!sources.scene.motion,
     }
   }
-  if (!renderer.image) transport.encodeGPU(encoder, bounce, timing)
+  if (transport.patches) transport.update(bounce, sources)
+  else if (!renderer.image) transport.encodeGPU(encoder, bounce, timing)
 }

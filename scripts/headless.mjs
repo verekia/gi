@@ -62,7 +62,7 @@ try {
     (mac && gpu.vendor !== 'apple' && !gpu.architecture.startsWith('metal'))
   )
     throw Error('Cannot verify a hardware GPU')
-  if (['timing', 'gi', 'lamps', 'shadow-timing', 'profile'].includes(command) && !gpu.timestamps)
+  if (['timing', 'gi', 'lamps', 'shadow-timing', 'profile', 'sustained'].includes(command) && !gpu.timestamps)
     throw Error('GPU timestamps unavailable')
   if (command === 'smoke') {
     await page.goto('http://127.0.0.1/tests/gpu.html')
@@ -78,10 +78,15 @@ try {
           if (job === 'imported-shadows') return tests.checkImportedShadows(arg, offset === '0' ? undefined : offset)
           return tests.checkImported(arg)
         }
+        if (job === 'patches') return (await import('./patches.js')).patchCheck(arg === undefined ? 32 : Number(arg))
         if (job === 'terrain') return (await import('./terrain.js')).checkTerrain()
         const b = await import('./benchmark3d.js')
-        if (job === 'profile')
-          return (await import('./profile.js')).profile(arg, offset === '0' ? ['fixed', 'pan'] : offset.split(','))
+        if (job === 'profile' || job === 'sustained')
+          return (await import('./profile.js')).profile(
+            arg,
+            offset === '0' ? ['fixed', 'pan'] : offset.split(','),
+            job === 'sustained' ? 360 : 25,
+          )
         if (job === 'timing') {
           const methods = [
             { solver: 'surface' },
@@ -93,7 +98,9 @@ try {
         }
         if (job === 'gi' || job === 'lamps') {
           const { giIds } = await import('../src/3d/methods.js')
-          const list = job === 'gi' ? giIds.map(solver => ({ solver })) : b.lampMethods
+          const { supportsGI } = await import('../src/3d/lamp-shadows.js')
+          const list =
+            job === 'gi' ? giIds.filter(id => supportsGI('citadel', id)).map(solver => ({ solver })) : b.lampMethods
           const rotate = Number(arg ?? 0) % list.length
           return b.benchmarkHybrid(128, 13, 1280, 158, [...list.slice(rotate), ...list.slice(0, rotate)])
         }
@@ -121,7 +128,7 @@ try {
         if (job === 'lighting') return q.lightingView(arg)
         if (job === 'motion') return q.motionView(arg)
         throw Error(
-          'Choose smoke, terrain, profile, imported, imported-shadows, timing, gi, lamps, shadows, shadow-timing, fidelity, lighting or motion',
+          'Choose smoke, terrain, patches, sustained, profile, imported, imported-shadows, timing, gi, lamps, shadows, shadow-timing, fidelity, lighting or motion',
         )
       },
       { job: command, arg: option, offset: rotation },

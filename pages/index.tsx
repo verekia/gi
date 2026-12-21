@@ -143,6 +143,20 @@ export default function Lab({ initialScene = defaultScene }: { initialScene?: st
                 <i data-icon="down" />
               </div>
             </div>
+            <div id="patchControls" hidden>
+              <label className="row">
+                Secondary patches
+                <input id="patchBounce" type="checkbox" role="switch" />
+              </label>
+              <label className="row">
+                Sample from lamps
+                <input id="patchLamps" type="checkbox" role="switch" />
+              </label>
+              <label className="row">
+                Filter patches
+                <input id="patchFilter" type="checkbox" role="switch" defaultChecked />
+              </label>
+            </div>
             <div className="row" id="reflectionsRow" hidden>
               <label htmlFor="reflections">Reflections</label>
               <div className="picker small">
@@ -469,6 +483,12 @@ export default function Lab({ initialScene = defaultScene }: { initialScene?: st
           fixed spots in each static scene. Game with a Fine grid loads the saved bounce for the default lights. Other
           settings and light edits bake on your device. Moving the camera reuses the result. Switch to Live SH probes to
           animate the lamps.
+        </p>
+        <h3>Surface Patches</h3>
+        <p>
+          This experimental Alpine river method traces diffuse rays from groups of nearby surfaces and reuses their
+          light as you move. Secondary patches let hidden surfaces contribute additional bounces. Sample from lamps adds
+          paths starting at the lights. Turn off Filter patches to inspect boundaries.
         </p>
         <h3>Path reference</h3>
         <p>

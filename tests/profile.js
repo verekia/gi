@@ -22,7 +22,7 @@ async function fingerprint(canvas) {
   return Array.from(new Uint8Array(hash), x => x.toString(16).padStart(2, '0')).join('')
 }
 
-export async function profile(name, cases) {
+export async function profile(name, cases, count = 25) {
   if (!Object.hasOwn(scenes, name)) throw RangeError('Expected a scene name')
   const adapter = await navigator.gpu.requestAdapter({ powerPreference: 'high-performance' })
   const device = await adapter.requestDevice({ requiredFeatures: ['timestamp-query'] })
@@ -49,11 +49,14 @@ export async function profile(name, cases) {
           ? [0.32, 0.55, 158, [48, 17, 48]]
           : [0.27, 0.39, 99, [48, 11, 41]]
         : [0.5, 0.5, 49, [16, 7.3, 16]])
-    const count = 25
-    const querySet = device.createQuerySet({ type: 'timestamp', count: queriesPerFrame * count })
+    if (!Number.isInteger(count) || count < 8 || count > 360) throw RangeError('Expected 8 to 360 frames')
+    // WebGPU caps each query set at 4096 slots. Resolve a batch before
+    // reusing it and read once after the full camera path.
+    const batch = Math.min(120, count)
+    const querySet = device.createQuerySet({ type: 'timestamp', count: queriesPerFrame * batch })
     const size = queriesPerFrame * count * 8
     const resolve = device.createBuffer({ size, usage: GPUBufferUsage.QUERY_RESOLVE | GPUBufferUsage.COPY_SRC })
-    const copy = device.createBuffer({ size, usage: GPUBufferUsage.COPY_DST | GPUBufferUsage.MAP_READ })
+    const copy = device.createBuffer({ size: size + 8, usage: GPUBufferUsage.COPY_DST | GPUBufferUsage.MAP_READ })
     const rows = []
     for (const label of cases) {
       const [motion, visibility = 'auto', solver, lampCount, extra] = label.split(':')
@@ -116,7 +119,7 @@ export async function profile(name, cases) {
             })
         }
         const enc = device.createCommandEncoder(),
-          timing = new FrameTiming(querySet, i)
+          timing = new FrameTiming(querySet, i % batch)
         stamps.push(timing)
         if (!i || (!volume.baked && (lights.length || scene.motion)))
           encodeLighting(renderer, enc, volume, lights, view, true, i ? 1000 / 60 : 0, timing)
@@ -132,8 +135,17 @@ export async function profile(name, cases) {
           timing,
           { time, walker, lamps: lights },
         )
+        if ((i + 1) % batch === 0 || i === count - 1) {
+          enc.resolveQuerySet(
+            querySet,
+            0,
+            (1 + (i % batch)) * queriesPerFrame,
+            resolve,
+            (i - (i % batch)) * queriesPerFrame * 8,
+          )
+        }
         if (i === count - 1) {
-          enc.resolveQuerySet(querySet, 0, count * queriesPerFrame, resolve, 0)
+          if (volume.patches) enc.copyBufferToBuffer(volume.work, 0, copy, size, 8)
           enc.copyBufferToBuffer(resolve, 0, copy, 0, size)
         }
         device.queue.submit([enc.finish()])
@@ -142,17 +154,33 @@ export async function profile(name, cases) {
         if (i === count - 1) hash = await fingerprint(canvas)
       }
       await copy.mapAsync(GPUMapMode.READ)
-      const times = new BigUint64Array(copy.getMappedRange())
-      const samples = stamps.slice(6).map((s, i) => ({ ...s.read(times), cpu: cpu[i + 6] }))
+      const raw = copy.getMappedRange()
+      const [active, dropped] = new Uint32Array(raw, size)
+      const times = new BigUint64Array(raw, 0, count * queriesPerFrame)
+      const warmup = count >= 90 ? 60 : 6
+      const samples = stamps.slice(warmup).map((s, i) => ({
+        ...s.read(times.subarray(Math.floor((i + warmup) / batch) * batch * queriesPerFrame)),
+        cpu: cpu[i + warmup],
+      }))
       const stages = ['frame', 'gi', 'lamps', 'lampShadows', 'sun', 'draw', 'cpu']
+      if (volume.patches) stages.push('Patch allocation', 'Patch tracing', 'Patch reconstruction')
       rows.push({
         name,
         label,
         setup,
         p95: samples.map(s => s.frame).toSorted((a, b) => a - b)[Math.ceil(0.95 * samples.length) - 1],
+        ...(volume.patches ? { active, dropped, patchBytes: volume.bytes } : {}),
         firstCPU: cpu[0],
         firstGPU: stamps[0].read(times).frame,
-        ...Object.fromEntries(stages.map(k => [k, updateMedian(samples, k)])),
+        ...Object.fromEntries(
+          stages.map(k => [
+            k,
+            updateMedian(
+              samples.filter(s => s[k] !== undefined),
+              k,
+            ),
+          ]),
+        ),
         hash,
       })
       copy.unmap()

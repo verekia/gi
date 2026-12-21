@@ -2,10 +2,10 @@ import { Renderer, camera } from '../src/3d/render.js'
 import { LightPass } from '../src/3d/lights.js'
 import { createKernels } from '../src/3d/volume.js'
 import { encodeLighting } from '../src/3d/lighting.js'
-import { giIds as allSolvers } from '../src/3d/methods.js'
+import { giIds } from '../src/3d/methods.js'
 import { decodeAPV, lampKey } from '../src/3d/apv.js'
 import { assetStem } from '../src/3d/routes.js'
-import { shadowBudget } from '../src/3d/lamp-shadows.js'
+import { shadowBudget, supportsGI } from '../src/3d/lamp-shadows.js'
 import { rgbSSIM, shadowEdges } from './ssim.js'
 import { createReference, referencePipelines } from '../src/3d/reference.js'
 import { sceneLamps, lampColor } from '../src/3d/lamps.js'
@@ -17,6 +17,8 @@ import {
   comparisonVolume,
   moveLanterns,
 } from './benchmark3d.js'
+
+const allSolvers = giIds.filter(id => supportsGI('citadel', id))
 
 // Compare displayed RGB with the same transfer function as the reference wipe.
 // The dark mask is based solely on the reference. A positive error here can

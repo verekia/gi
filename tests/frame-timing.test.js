@@ -28,6 +28,20 @@ test('Independent timestamps count overlapping passes once within each category'
   assert.deepEqual(time.read(stamps), { gi: 3, lamps: 3, lampShadows: 3, lampTotal: 4, sun: 1, draw: 7, frame: 8 })
 })
 
+test('Patch detail is included once in GI and excluded from the split Draw intervals', () => {
+  const time = new FrameTiming({})
+  time.pass('draw')
+  time.pass('gi', 'Patch tracing')
+  time.pass('gi', 'Patch reconstruction')
+  time.pass('draw')
+  const result = time.read([0, 2, 2, 5, 4, 6, 6, 8].map(ms => BigInt(ms * 1e6)))
+  assert.equal(result.frame, 8)
+  assert.equal(result.gi, 4)
+  assert.equal(result.draw, 4)
+  assert.equal(result['Patch tracing'], 3)
+  assert.equal(result['Patch reconstruction'], 2)
+})
+
 test('Reused lighting differs from an update shorter than the timer resolution', () => {
   const time = new FrameTiming({})
   time.pass('draw')

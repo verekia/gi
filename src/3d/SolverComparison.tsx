@@ -447,6 +447,15 @@ export function SolverComparison() {
         <strong>GI time</strong> covers the bounce update. Hover over or tap a timing for the full frame, including
         Shared grid lamp shadows, drawing and post-processing.
       </p>
+      <p className="feature-key">
+        <button type="button" data-solver="patches">
+          {giNames.patches}
+        </button>{' '}
+        · Experimental, Alpine river only. Traces rays from visible surfaces and reuses lighting across camera moves.{' '}
+        <a href="https://www.youtube.com/watch?v=m15_Quyb4hw" target="_blank" rel="noreferrer">
+          GPC 2026 talk ↗
+        </a>
+      </p>
       <table aria-labelledby="gi-comparison">
         <caption>
           <strong>Baked GI download</strong> · Only the default APV preset downloads a file. The optional Citadel Mesh

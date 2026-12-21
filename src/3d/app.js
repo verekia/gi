@@ -241,18 +241,23 @@ for (const control of initialControls) {
   const value = params.get(control.id)
   if ([...control.options].some(o => o.value === value)) control.value = value
 }
+const patchMode = () => algorithm.value === 'patches'
+for (const id of ['patchBounce', 'patchLamps', 'patchFilter']) {
+  if (params.has(id)) $('#' + id).checked = params.get(id) === 'on'
+}
 function imageControls() {
   const image = algorithm.value === 'image'
   const horizon = $('#ao option[value="horizon"]')
   horizon.disabled = horizon.hidden = !image
   if (!image && $('#ao').value === 'horizon') $('#ao').value = $('#ao option[value="mesh"]').disabled ? 'ssao' : 'mesh'
-  $('#view option[value="2"]').disabled = image || harbor()
-  if ((image || harbor()) && $('#view').value === '2') $('#view').value = '0'
+  $('#view option[value="2"]').disabled = image || harbor() || patchMode()
+  if ((image || harbor() || patchMode()) && $('#view').value === '2') $('#view').value = '0'
   $('#imageRow').hidden = !image
-  $('#memory').hidden = !image && !isProbe() && !sparse()
+  $('#memory').hidden = !image && !isProbe() && !sparse() && !patchMode()
   $('#bounceLabel').textContent = image ? 'Screen bounce' : 'Diffuse bounce'
   for (const option of $('#grid').options)
-    option.textContent = option.value + (image || sparse() ? '' : '³') + (option.value === '16' ? ' · Fast' : ' · Fine')
+    option.textContent =
+      option.value + (image || sparse() || patchMode() ? '' : '³') + (option.value === '16' ? ' · Fast' : ' · Fine')
 }
 if (params.get('count')) lightCounts.set($('#scene').value, params.get('count'))
 imageControls()
@@ -363,9 +368,11 @@ function gpuTimer() {
         const grid =
           volume instanceof ImageSweep
             ? volume.width + '×' + volume.height
-            : volume.surface
-              ? 'Surface'
-              : volume.n + '³'
+            : volume.patches
+              ? 'Patches'
+              : volume.surface
+                ? 'Surface'
+                : volume.n + '³'
         const label = volume.baked && gi !== null ? (volume.fileKey !== undefined ? 'Resolve' : 'Bake') : 'GI'
         $('#cost').value = grid + ' · ' + frameMs.toFixed(1) + ' ms frame'
         const lampTime = lights.length ? formatGpuTime(lamps) : 'off'
@@ -587,6 +594,11 @@ function frame(time) {
   }
   const display = displaySettings()
   display.time = elapsed
+  if (solver.patches) {
+    display.patchBounce = $('#patchBounce').checked
+    display.patchLamps = $('#patchLamps').checked
+    display.patchFilter = $('#patchFilter').checked
+  }
   display.walker = walker
   display.lamps = lights
   const { bloom } = display
@@ -617,6 +629,10 @@ function frame(time) {
     stamp,
     display,
   )
+  if (solver.patches) {
+    const info = (solver.bytes / 1048576).toFixed(1) + ' MiB · ' + (solver.pending ? 'Updating' : 'Settled')
+    if ($('#memory').value !== info) $('#memory').value = info
+  }
   if (image) {
     const info = solver.width + ' × ' + solver.height + ' · ~' + (solver.bytes / 1048576).toFixed(1) + ' MiB solver'
     if ($('#memory').value !== info) $('#memory').value = info
@@ -634,7 +650,7 @@ function frame(time) {
       lastCount = time
     }
     redraw()
-  } else if (renderer.shafts.pending) redraw()
+  } else if (renderer.shafts.pending || (solver?.pending && solver.patches)) redraw()
   else if (walker) {
     // Let a paused scene sleep after the feet and camera settle. Don't
     // integrate the time spent asleep into the first input after waking.
@@ -741,6 +757,11 @@ function samplingControls() {
   if (sparse()) {
     $('#modeLabel').textContent = 'Surface rays'
     $('#gridLabel').textContent = 'Surface density'
+  }
+  $('#patchControls').hidden = !patchMode() || !bounce
+  if (patchMode()) {
+    $('#modeLabel').textContent = 'Rays per patch'
+    $('#gridLabel').textContent = 'Patch grid'
   }
   mode.closest('.row').hidden = algorithm.value === 'compact'
   mode.disabled = directOnly
@@ -875,13 +896,15 @@ async function build(reset) {
   if (preparing) {
     $('main').inert = true
     message.hidden = false
-    message.textContent = isProbe()
-      ? 'Preparing light probes…'
-      : linked
-        ? 'Preparing surface links…'
-        : image
-          ? 'Preparing image sweep…'
-          : 'Preparing lamp shadows…'
+    message.textContent = patchMode()
+      ? 'Preparing surface patches…'
+      : isProbe()
+        ? 'Preparing light probes…'
+        : linked
+          ? 'Preparing surface links…'
+          : image
+            ? 'Preparing image sweep…'
+            : 'Preparing lamp shadows…'
     await preparing
     if (id !== buildId) return
     message.hidden = true
@@ -954,7 +977,9 @@ async function build(reset) {
     const { order, cones, links, probes, surfaceRays } = transportSettings(plan, n, { mode: option.value })
     option.textContent = sparse()
       ? level + ' · ' + surfaceRays
-      : level + ' · ' + (links || probes ? order : cones ? coneDirections(order).length : 24 * order ** 2)
+      : level +
+        ' · ' +
+        (patchMode() || links || probes ? order : cones ? coneDirections(order).length : 24 * order ** 2)
   }
   const resize =
     solver?.n !== n ||
@@ -964,7 +989,7 @@ async function build(reset) {
   const next = updateTransport(solver, device, renderer, kernels, renderer.imageKernels, n, config)
   lastGpuSample = undefined
   if (timer || next !== solver) {
-    $('#cost').value = n + (image ? ' slices' : '³ grid')
+    $('#cost').value = patchMode() ? 'Patches' : n + (image ? ' slices' : '³ grid')
     $('#breakdown').value = ''
   }
   solver = next
@@ -1353,7 +1378,8 @@ function interaction() {
       else syncOcclusion()
     })
   }
-  for (const control of [skyReflections, materialAO]) control.addEventListener('change', () => redraw())
+  for (const control of [skyReflections, materialAO, $('#patchBounce'), $('#patchLamps'), $('#patchFilter')])
+    control.addEventListener('change', () => redraw())
   $('#markers').addEventListener('change', () => {
     markerSettings.set(scene.name, $('#markers').checked)
     redraw()

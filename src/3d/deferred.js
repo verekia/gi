@@ -189,7 +189,8 @@ ${
 }
 `
 
-export function terrainKey(image, shared) {
+export function terrainKey(image, shared, patches = false) {
+  if (patches) return shared ? 'terrainPatchGrid' : 'terrainPatchMesh'
   if (image) return shared ? 'terrainImageGrid' : 'terrainImageMesh'
   return shared ? 'terrainGrid' : 'terrainMesh'
 }

@@ -1,9 +1,9 @@
 // Shared by the frame reference and the one-time Surface links setup.
 // Keep vertex decoding, alpha tests and triangle intersections identical.
-export const imported = `
-@group(0) @binding(6) var base:texture_2d_array<f32>;
-@group(0) @binding(7) var details:texture_2d_array<f32>;
-@group(0) @binding(8) var filtering:sampler;
+export const meshBindings = (start = 6) => `
+@group(0) @binding(${start}) var base:texture_2d_array<f32>;
+@group(0) @binding(${start + 1}) var details:texture_2d_array<f32>;
+@group(0) @binding(${start + 2}) var meshSampler:sampler;
 fn vertex(i:u32)->vec3f{
  let xy=vertices[6*i];let z=vertices[6*i+1]&65535;
  return vec3f(vec3u(xy&65535,xy>>16,z))*(32./65535.);
@@ -12,7 +12,7 @@ fn uv(i:u32)->vec2f{return bitcast<vec2f>(vec2u(vertices[6*i+4],vertices[6*i+5])
 fn texCoord(ids:vec3u,b:vec3f)->vec2f{return uv(ids.x)*b.x+uv(ids.y)*b.y+uv(ids.z)*b.z;}
 fn layer(ids:vec3u)->u32{return vertices[6*ids.x+1]>>16;}
 fn opaque(ids:vec3u,b:vec3f)->bool{
- return textureSampleLevel(base,filtering,texCoord(ids,b),layer(ids),0.).a>=.5;
+ return textureSampleLevel(base,meshSampler,texCoord(ids,b),layer(ids),0.).a>=.5;
 }
 fn interpolateVertex(ids:vec3u,b:vec3f,k:u32)->vec4f{
  return unpack4x8snorm(vertices[6*ids.x+k])*b.x+unpack4x8snorm(vertices[6*ids.y+k])*b.y+unpack4x8snorm(vertices[6*ids.z+k])*b.z;
@@ -24,11 +24,13 @@ fn primaryNormal(ids:vec3u,b:vec3f,eye:vec3f)->vec3f{
 fn hitSurface(ids:vec3u,b:vec3f,eye:vec3f)->Surface{
  let n=primaryNormal(ids,b,eye);
  let tc=texCoord(ids,b);
- return surface(textureSampleLevel(base,filtering,tc,layer(ids),0.),textureSampleLevel(details,filtering,tc,layer(ids),0.),
+ return surface(textureSampleLevel(base,meshSampler,tc,layer(ids),0.),textureSampleLevel(details,meshSampler,tc,layer(ids),0.),
     n,interpolateVertex(ids,b,3));
 }
 fn reflectance(s:Surface,v:vec3f,l:vec3f)->vec3f{return brdf(s,v,l);}
 `
+
+export const imported = meshBindings()
 
 export const traversal = `
 struct Node {lo:vec3f,escape:u32,hi:vec3f,leaf:u32}

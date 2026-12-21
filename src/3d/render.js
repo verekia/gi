@@ -571,6 +571,10 @@ export class Renderer {
         .createView())
     // Reuse a bound array for the unused slot on models without an AO map.
     if (pipeline === this.modelDraw && this.terrain) {
+      if (this.patches) {
+        resources[1] = this.patches.output
+        resources[2] = null
+      }
       resources[19] = this.terrain.views[0]
       resources[20] = this.terrain.views[1]
       this.emptyStatic ??= this.device
@@ -649,6 +653,7 @@ export class Renderer {
     // need the original clearance to avoid sampling inside walls.
     this.receiverOffset = sources.direct.separate ? 0.6 : receiverOffset
     if (volume.cones) this.receiverOffset = volume.order === 2 ? 0.4 : 0.6
+    this.patches = volume.patches ? volume : null
     this.image = scene.columns ? volume : null
     // Model shadow maps must be drawable before the first Image sweep
     // frame, whose display bindings are created lazily on resize.
@@ -713,7 +718,8 @@ export class Renderer {
       const deferred =
         this.scene.model.name === 'alpine-river' &&
         this.shadows &&
-        this.materials[terrainKey(this.image, this.shadows.shared)]
+        this.materials[terrainKey(this.image, this.shadows.shared, this.patches)]
+      this.patches?.resize(this.canvas)
       if (deferred) this.terrain ??= new TerrainBuffer(this, this.scene.model)
       else if (this.terrain) {
         this.terrain.destroy()
@@ -949,7 +955,7 @@ export class Renderer {
       if (this.image.encode(encoder, this.mesh, uniforms, bounce, contacts, timing, stamp)) this.staticFrame = null
     }
     const draw = this.activeDraw
-    const drawTime = timing?.pass('draw')
+    let drawTime = timing?.pass('draw')
     const post = (target, pipeline, group, timestampWrites, loadOp = 'clear') => {
       const pass = encoder.beginRenderPass({
         timestampWrites,
@@ -960,13 +966,14 @@ export class Renderer {
       pass.draw(3)
       pass.end()
     }
-    const start = drawTime && {
+    let start = drawTime && {
       querySet: drawTime.querySet,
       beginningOfPassWriteIndex: drawTime.beginningOfPassWriteIndex,
     }
     // With only the river in motion we can reuse the shaded HDR frame,
     // depth, occlusion and bloom. The final pass still animates reflections.
-    const staticView = landscapeView && !this.fog && this.sources.data[0] === 0
+    const patchUpdate = this.patches?.advance(view, uniforms, display)
+    const staticView = !patchUpdate && landscapeView && !this.fog && this.sources.data[0] === 0
     const pose = walking ? this.hiker.poseKey : null
     if (
       staticView &&
@@ -980,7 +987,16 @@ export class Renderer {
     this.staticFrame = staticView ? uniforms : null
     this.staticPose = pose
     const deferred = this.terrain && settings[2] !== 2
-    const recorded = deferred && this.terrain.record(encoder, this.depth, view, uniforms[25], start, earlyAO)
+    const recorded =
+      deferred && this.terrain.record(encoder, this.depth, view, uniforms[25], patchUpdate ? drawTime : start, earlyAO)
+    if (deferred && patchUpdate) {
+      this.patches.encode(encoder, this, timing)
+      // End the material timer before GI and restart Draw for shading.
+      if (recorded && timing) {
+        drawTime = timing.pass('draw')
+        start = { querySet: drawTime.querySet, beginningOfPassWriteIndex: drawTime.beginningOfPassWriteIndex }
+      }
+    }
     const runEarlyAO = earlyAO && (!deferred || recorded)
     // Image-space Horizon AO may attenuate direct light differently
     // at each sample. Leave that combination on the fused shader.
@@ -998,10 +1014,10 @@ export class Renderer {
     }
     if (runEarlyAO) {
       if (!deferred) this.depthPrepass(encoder, settings[2] !== 2 && this.scene.model, settings[2] === 2, start)
-      post(this.occlusion, this.ao, this.aoGroup)
+      post(this.occlusion, this.ao, this.aoGroup, recorded && patchUpdate ? start : undefined)
     }
     const main = encoder.beginRenderPass({
-      timestampWrites: runEarlyAO || recorded || builtDirect ? undefined : start,
+      timestampWrites: runEarlyAO || (recorded && !patchUpdate) || builtDirect ? undefined : start,
       colorAttachments: [
         { view: this.msaa, resolveTarget: this.mips[0], clearValue: [0, 0, 0, 0], loadOp: 'clear', storeOp: 'discard' },
       ],

@@ -172,7 +172,7 @@ const direct = clustered => `
  `
 
 export async function materialPipelines(device, volumeLighting) {
-  const code = (separate, imageLighting, shared = false, clustered = false, opaque = false) =>
+  const code = (separate, imageLighting, shared = false, clustered = false, opaque = false, patches = false) =>
     cameraView +
     sunMaterial +
     skyBackground +
@@ -204,7 +204,7 @@ fn illuminate(i:V,inputSurface:Surface,normal:vec3f,eye:vec3f,ao:f32,lampMask:u3
  let leaf=i.kind>.5;
  if(v.params.z==1.){s=Surface(vec3f(1),normal,0.,1.);}
  let n=s.normal;
- ${imageLighting ? 'let sample=imageSample(i.world,n,i.clip.xy); let indirect=sample.rgb; let contact=sample.a;' : 'let indirect=lighting(i.world,n)/3.14159265; let contact=1.;'}
+ ${patches ? 'let indirect=patchSample(i.world,n,normal,i.clip.xy); let contact=1.;' : imageLighting ? 'let sample=imageSample(i.world,n,i.clip.xy); let indirect=sample.rgb; let contact=sample.a;' : 'let indirect=lighting(i.world,n)/3.14159265; let contact=1.;'}
  let sky=select(skyLight(n,v.skyFill*2.5),vec3f(0),v.params.z==1.);
  var color=diffuse(s)*(sky+indirect);
  let f=fresnel(s,dot(n,eye));
@@ -301,9 +301,9 @@ ${separate ? direct(clustered) : ''}
     depth,
     sun,
     cameraDepth,
-    async prepareTerrain(key, shared, lighting) {
+    async prepareTerrain(key, shared, lighting, patches = false) {
       const baked = shared ? 'staticGrid' : 'staticMesh'
-      const shader = code(true, lighting, shared, true) + (lighting ? '' : surfaces)
+      const shader = code(true, lighting, shared, true, false, patches) + (lighting ? '' : surfaces)
       const [record, relight, cache] = await Promise.all([
         this.terrain ?? make(cameraView + surfaces + terrainRecord, '', 'recordTerrain'),
         this[key] ?? make(shader + terrainLighting(false), '', 'lightTerrain'),

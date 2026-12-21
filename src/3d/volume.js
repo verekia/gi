@@ -110,6 +110,11 @@ export function sampling(mode, _n, algorithm = 'sweep') {
     if (!order) throw RangeError('Unknown probe mode')
     return { order, probes: true, baked }
   }
+  if (algorithm === 'patches') {
+    const order = { game: 1, quality: 2, full: 4 }[mode]
+    if (!order) throw RangeError('Unknown patch mode')
+    return { order, patches: true }
+  }
   if (algorithm === 'links') {
     const order = { game: 32, quality: 64, full: 128 }[mode]
     if (!order) throw RangeError('Unknown link mode')

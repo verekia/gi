@@ -55,6 +55,10 @@ export function updatePipeline(
     )
   if (!bounce) notes.push('Bounce is off. No light reflects from one surface to another.')
   else if (baked) notes.push('The probes store lamp bounce. Moving the sun changes direct lighting only.')
+  else if (plan.gi === 'patches')
+    notes.push(
+      'Visible surfaces share patches in world space. Moving lamps relight saved ray hits. The material normal sets the final bounce at each pixel.',
+    )
   else if (plan.gi === 'image')
     notes.push('Image sweep stores bounce at camera-visible surfaces' + (margin ? ' and just beyond the frame.' : '.'))
   else if (plan.gi === 'sweep' || plan.gi === 'cones')

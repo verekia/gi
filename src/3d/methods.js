@@ -9,6 +9,7 @@ export const giNames = {
   image: 'Image sweep',
   surface: 'Surface cache',
   compact: 'Compact GI',
+  patches: 'Surface Patches',
 }
 
 export const lampNames = {

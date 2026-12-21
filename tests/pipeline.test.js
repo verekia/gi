@@ -11,7 +11,7 @@ import { comparisonLevel, prepareComparison } from './benchmark3d.js'
 test('Every supported combination routes to one bounce solver and one lamp method', () => {
   assert.deepEqual(
     giMethods.map(m => m.id),
-    giIds,
+    giIds.filter(id => supportsGI('citadel', id)),
   )
   assert.deepEqual(
     lampBenchmarks.map(m => m.id),
@@ -35,6 +35,7 @@ test('Every supported combination routes to one bounce solver and one lamp metho
           const config = transportSettings(plan, 32, { mode })
           const routes = [
             config.image,
+            config.patches,
             config.probes,
             config.links,
             config.surfaceRays,
@@ -47,6 +48,19 @@ test('Every supported combination routes to one bounce solver and one lamp metho
       }
     }
   }
+})
+
+test('Surface Patches is opt-in on Alpine river and uses a separate ray budget', () => {
+  assert.deepEqual(
+    Object.keys(scenes).filter(name => supportsGI(name, 'patches')),
+    ['alpine-river'],
+  )
+  assert.equal(lightingDefaults('alpine-river').gi, 'cones')
+  const plan = lightingPlan('alpine-river', { solver: 'patches' })
+  assert.deepEqual(
+    ['game', 'quality', 'full'].map(mode => transportSettings(plan, 32, { mode }).order),
+    [1, 2, 4],
+  )
 })
 
 test('Measurement never substitutes a different solver under the requested name', async () => {

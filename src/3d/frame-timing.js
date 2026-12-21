@@ -21,10 +21,14 @@ export class FrameTiming {
     this.stages = []
   }
 
-  pass(stage) {
+  pass(stage, detail) {
     if (!stages.includes(stage)) throw RangeError('Unknown GPU stage ' + stage)
     if (this.stages.length >= queriesPerFrame / 2) throw RangeError('Too many timed GPU passes')
     const index = this.base + 2 * this.stages.length
+    if (detail) {
+      this.details ??= []
+      this.details[this.stages.length] = detail
+    }
     this.stages.push(stage)
     return { querySet: this.querySet, beginningOfPassWriteIndex: index, endOfPassWriteIndex: index + 1 }
   }
@@ -34,6 +38,7 @@ export class FrameTiming {
     // Measure each pass against its own end. Merge overlapping intervals
     // within each stage, keeping the whole frame independent of the split.
     if (!this.stages.length) throw RangeError('No GPU passes recorded')
+    const details = {}
     const intervals = { gi: [], lamps: [], lampShadows: [], sun: [], draw: [] }
     let first = stamps[this.base],
       last = first
@@ -43,6 +48,7 @@ export class FrameTiming {
         end = stamps[index + 1]
       if (start === undefined || end === undefined || end < start) throw RangeError('Invalid GPU timestamp pair')
       intervals[stage].push([start, end])
+      if (this.details?.[i]) details[this.details[i]] = Number(end - start) / 1e6
       if (start < first) first = start
       if (end > last) last = end
     }
@@ -50,6 +56,7 @@ export class FrameTiming {
     return {
       frame: Number(last - first) / 1e6,
       gi: elapsed(intervals.gi),
+      ...details,
       lamps: elapsed(intervals.lamps),
       lampShadows: elapsed(intervals.lampShadows),
       // The method comparison reports all direct updates, counting overlap once.

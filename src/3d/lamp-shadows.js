@@ -10,6 +10,7 @@ function imported(scene) {
 
 export function supportsGI(scene, solver) {
   if (scene === 'harbor') return solver === 'surface'
+  if (solver === 'patches') return scene === 'alpine-river'
   if (solver === 'compact') return scene === 'citadel'
   if (solver === 'surface') return !imported(scene)
   return giIds.includes(solver)
