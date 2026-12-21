@@ -218,6 +218,31 @@ async function checkMode(device, kernels, n, mode, algorithm, check) {
     '3D bounce has no frame history',
     again.every((v, i) => v === direct[i]),
   )
+  if (algorithm === 'rhrc' && mode === 'full') {
+    check('16³ Full RHRC stays below 8 MiB', solver.bytes < 8 * 2 ** 20)
+    // Put receivers against both guard lines, then move them. Compare
+    // the sparse bounce solve to one projecting the field at every cell.
+    const sparse = solver.prepass
+    const albedo = new Float32Array(cells.length).fill(0.7)
+    for (const edge of [0, n - 1]) {
+      cells.fill(0)
+      cells.set([1, 0.5, 0.25, 1], 4 * c)
+      for (let k = 1; k < n; k++) {
+        cells[4 * index(edge, k, 7) + 3] = 1
+        cells[4 * index(k, 7, edge) + 3] = 1
+      }
+      solver.prepass = sparse
+      const pruned = await solve({ cells, albedo }, true)
+      solver.prepass = solver.steps
+      const dense = await solve({ cells, albedo }, true)
+      const unreflected = await solve({ cells })
+      check(
+        'RHRC bounce keeps both endpoints at edge ' + edge,
+        pruned.every((v, i) => v === dense[i]) && pruned.some((v, i) => v > unreflected[i] + 1e-6),
+      )
+    }
+    solver.prepass = sparse
+  }
   solver.dispose()
 }
 

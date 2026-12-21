@@ -18,6 +18,9 @@ struct Irradiance { faces:array<vec4f,6> }
 @group(0) @binding(5) var<storage,read> incoming:array<vec4u>;
 @group(0) @binding(6) var<storage,read_write> field:array<Irradiance>;
 
+@group(0) @binding(8) var<storage,read_write> towardCenter:array<vec2u>;
+@group(0) @binding(9) var<storage,read> rootSegments:array<vec2u>;
+
 fn world(x:i32, q:vec2i) -> vec3i {
   if (p.axis == 1) { return vec3i(q.y,x,q.x); }
   if (p.axis == 2) { return vec3i(q,x); }
@@ -90,6 +93,17 @@ fn ascend(@builtin(global_invocation_id) id:vec3u) {
   let d = delta(i32(id.y));
   output[slot(p.span,x,d,q)] = packRay(merge(x,q,d));
 }
+// Only the inward half of each root segment can reach another cell.
+@compute @workgroup_size(64)
+fn rootRays(@builtin(global_invocation_id) id:vec3u) {
+  let x = i32(id.z);
+  let q = point(i32(id.x));
+  if (q.y > p.n) { return; }
+  let d = delta(i32(id.y));
+  let r = packRay(merge(x,q,d));
+  towardCenter[slot(p.span,x,d,q)] = select(r.zw,r.xy,x==0);
+}
+
 fn merge(x:i32,q:vec2i,d:vec2i) -> Ray {
   let h = p.span/2;
   // Arithmetic shift implements floor division for negative offsets.
@@ -147,10 +161,37 @@ fn fused${count}(@builtin(global_invocation_id) id:vec3u) {
 // child and use its same path probability. The root has no incident light.
 @compute @workgroup_size(64)
 fn descend(@builtin(global_invocation_id) id:vec3u) {
+  let q = point(i32(id.x));
+  if (q.y > p.n) { return; }
+  descendPath(i32(id.z),q,delta(i32(id.y)));
+}
+
+// integrate() reads this leaf as the end at q and the start at q+d.
+// Diffuse projection skips non-opaque cells and never reads the guard.
+fn reflector(x:i32,q:vec2i) -> bool {
+  return all(q<vec2i(p.n)) && cells[index(world(x,q))].a==1.;
+}
+
+@compute @workgroup_size(64)
+fn descendDiffuse(@builtin(global_invocation_id) id:vec3u) {
   let x = i32(id.z);
   let q = point(i32(id.x));
   if (q.y > p.n) { return; }
   let d = delta(i32(id.y));
+  if (reflector(x,q) || reflector(x,wrap(q+d))) { descendPath(x,q,d); }
+}
+
+@compute @workgroup_size(64)
+fn rootLight(@builtin(global_invocation_id) id:vec3u) {
+  let q = point(i32(id.x));
+  if (q.y > p.n) { return; }
+  descendRoot(i32(id.z),q,delta(i32(id.y)));
+}
+
+${[false, true]
+  .map(
+    root => `
+fn ${root ? 'descendRoot' : 'descendPath'}(x:i32,q:vec2i,d:vec2i) {
   let left = (x&1)==0;
   let size = 2*p.span;
   var sum = Pair();
@@ -162,8 +203,16 @@ fn descend(@builtin(global_invocation_id) id:vec3u) {
       let w = 1.0/f32((1+abs(i))*(1+abs(j)));
       let y = select(q-other,q,left);
       var l = Pair();
-      if (size < p.n) { l = incident(slot(size,x/2,rise,y)); }
-      let b = ray(slot(p.span,x^1,other,select(y,q+d,left)));
+      let sibling = slot(p.span,x^1,other,select(y,q+d,left));
+      ${
+        root
+          ? `// Outside the grid the incident light is zero. Reuse the
+      // normal unpacking and accumulation with just the inward RGB.
+      let h = rootSegments[sibling];
+      let b = unpackRay(vec4u(h,h));`
+          : `l = incident(slot(size,x/2,rise,y));
+      let b = ray(sibling);`
+      }
       let omega = angles[p.weights+bin(size,rise)];
       if (left) { l.high = omega*b.b+b.t*l.high; }
       else { l.low = omega*b.f+b.t*l.low; }
@@ -174,6 +223,9 @@ fn descend(@builtin(global_invocation_id) id:vec3u) {
   output[slot(p.span,x,d,q)] = packLight(sum);
 }
 
+`,
+  )
+  .join('')}
 // Integrate incident light against six axis-aligned cosine lobes. The
 // fourth channel stores scalar fluence for diagnostics and diffuse bounce.
 @compute @workgroup_size(64)

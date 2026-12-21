@@ -50,7 +50,9 @@ fn receiver(s:vec4f)->vec3f {
 }
 fn lower(q:vec3f)->vec3u {return min(vec3u(q),vec3u(p.n-2));}
 
-// Sort receiver pixel IDs into slab lists. Each receiver appears once
+// Pack both texel coordinates in one word. Every direction can then
+// load its receiver without dividing a linear pixel ID by the width.
+// Sort receiver coordinates into slab lists. Each receiver appears once
 // per axis. There are no per-voxel lists, including in empty space.
 fn classify(i:u32,scatter:bool) {
   if(i>=p.width*p.height){return;}
@@ -65,7 +67,7 @@ fn classify(i:u32,scatter:bool) {
   let base=lower(receiver(s));
   for(var axis=0u;axis<3;axis++){
     let j=axis*p.n+base[axis];
-    if(scatter){ pixels[bins[j].start+atomicAdd(&bins[j].next,1)]=i; }
+    if(scatter){ pixels[bins[j].start+atomicAdd(&bins[j].next,1)]=xy.x|(xy.y<<16); }
     else { atomicAdd(&bins[j].count,1); }
   }
 }
@@ -152,8 +154,9 @@ fn trace(@builtin(workgroup_id) group:vec3u,@builtin(local_invocation_index) lan
       let bin=axis*n+select(x-1,x,reverse);
       let end=bins[bin].start+atomicLoad(&bins[bin].count);
       for(var i=bins[bin].start+lane;i<end;i+=256){
-        let id=pixels[i];
-        let s=textureLoad(surf,coords(id),0);
+        let pixel=pixels[i];
+        let xy=vec2u(pixel&65535u,pixel>>16u);
+        let s=textureLoad(surf,xy,0);
         let cosine=dot(decodeNormal(s.w),ray.world.xyz);
         if(cosine<=0){continue;}
         let r=receiver(s);
@@ -164,6 +167,7 @@ fn trace(@builtin(workgroup_id) group:vec3u,@builtin(local_invocation_index) lan
         let light=mix(bilinear(k,t),bilinear(1024+k,t),select(1-f[axis],f[axis],reverse));
         let quant=vec3u(round(light*(fixed*ray.world.w*cosine/3.14159265)));
         if(any(quant!=vec3u(0))){
+          let id=xy.x+xy.y*p.width;
           atomicAdd(&energy[id].r,quant.r);
           atomicAdd(&energy[id].g,quant.g);
           atomicAdd(&energy[id].b,quant.b);

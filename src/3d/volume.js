@@ -99,6 +99,9 @@ export async function createKernels(device) {
     ...(await pipelines(device, transport, [
       'leaves',
       'ascend',
+      'rootRays',
+      'rootLight',
+      'descendDiffuse',
       'fused2',
       'fused4',
       'fused8',
@@ -265,9 +268,12 @@ export class Volume {
     device.queue.writeBuffer(angles, 0, new Float32Array(table))
 
     const bytes = s => 16 * (n / s) * (n + 1) ** 2 * (2 * s + 1) ** 2
-    const rays = new Map()
-    for (let s = 1; s < cap; s *= 2) rays.set(s, alloc('Rays ' + s, bytes(s)))
     const scratch = [alloc('Incoming A', bytes(top)), alloc('Incoming B', bytes(top / 2))]
+    const rays = new Map()
+    for (let s = 1; s < top; s *= 2) rays.set(s, alloc('Rays ' + s, bytes(s)))
+    // At span n/2 the inward rays need half a record each, so they
+    // fit in B: bytes(n/2)/2 <= bytes(n/4). The first descent reads B
+    // into A. Only then is B reused for ordinary incoming light.
     // A sweep at span s finishes the outgoing and incoming paths in one
     // dispatch. Smaller spans still use the original reciprocal hierarchy.
     // All orientations and both lighting passes share the same scratch.
@@ -284,14 +290,25 @@ export class Volume {
           steps.push(step(name, { 0: params, ...buffers }, groups))
         }
         add('leaves', 1, { 1: source, 4: rays.get(1), 7: this.range })
-        for (let s = 2; s < limit; s *= 2) add('ascend', s, { 3: rays.get(s / 2), 4: rays.get(s) })
+        for (let s = 2; s < limit; s *= 2) {
+          if (s === n / 2) add('rootRays', s, { 3: rays.get(s / 2), 8: scratch[1] })
+          else add('ascend', s, { 3: rays.get(s / 2), 4: rays.get(s) })
+        }
         let dest = 0
         if (limit < n) {
           add('fused' + n / limit, limit, { 2: angles, 3: rays.get(limit / 2), 4: scratch[0] })
           dest = 1
         }
         for (let s = limit / 2; s >= 1; s /= 2) {
-          add('descend', s, { 2: angles, 3: rays.get(s), 4: scratch[dest], 5: scratch[1 - dest] }, s * 2)
+          if (s === n / 2) {
+            add('rootLight', s, { 2: angles, 9: scratch[1], 4: scratch[0] }, s * 2)
+          } else {
+            // Only the last descent feeds the scalar bounce directly.
+            const diffuse = s === 1 && projection === 'irradiate'
+            const buffers = { 2: angles, 3: rays.get(s), 4: scratch[dest], 5: scratch[1 - dest] }
+            if (diffuse) buffers[1] = source
+            add(diffuse ? 'descendDiffuse' : 'descend', s, buffers, s * 2)
+          }
           dest = 1 - dest
         }
         add(projection, 1, { 1: source, 2: angles, 5: scratch[1 - dest], 6: this.field, 7: this.range })

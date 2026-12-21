@@ -115,7 +115,7 @@ The [live demo](https://gi.verekia.com/) starts with **Sweep RC** in **Game** at
 | [Quality](https://gi.verekia.com/?solver=rhrc&mode=quality) |                8 |                     4 |  6.3 ms |      9.3 ms |        58 MiB |
 | [Full](https://gi.verekia.com/?solver=rhrc&mode=full)       |               32 |                    32 | 15.9 ms |     31.5 ms |       139 MiB |
 
-Numbers are median GPU times from 18 warmed solves per configuration on an Apple M3 in Chrome, using the stone arcade. They exclude light injection, display, mesh drawing and CPU time. Solver memory includes the directional texture but excludes the demo's geometry, static voxel copy and screen targets. Allow for contention when the rest of the game is running. Performance varies with hardware and power state.
+These historical figures predate [the RHRC memory reduction](#reciprocal-hrc-and-image-sweep-timing-check). Numbers are median GPU times from 18 warmed solves per configuration on an Apple M3 in Chrome, using the stone arcade. They exclude light injection, display, mesh drawing and CPU time. Solver memory includes the directional texture but excludes the demo's geometry, static voxel copy and screen targets. Allow for contention when the rest of the game is running. Performance varies with hardware and power state.
 
 An orientation has (N/s)(2s+1)²(N+1)² records per stored span s. Full doubles the span and refines the directions all the way to N, costing O(N⁴). Game and Quality stop refining the angles at a smaller span S. A single invocation joins the last pair of subpaths, marches the entire line in both directions and saves incoming radiance at each block boundary. The shorter levels still use the original reciprocal merges. The sweep covers the whole grid and every voxel is updated on each solve. No previous frame contributes light.
 
@@ -451,6 +451,25 @@ We compared both changes with commit `851a688` using the Citadel settings above.
 
 In a separate paired check, the displayed pixels and float lighting buffers matched exactly on two animated frames per quality level at 32³ and on two Game frames at 16³ with 256 lamps. The dialog uses separate runs. GPU load can move timings even for unchanged methods, so use the matched results above for the speed change. Scenes with few blockers can get less benefit from stopping shadow rays early.
 
+### Reciprocal HRC and Image sweep timing check
+
+The Full hierarchy ends with two half-volume segments. Only the light they send toward each other matters because no light enters from outside the volume. We keep those inward colors in the smaller of the two incoming-light buffers. The first descent reads that buffer and writes to the other one. The next descent can safely reuse the smaller buffer. At 32³ this cuts allocated Full solver memory from 139.02 to 102.83 MiB. Game and Quality keep their original storage.
+
+In the diffuse pass, the final descent can skip a path if neither endpoint is an opaque receiver. The guard cells outside the grid never receive light. The final shading pass still computes the whole field. Image sweep now stores both pixel coordinates together so each direction can skip converting a pixel index back to coordinates.
+
+We measured against `1f9e69e` using the Citadel settings above on Apple M3. The numbers are milliseconds, with six warmups and 13 timed frames per configuration. We took the median of three run medians, rotated the starting quality level and ran the new version first in the middle pair.
+
+| Method         | Quality level | GI before | GI after | Frame before | Frame after |
+| -------------- | ------------- | --------: | -------: | -----------: | ----------: |
+| Reciprocal HRC | Game          |      5.05 |     4.72 |         6.36 |        6.03 |
+| Reciprocal HRC | Quality       |      9.11 |     8.78 |        10.42 |       10.09 |
+| Reciprocal HRC | Full          |     30.80 |    27.20 |        32.05 |       28.44 |
+| Image sweep    | Game          |      1.64 |     1.57 |         2.88 |        2.82 |
+| Image sweep    | Quality       |      4.65 |     4.52 |         5.90 |        5.70 |
+| Image sweep    | Full          |      9.76 |     9.37 |        10.94 |       10.55 |
+
+Image sweep's Game difference is one clock increment. Treat it as a tie. In separate paired checks, two moving frames per mode matched pixel for pixel at 32³. The RHRC float lighting buffers also matched exactly. Image sweep kept the same pixels with a 16-pixel margin at both 511 and 768 pixels. These tests measure GPU work after setup. The three extra RHRC shader entry points can affect first-time pipeline compilation.
+
 ## Spherical harmonic probes
 
 Try `/room/?solver=sh&sky=0` for moving lamps or `/sponza/?solver=apv` for a fixed bake. Both work in the six scenes with static geometry. They use direct shadows and one diffuse bounce. Turn off **Diffuse bounce** to isolate the direct contribution.
@@ -681,7 +700,7 @@ In paired close-up runs, generalizing the filter added about 0.46 ms at 128 lamp
 
 [Image sweep](image-sweep.js) uses the same world-space directions and interpolation as Sweep RC. The change is where radiance is stored. Sweep RC saves incident radiance for every voxel in batches. At 32³ this takes 6 MiB of scratch space in Game and 24 MiB in Quality and Full. The GI solver needs no dense 3D storage. The separately selected lamp shadows may use a grid or a cone field.
 
-1. The mesh draw records visible positions, octahedral normals, albedo and depth in a 2D light image. Three lists group pixel IDs by the adjacent pair of sweep planes needed along each axis.
+1. The mesh draw records visible positions, octahedral normals, albedo and depth in a 2D light image. Three lists group receivers by the adjacent pair of sweep planes needed along each axis. Each entry stores two 16-bit pixel coordinates in a single word. A ray can fetch the surface directly and only needs a linear address when it contributes energy.
 2. Each direction streams two planes through 16 KiB of workgroup memory. [Vertical occupancy masks](columns.js) and lamp lists per XZ column provide opacity and emission on demand. A bit marks each solid layer. A second mask indexes one extra byte per partially covered layer in textured scenes. Lamps and walls behind the camera still affect direct light. The demo supports 16 or 32 slices.
 3. When the planes straddle a visible point, the shader interpolates incident light and projects it onto the mesh normal. Fixed-point atomic adds integrate directions into RGB per pixel. Curved surfaces can differ from the volume solver's six-lobe interpolation.
 4. Eight screen-space searches track the local horizon. Newly covered angles estimate contact darkening and light reflected from nearby facing surfaces. Position and normal weights guide upsampling to the display resolution. Horizon, baked Mesh AO and SSAO are mutually exclusive.

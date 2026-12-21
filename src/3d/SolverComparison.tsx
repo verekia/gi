@@ -72,8 +72,8 @@ export const giMethods = [
 // Citadel, Game, shared grid, 128 lamps. Each row uses the same direct pass.
 // Ranges cover four run medians, rotating the starting solver each time.
 export const citadelBenchmarks = {
-  sweep: { gi: 1.11, giRange: [1.11, 1.11], ms: 2.42, range: [2.36, 2.42], ram: 12.78, vram: 35.32 },
-  cones: { gi: 0.33, giRange: [0.33, 0.39], ms: 1.64, range: [1.64, 1.64], ram: 12.78, vram: 29.61 },
+  sweep: { gi: 1.11, giRange: [1.11, 1.11], ms: 2.42, range: [2.42, 2.42], ram: 12.78, vram: 35.32 },
+  cones: { gi: 0.33, giRange: [0.33, 0.33], ms: 1.64, range: [1.64, 1.64], ram: 12.78, vram: 29.61 },
   sh: { gi: 0.2, giRange: [0.2, 0.26], ms: 1.44, range: [1.44, 1.97], ram: 12.78, vram: 27.34 },
   apv: {
     gi: null,
@@ -82,13 +82,13 @@ export const citadelBenchmarks = {
     range: [0.52, 0.72],
     ram: 12.78,
     vram: 24.03,
-    firstFrame: 1.57,
+    firstFrame: 1.54,
     download: 159276,
   },
-  links: { gi: 0.13, giRange: [0.13, 0.13], ms: 1.44, range: [1.44, 1.57], ram: 12.78, vram: 29.95 },
-  image: { gi: 1.64, giRange: [1.64, 1.64], ms: 2.82, range: [2.82, 2.88], ram: 6.8, vram: 25.1 },
+  links: { gi: 0.13, giRange: [0.13, 0.13], ms: 1.44, range: [1.44, 1.44], ram: 12.78, vram: 29.95 },
+  image: { gi: 1.64, giRange: [1.57, 1.7], ms: 2.82, range: [2.82, 2.82], ram: 6.8, vram: 25.1 },
   surface: { gi: 0.13, giRange: [0.13, 0.13], ms: 1.38, range: [1.38, 1.38], ram: 12.78, vram: 29.1 },
-  rhrc: { gi: 4.98, giRange: [4.98, 5.05], ms: 6.29, range: [6.23, 6.29], ram: 12.78, vram: 58.19 },
+  rhrc: { gi: 4.69, giRange: [4.59, 4.78], ms: 6, range: [5.9, 6.09], ram: 12.78, vram: 58.19 },
 } as const
 
 // Sweep RC for timing. Direct-only RGB SSIM with bounce disabled.
