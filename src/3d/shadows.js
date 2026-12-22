@@ -4,6 +4,7 @@ import { coordinates, layout } from './mesh-ao.js'
 import { cityRange, lightTypes, maxLights } from './lights.js'
 import {
   buriedFaces,
+  hiddenTexels,
   cacheResolution,
   faceBounds,
   surfacePoints,
@@ -426,7 +427,6 @@ const cacheShader = outdoor =>
   chartType +
   `
 @group(0) @binding(0) var<storage,read> charts:array<Chart>;
-@group(0) @binding(1) var<storage,read> buried:array<u32>;
 @group(0) @binding(3) var<uniform> sources:Sources;
 ` +
   directLighting +
@@ -437,22 +437,12 @@ struct Surface {
   @location(0) world:vec3f,
   @location(1) normal:vec3f,
   @location(2) contact:vec4f,
-  @location(3) @interpolate(flat) inset:vec4f,
 }
 @vertex fn surface(@location(0) p:vec3f,@location(1) n:vec3f,@builtin(vertex_index) id:u32)->Surface{
   let chart=charts[id];
-  let face=id/6u;
-  var inset=vec4f(1e9,1e9,-1e9,-1e9);
-  if((buried[2u+(face>>5u)]&(1u<<(face&31u)))!=0u){
-    let base=face*6u;
-    let dims=vec2f(f32(buried[0]),f32(buried[1]));
-    inset=vec4f(charts[base].uv*dims+1.9,charts[base+2u].uv*dims-1.9);
-  }
-  return Surface(vec4f(chart.clip,0,1),p,n,chart.contact,inset);
+  return Surface(vec4f(chart.clip,0,1),p,n,chart.contact);
 }
 @fragment fn irradiance(i:Surface)->@location(0) vec4f {
-  // Skip the buried interior beyond a two-texel rim, matching surfacePoints().
-  if(all(i.clip.xy>=i.inset.xy) && all(i.clip.xy<=i.inset.zw)){discard;}
   // Affect only the strip and its bilinear neighbors. A surface can
   // reappear on the far side of a narrow obstruction.
   let texel=sources.info.y/${cacheResolution}.;
@@ -499,13 +489,17 @@ export class SurfaceCache {
       if (atlas.width * atlas.height > 2 ** 20) throw RangeError('Direct atlas exceeds 20-bit texel addresses')
       const coarse = layout(mesh, extent, sources.n)
       this.bounceSize = [coarse.width, coarse.height]
-      this.receivers = upload(device, surfacePoints(coarse, mesh, extent, data), GPUBufferUsage.STORAGE)
+      this.receivers = upload(
+        device,
+        surfacePoints(coarse, mesh, extent, data, hiddenTexels(scene, coarse, sources.n)),
+        GPUBufferUsage.STORAGE,
+      )
       this.bounceUV = upload(device, coordinates(coarse), GPUBufferUsage.STORAGE)
     }
     const inputs = [{ binding: 0, resource: { buffer: this.charts } }]
-    const buried = buriedFaces(scene)
+    const hidden = hiddenTexels(scene, atlas)
     if (shared) {
-      const points = surfacePoints(atlas, mesh, extent, data, buried)
+      const points = surfacePoints(atlas, mesh, extent, data, hidden)
       this.points = device.createBuffer({
         size: points.byteLength,
         usage: GPUBufferUsage.STORAGE,
@@ -516,12 +510,21 @@ export class SurfaceCache {
       inputs[0].resource.buffer = this.points
       inputs.push({ binding: 1, resource: this.view })
     } else {
-      const words = new Uint32Array(2 + Math.max(1, Math.ceil(buried.length / 32)))
-      words[0] = atlas.width
-      words[1] = atlas.height
-      for (let i = 0; i < buried.length; i++) if (buried[i]) words[2 + (i >> 5)] |= 1 << (i & 31)
-      this.buried = upload(device, words, GPUBufferUsage.STORAGE)
-      inputs.push({ binding: 1, resource: { buffer: this.buried } })
+      // The stencil test drops hidden texels before they are shaded.
+      const size = [atlas.width, atlas.height]
+      this.mask = device.createTexture({
+        label: 'Hidden surface texels',
+        size,
+        format: 'stencil8',
+        usage: GPUTextureUsage.COPY_DST | GPUTextureUsage.RENDER_ATTACHMENT,
+      })
+      device.queue.writeTexture(
+        { texture: this.mask, aspect: 'stencil-only' },
+        hidden,
+        { bytesPerRow: atlas.width },
+        size,
+      )
+      this.maskView = this.mask.createView()
     }
     if (shared || !sources.scene?.motion) inputs.push({ binding: 14, resource: sunView })
     this.charts.unmap()
@@ -555,6 +558,7 @@ export class SurfaceCache {
       colorAttachments: [
         { view: this.view, loadOp: smooth ? 'load' : 'clear', clearValue: [0, 0, 0, 0], storeOp: 'store' },
       ],
+      depthStencilAttachment: { view: this.maskView, stencilReadOnly: true },
     })
     const t = smooth ? 1 - Math.exp(-dt / 40) : 1
     pass.setBlendConstant([t, t, t, t])
@@ -569,7 +573,7 @@ export class SurfaceCache {
     this.texture.destroy()
     this.charts.destroy()
     this.points?.destroy()
-    this.buried?.destroy()
+    this.mask?.destroy()
     this.receivers?.destroy()
     this.bounceUV?.destroy()
   }
@@ -621,6 +625,12 @@ export function cachePipeline(device, shared, outdoor = false, small = false) {
           },
         },
       ],
+    },
+    depthStencil: {
+      format: 'stencil8',
+      stencilFront: { compare: 'equal' },
+      stencilBack: { compare: 'equal' },
+      stencilWriteMask: 0,
     },
   })
 }

@@ -37,7 +37,7 @@ export async function openMethod(session, method) {
   lights.forEach((lamp, i) => (lamp.position = origins[i].slice()))
   let preset
   if (method.solver === 'apv') {
-    const response = await fetch('/public/apv/' + tree.assetStem(name) + '.bin')
+    const response = await fetch('/public/apv/' + (tree.apvStem ?? tree.assetStem)(name) + '.bin')
     if (!response.ok) throw Error('Missing APV file')
     const raw = await new Response(response.body.pipeThrough(new DecompressionStream('gzip'))).arrayBuffer()
     preset = tree.decodeAPV(raw, tree.lampKey(name, lights))

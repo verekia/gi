@@ -22,12 +22,11 @@ export function faceBounds(mesh) {
 // A face enclosed by another closed box is behind that box from every
 // outside view. The box must also extend a little in front of the face.
 // Skip the moving suffix, both as a cover and as a covered face.
-const buriedCache = new WeakMap()
-export function buriedFaces({ mesh, extent, boxStarts = [], motion }) {
-  let buried = buriedCache.get(mesh)
-  if (buried) return buried
-  buried = new Uint8Array(mesh.length / 54)
-  buriedCache.set(mesh, buried)
+const coverCache = new WeakMap()
+function covers({ mesh, extent, boxStarts = [], motion }) {
+  const saved = coverCache.get(mesh)
+  if (saved) return saved
+  const buried = new Uint8Array(mesh.length / 54)
   const boxes = faceBounds(mesh)
   const end = motion?.start ?? mesh.length
   const size = 16
@@ -59,7 +58,66 @@ export function buriedFaces({ mesh, extent, boxStarts = [], motion }) {
       break
     }
   }
-  return buried
+  const result = { buried, boxes, buckets, bin, size, end }
+  coverCache.set(mesh, result)
+  return result
+}
+export const buriedFaces = scene => covers(scene).buried
+
+// Mark the texels of an atlas that no outside view can sample: the interior
+// of a buried face, and the part of any face that lies inside another box.
+// Stay one texel clear of an exposed area for the bilinear lookup, plus a
+// fixed distance for rounding at a silhouette.
+export function hiddenTexels(scene, atlas, resolution = cacheResolution) {
+  const { mesh, extent } = scene
+  const { buried, boxes, buckets, bin, size, end } = covers(scene)
+  const hidden = new Uint8Array(atlas.width * atlas.height)
+  const lift = extent / 1000
+  const rim = 1 + resolution / cacheResolution
+  const edge = Math.ceil(rim)
+  for (const { i, x, y, w, h } of atlas.islands) {
+    if (i >= end) continue
+    const start = x + y * atlas.width
+    if (buried[i / 54] && w > 2 * edge)
+      for (let j = edge; j < h - edge; j++)
+        hidden.fill(1, start + j * atlas.width + edge, start + j * atlas.width + w - edge)
+    // Only faces across an axis have a simple outline inside a box.
+    const axis = [0, 1, 2].find(k => Math.abs(mesh[i + 3 + k]) === 1)
+    if (axis === undefined) continue
+    const j = i / 9
+    const low = [0, 1, 2].map(k => bin(boxes[j + k])),
+      high = [0, 1, 2].map(k => bin(boxes[j + 3 + k]))
+    const plane = mesh[i + axis] + mesh[i + 3 + axis] * lift
+    const found = new Set()
+    for (let c = low[2]; c <= high[2]; c++)
+      for (let b = low[1]; b <= high[1]; b++)
+        for (let a = low[0]; a <= high[0]; a++)
+          for (const box of buckets[a + size * (b + size * c)] ?? []) {
+            if (j >= box && j < box + 36) continue
+            const outside = k =>
+              k === axis
+                ? plane < boxes[box + k] || plane > boxes[box + 9 + k]
+                : boxes[j + 3 + k] < boxes[box + k] || boxes[j + k] > boxes[box + 9 + k]
+            if (![0, 1, 2].some(outside)) found.add(box)
+          }
+    for (const box of found)
+      for (let q = 0; q < h; q++)
+        for (let p = 0; p < w; p++) {
+          const u = p / (w - 1),
+            v = q / (h - 1)
+          let inside = true
+          for (let k = 0; k < 3 && inside; k++) {
+            if (k === axis) continue
+            const du = mesh[i + 9 + k] - mesh[i + k],
+              dv = mesh[i + 45 + k] - mesh[i + k]
+            const at = mesh[i + k] + u * du + v * dv
+            const gap = rim * (Math.abs(du) / (w - 1) + Math.abs(dv) / (h - 1))
+            inside = at >= boxes[box + k] + gap && at <= boxes[box + 9 + k] - gap
+          }
+          if (inside) hidden[start + p + q * atlas.width] = 1
+        }
+  }
+  return hidden
 }
 
 function contains(mesh, face, x, y, z) {
@@ -206,7 +264,7 @@ export function writeContacts(data, mesh, boxes, extent) {
 // the buffer face similar directions and use the same cluster light list.
 // Records contain xyz (16 bits each), a signed normal (9 bits per axis,
 // biased by 255) and a 20-bit index back into the original surface atlas.
-export function surfacePoints(atlas, mesh, extent, data, buried) {
+export function surfacePoints(atlas, mesh, extent, data, hidden) {
   if (atlas.width * atlas.height > 2 ** 20) throw RangeError('Surface cache exceeds 20-bit addressing')
   const capacity = atlas.islands.reduce((sum, r) => sum + r.w * r.h, 0)
   const records = new Uint32Array(capacity * 3)
@@ -216,9 +274,6 @@ export function surfacePoints(atlas, mesh, extent, data, buried) {
   let count = 0
   for (const island of atlas.islands) {
     const { i, x, y, w, h } = island
-    // Rounding at a silhouette can show the rim of a buried face, never
-    // its interior. Keep two texels for the bilinear lookup.
-    const rim = buried?.[i / 54] ? 2 : w
     const nx = mesh[i + 3],
       ny = mesh[i + 4],
       nz = mesh[i + 5]
@@ -233,7 +288,7 @@ export function surfacePoints(atlas, mesh, extent, data, buried) {
     // Match the tangent offset used by the raster cache at buried contacts.
     for (let j = 0; j < h; j++)
       for (let k = 0; k < w; k++) {
-        if (Math.min(j, h - 1 - j) >= rim && Math.min(k, w - 1 - k) >= rim) continue
+        if (hidden?.[x + k + (y + j) * atlas.width]) continue
         const u = (k + chartMargin) / (w - 1 + 2 * chartMargin),
           v = (j + chartMargin) / (h - 1 + 2 * chartMargin)
         const a = i,

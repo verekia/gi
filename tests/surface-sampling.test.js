@@ -1,6 +1,13 @@
 import assert from 'node:assert/strict'
 import test from 'node:test'
-import { buriedFaces, faceBounds, surfaceContacts, surfacePoints, writeCharts } from '../src/3d/surface-sampling.js'
+import {
+  buriedFaces,
+  faceBounds,
+  hiddenTexels,
+  surfaceContacts,
+  surfacePoints,
+  writeCharts,
+} from '../src/3d/surface-sampling.js'
 import { layout } from '../src/3d/mesh-ao.js'
 import { buildScene, mesh as builder } from '../src/3d/scene.js'
 
@@ -103,27 +110,49 @@ test('A moving suffix neither covers a face nor counts as covered', () => {
   assert.deepEqual([...buriedFaces(hull).subarray(6, 12)], [1, 0, 0, 0, 0, 0])
 })
 
-test('Surface points skip only the interior of buried faces', () => {
+test('Surface points skip only texels that no outside view can sample', () => {
   for (const name of ['room', 'citadel', 'harbor']) {
     const scene = buildScene(name, 32, true)
-    const { mesh, extent } = scene
+    const { mesh, extent, boxStarts, motion } = scene
     const atlas = layout(mesh, extent, 48)
     const data = new Float32Array((mesh.length / 9) * 8)
     writeCharts(data, atlas)
-    const buried = buriedFaces(scene)
+    const bounds = faceBounds(mesh)
+    const boxes = boxStarts
+      .filter(j => (j + 36) * 9 <= (motion?.start ?? mesh.length))
+      .map(j => [bounds.subarray(j, j + 3), bounds.subarray(j + 9, j + 12)])
+    const hidden = hiddenTexels(scene, atlas, 48)
     const all = surfacePoints(atlas, mesh, extent, data)
+    const points = surfacePoints(atlas, mesh, extent, data, hidden)
     const kept = new Set()
-    const points = surfacePoints(atlas, mesh, extent, data, buried)
     for (let i = 0; i < points.length; i += 3) kept.add(points[i + 2] & 0xfffff)
     assert.equal(kept.size, points.length / 3)
     let skipped = 0
+    // Every bilinear neighbor of a skipped texel lies just inside a solid box.
     for (const { i, x, y, w, h } of atlas.islands)
-      for (let dy = 0; dy < h; dy++)
-        for (let dx = 0; dx < w; dx++) {
-          const rim = Math.min(dx, w - 1 - dx) < 2 || Math.min(dy, h - 1 - dy) < 2
-          const skip = buried[i / 54] && !rim
-          skipped += skip
-          assert.equal(kept.has((y + dy) * atlas.width + x + dx), !skip)
+      for (let q = 0; q < h; q++)
+        for (let p = 0; p < w; p++) {
+          const pixel = (y + q) * atlas.width + x + p
+          assert.equal(kept.has(pixel), !hidden[pixel])
+          if (!hidden[pixel]) continue
+          skipped++
+          for (const [a, b] of [
+            [p - 1, q],
+            [p + 1, q],
+            [p, q - 1],
+            [p, q + 1],
+          ]) {
+            const u = Math.max(0, Math.min(1, a / (w - 1))),
+              v = Math.max(0, Math.min(1, b / (h - 1)))
+            const at = [0, 1, 2].map(
+              k =>
+                mesh[i + k] +
+                u * (mesh[i + 9 + k] - mesh[i + k]) +
+                v * (mesh[i + 45 + k] - mesh[i + k]) +
+                (mesh[i + 3 + k] * extent) / 1000,
+            )
+            assert.ok(boxes.some(([lo, hi]) => at.every((s, k) => s >= lo[k] - 1e-4 && s <= hi[k] + 1e-4)))
+          }
         }
     assert.ok(skipped > 0, name)
     assert.equal(points.length, all.length - 3 * skipped)

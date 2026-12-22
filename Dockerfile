@@ -13,7 +13,7 @@ COPY . .
 
 RUN bun run build && test -s out/harbor/index.html && test -s out/scenes/sponza-v2.rcz && test -s out/scenes/bistro-v2.rcz && \
     test -s out/alpine-river/index.html && test -s out/scenes/alpine-river-v1.rcz && \
-    for scene in citadel-v1 arcade-v1 room-v1 wells-v1 sponza-v2 bistro-v2 alpine-river-v1; do test -s "out/apv/$scene.bin" || exit 1; done
+    for scene in citadel-v2 arcade-v2 room-v2 wells-v2 sponza-v3 bistro-v3 alpine-river-v2; do test -s "out/apv/$scene.bin" || exit 1; done
 
 # Production stage
 

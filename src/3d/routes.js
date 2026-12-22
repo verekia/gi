@@ -19,6 +19,11 @@ export function assetStem(name) {
   return name + (name === 'sponza' || name === 'bistro' ? '-v2' : '-v1')
 }
 
+// Probe files also change with the probe layout, on their own schedule.
+export function apvStem(name) {
+  return name + (name === 'sponza' || name === 'bistro' ? '-v3' : '-v2')
+}
+
 export function sceneFromURL(url) {
   const slug = url.pathname.replace(/^\/|\/$/g, '')
   const name = slug && slug !== '3d' ? slug : url.searchParams.get('scene')

@@ -1,7 +1,7 @@
 // Node 25+, Chrome and playwright-core. The browser reads only local assets.
 import { mkdir, writeFile } from 'node:fs/promises'
 import { gzipSync } from 'node:zlib'
-import { assetStem, bakedScenes } from '../src/3d/routes.js'
+import { apvStem, bakedScenes } from '../src/3d/routes.js'
 import { apvMagic, apvVersion, decodeAPV } from '../src/3d/apv.js'
 
 function encode({ key, count, owners, coefficients }) {
@@ -111,7 +111,7 @@ try {
       await page.goto('http://localhost/')
       const result = await page.evaluate(bake, name)
       const bytes = encode(result)
-      await writeFile('public/apv/' + assetStem(name) + '.bin', bytes)
+      await writeFile('public/apv/' + apvStem(name) + '.bin', bytes)
       console.log(name, result.count, 'probes', bytes.length, 'bytes')
     } finally {
       await page.close()

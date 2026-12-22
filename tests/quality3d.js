@@ -4,7 +4,7 @@ import { createKernels } from '../src/3d/volume.js'
 import { encodeLighting } from '../src/3d/lighting.js'
 import { giIds } from '../src/3d/methods.js'
 import { decodeAPV, lampKey } from '../src/3d/apv.js'
-import { assetStem } from '../src/3d/routes.js'
+import { apvStem } from '../src/3d/routes.js'
 import { shadowBudget, supportsGI } from '../src/3d/lamp-shadows.js'
 import { rgbSSIM, shadowEdges } from './ssim.js'
 import { createReference, referencePipelines } from '../src/3d/reference.js'
@@ -399,7 +399,7 @@ async function measureSequence(name, samples, frames, methods, width, yawStep, f
     for (const l of lamps) l.color = lampColor(l)
     let preset, halfReference
     if (methods.some(m => m.solver === 'apv')) {
-      const response = await fetch('/public/apv/' + assetStem(name) + '.bin')
+      const response = await fetch('/public/apv/' + apvStem(name) + '.bin')
       if (!response.ok) throw Error('Missing APV fixture')
       const raw = await new Response(response.body.pipeThrough(new DecompressionStream('gzip'))).arrayBuffer()
       preset = decodeAPV(raw, lampKey(name, lamps))

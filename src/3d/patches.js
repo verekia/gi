@@ -766,7 +766,11 @@ fn patchSample(p:vec3f,n:vec3f,ng:vec3f,pixel:vec2f)->vec3f{
    let at=clamp(q,vec2i(0),size-1);
    let delta=1.-abs(vec2f(q)-uv);
    if(delta.x*delta.y==0.){continue;}
-   let w=delta.x*delta.y*similarity(guide,textureLoad(patches,at,${faces ? 1 : 3},0));
+   // A thin edge can lack a matching neighbor. Fall back to any lit one
+   // instead of leaving the pixel black.
+   let other=textureLoad(patches,at,${faces ? 1 : 3},0);
+   if(other.w==0.){continue;}
+   let w=delta.x*delta.y*(similarity(guide,other)+.0001);
    ${
      faces
        ? `light+=textureLoad(patches,at,0,0).rgb*w;`
@@ -777,7 +781,7 @@ fn patchSample(p:vec3f,n:vec3f,ng:vec3f,pixel:vec2f)->vec3f{
    sum+=w;
   }
  }
- return max(vec3f(0),light/max(.001,sum));
+ return max(vec3f(0),light/max(.0000001,sum));
 }
 `
 

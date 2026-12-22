@@ -104,7 +104,7 @@ export const citadelBenchmarks = {
     ram: 12.78,
     vram: 23.37,
     firstFrame: 1.41,
-    download: 159276,
+    download: 110322,
   },
   links: { gi: 0.13, giRange: [0.13, 0.2], ms: 1.25, range: [1.25, 1.25], ram: 12.78, vram: 29.3 },
   image: { gi: 0.79, giRange: [0.79, 0.79], ms: 1.84, range: [1.77, 1.84], ram: 6.8, vram: 24.45 },

@@ -1,6 +1,6 @@
 import { lampColor, sceneLamps } from '../src/3d/lamps.js'
 import { FrameTiming, queriesPerFrame, updateMedian } from '../src/3d/frame-timing.js'
-import { assetStem } from '../src/3d/routes.js'
+import { apvStem } from '../src/3d/routes.js'
 import { decodeAPV, lampKey } from '../src/3d/apv.js'
 import { ImageSweep, imageKernels } from '../src/3d/image-sweep.js'
 import { lanterns, orbitRadius } from '../src/3d/citadel.js'
@@ -488,7 +488,7 @@ export function lightingMemory(scene, volume, renderer, emit) {
         cache.texture.width * cache.texture.height * 8 +
         cache.charts.size +
         (cache.points?.size ?? 0) +
-        (cache.buried?.size ?? 0)
+        (cache.mask ? cache.mask.width * cache.mask.height : 0)
     }
   }
   return { ramMiB: ram / 2 ** 20, vramMiB: vram / 2 ** 20 }
@@ -547,7 +547,7 @@ export async function benchmarkHybrid(
       let preset,
         downloadBytes = 0
       if (solver === 'apv' && count === 128 && mode === 'game' && method.file !== false) {
-        const file = await (await fetch('/public/apv/' + assetStem('citadel') + '.bin')).blob()
+        const file = await (await fetch('/public/apv/' + apvStem('citadel') + '.bin')).blob()
         downloadBytes = file.size
         const raw = await new Response(file.stream().pipeThrough(new DecompressionStream('gzip'))).arrayBuffer()
         preset = decodeAPV(
