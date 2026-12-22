@@ -385,13 +385,16 @@ fn surfaceLight(p:vec3f,n:vec3f,contact:vec3f) -> vec3f {
       slab=clusters+2*(axis*slices+slice)+u32(n[axis]<0.);
     }
   }
-  for(var j=0u;j<(count+31)/32;j++){
-    var mask=blocks[block].masks[j]&blocks[slab].masks[j];
-    while(mask!=0){
-      let i=j*32+countTrailingZeros(mask);
-      mask&=mask-1;
-      sum+=lampAt(p,n,contact,i,false);
-    }
+  // Visit all lamps in one loop. Threads run in groups on a GPU, and an
+  // outer loop over words would make each wait for the fullest of every word.
+  let end=(count+31)/32;
+  var j=0u;
+  var mask=select(0u,blocks[block].masks[0]&blocks[slab].masks[0],end>0u);
+  loop {
+    while(mask==0u && j+1u<end){j++;mask=blocks[block].masks[j]&blocks[slab].masks[j];}
+    if(mask==0u){break;}
+    sum+=lampAt(p,n,contact,j*32+countTrailingZeros(mask),false);
+    mask&=mask-1u;
   }
   return sum;
 }

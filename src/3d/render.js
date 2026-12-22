@@ -87,7 +87,7 @@ ${image || patches ? '' : '@group(0) @binding(1) var light:texture_3d<f32>;'}
 @group(0) @binding(2) var linearSampler:sampler;
 @group(0) @binding(3) var<uniform> sources:Sources;
 struct Vertex {
-  @builtin(position) clip:vec4f,
+  @builtin(position) @invariant clip:vec4f,
   @location(0) world:vec3f,
   @location(1) normal:vec3f,
   @location(2) material:vec3f,
@@ -95,6 +95,7 @@ struct Vertex {
   ${cached ? '@location(4) @interpolate(perspective,centroid) chart:vec2f,' : ''}
   ${sparse ? '@location(5) @interpolate(perspective,centroid) bounceUV:vec2f,' : ''}
 }
+@fragment fn nothing(){}
 @vertex fn vertex(@location(0) pos:vec3f, @location(1) normal:vec3f, @location(2) m:vec3f, @builtin(instance_index) index:u32,@builtin(vertex_index) id:u32) -> Vertex {
   var out=project(pos,normal,m,index);
   ${cached ? 'out.chart=charts[id].uv;' : ''}
@@ -470,12 +471,12 @@ export class Renderer {
       })
     const attributes = [0, 1, 2].map(i => ({ shaderLocation: i, offset: 12 * i, format: 'float32x3' }))
     const meshBuffers = [{ arrayStride: 36, attributes }]
-    const pipeline = (vertex, fragment, buffers, moduleOverride = module) =>
+    const pipeline = (vertex, fragment, buffers, moduleOverride = module, target = {}, depthCompare = 'less') =>
       device.createRenderPipelineAsync({
         layout: 'auto',
         vertex: { module: moduleOverride, entryPoint: vertex, buffers },
-        fragment: { module: moduleOverride, entryPoint: fragment, targets: [{ format: hdr }] },
-        depthStencil: { format: 'depth24plus', depthWriteEnabled: true, depthCompare: 'less' },
+        fragment: { module: moduleOverride, entryPoint: fragment, targets: [{ format: hdr, ...target }] },
+        depthStencil: { format: 'depth24plus', depthWriteEnabled: true, depthCompare },
         multisample: { count: 4 },
       })
     // The optional indirect-only SSAO path reuses the 4x depth buffer.
@@ -606,13 +607,15 @@ export class Renderer {
       const image = kind === 'image'
       const lit = (sparse, shared) => device.createShaderModule({ code: geometry(image, true, false, sparse, shared) })
       const level = lit(kind === 'sparse', 'analytic')
-      const [draw, mapped, other, pipelines] = await Promise.all([
-        pipeline('vertex', 'material', meshBuffers, level),
-        pipeline('mapped', 'mappedMaterial', uvBuffers, level),
+      const [draw, mapped, other, front, pipelines] = await Promise.all([
+        pipeline('vertex', 'material', meshBuffers, level, {}, 'less-equal'),
+        pipeline('mapped', 'mappedMaterial', uvBuffers, level, {}, 'less-equal'),
         pipeline('vertex', 'material', meshBuffers, lit(false, 'traced')),
+        renderer.frontDraw ?? pipeline('vertex', 'nothing', meshBuffers, module, { writeMask: 0 }),
         renderer.analyticPipelines ?? analyticPipelines(device),
       ])
       renderer.analyticPipelines = pipelines
+      renderer.frontDraw = front
       draws[kind] = { draw, mapped, other }
     }
     renderer.prepareGrid = async () => {
@@ -1219,6 +1222,17 @@ export class Renderer {
         main.draw(3)
       } else drawModel(main, model, view, this.modelDraw, this.modelGroup, this.solidDraw, this.solidGroup)
     } else {
+      // Analytic shadows make every pixel expensive. Find the front surfaces
+      // first, so GPUs that shade in draw order skip the ones behind them.
+      if (this.shadows?.analytic && level) {
+        this.frontGroup ??= this.bind(this.frontDraw, { buffer: this.options }, null, null, {
+          buffer: this.sources.lights,
+        })
+        main.setPipeline(this.frontDraw)
+        main.setBindGroup(0, this.frontGroup)
+        main.setVertexBuffer(0, this.mesh)
+        main.draw(this.mesh.size / 36)
+      }
       main.setPipeline(mapped ? this.activeMapped : level ? this.levelDraw : draw)
       main.setBindGroup(0, mapped ? this.map.group : level || this.group)
       if (mapped) main.setVertexBuffer(1, this.map.uv)
