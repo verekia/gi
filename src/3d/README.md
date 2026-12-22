@@ -35,14 +35,14 @@ In short Chrome runs on an Apple M3 at 640 × 480, switching from All lighting t
 
 ## Lamp shadows
 
-Under **Global illumination**, choose how surfaces reflect light. Under **Direct lamp lighting**, choose how lamps cast shadows. Switching GI in the sidebar or comparison table keeps your direct lighting choice. To isolate direct light, turn off **Diffuse bounce** or **Screen bounce**. The sun uses its own shadow map. The path tracer tests visibility against the triangles.
+Under **Global illumination**, choose how surfaces reflect light. Under **Direct lamp lighting**, choose how lamps cast shadows. Switching GI in the sidebar or comparison table keeps your direct lighting choice. To isolate direct light, turn off **Diffuse bounce**. The sun uses its own shadow map. The path tracer tests visibility against the triangles.
 
 The Citadel starts with **Shared grid** for all GI methods. Alpine river starts with **Clearance shadows**. The rest start with **Mesh maps**. Harbor defaults to Surface cache and also supports Surface Patches. Old links still work. In earlier measurements, **Hybrid** means Sweep RC with mesh maps. **Split** means voxel cones with ranked maps in the Citadel and mesh maps elsewhere. Some earlier experiments combined direct light and bounce in the solver. The live site always separates the two choices.
 
 - **Ranked maps** selects lamps for detailed depth maps by power or camera priority. The [Citadel](https://gi.verekia.com/citadel/?solver=sweep&visibility=budget&budget=64) fills in the remaining lamps with voxel cones. Other scenes test those lamps with the shared grid, keeping their usual material response. The starting budget is 64 maps in the Citadel, eight in Harbor, four in Alpine river, Sponza and Bistro and one in each smaller scene. Choose **All lights** to give every lamp a map.
-- **Clearance shadows** shares a field of distances to nearby surfaces across all lamps. Filtering this field helps thin edges cast shadows. The shader samples up to 16 points per ray in the two-lamp scenes and eight elsewhere. Long rays can still skip blockers.
+- **Clearance shadows** shares a field of distances to nearby surfaces across all lamps. Filtering this field helps thin edges cast shadows. In the two-lamp scenes the shader steps along each ray by the distance it reads, up to 48 times. Elsewhere it samples eight points, so long rays can still skip blockers. Each distance is compared with the height of the ray above its own surface, which keeps a flat floor from shading itself.
 - **Mesh maps** tests every lamp against depth rendered from that lamp. The cost grows with moving lamps and caster count. The Citadel caches direct lighting on mesh surfaces. Sponza and Bistro evaluate the material response at each visible pixel.
-- **Shared grid** tests up to 12 points per ray in the two-lamp scenes and eight elsewhere in a common occupancy texture. Procedural scenes use 192³ cells (6.75 MiB). The ferry updates just the strip it crosses. Sponza and Bistro build 96³ coverage grids (0.84 MiB) from triangle area and average material opacity. This saves shadow atlas memory but can blur edges or miss thin blockers. These grids are extra shadow data even with Image sweep.
+- **Shared grid** tests eight points per ray in a common occupancy texture. In the two-lamp scenes it takes 12 to 64 depending on the length of the ray. Procedural scenes use 192³ cells (6.75 MiB). The ferry updates just the strip it crosses. Sponza and Bistro build 96³ coverage grids (0.84 MiB) from triangle area and average material opacity. This saves shadow atlas memory but can blur edges or miss thin blockers. These grids are extra shadow data even with Image sweep.
 - **Analytic shadows** tests pixels against the solids that make up a level instead of a map or grid. Edges stay sharp at any distance and walls that touch leave no gap for light. It needs a static level built from boxes, boxes cut by planes and upright cones. The Citadel, Stone arcade, Light wells and Cornell room qualify. See [how it works](#analytic-shadows).
 - **Unshadowed** skips the lamp blocker test. It keeps lamp falloff, sun shadows, ambient occlusion and the selected GI solver. Expect light through walls.
 
@@ -183,7 +183,7 @@ Against [60311f1](https://github.com/verekia/gi/commit/60311f1) in headless Chro
 All solvers support these two static levels. They skip the procedural box cleanup. Mesh AO has no prebuilt maps here. Use SSAO or try Horizon with Image sweep.
 
 - [Surface links](model-links.js) uses mesh shadow maps by default. At setup the CPU builds a temporary triangle hierarchy and the GPU traces through it, skipping transparent cutouts. Each hit stores its textured diffuse color and an address. Hits within the same quarter-unit cell with the same quantized normal share a lighting sample. The cache picks a hit near the center of that cell. Thin, closely spaced layers can share light. Moving a lamp relights the samples without retracing the mesh. No lightmap UVs or extra downloads are needed.
-- [Image sweep](image-sweep.js) samples the textured mesh from the camera, including normal maps and cutouts. Offscreen occlusion uses triangle area and average material coverage in each grid cell. This can soften shadows from foliage and fabric. Reflected light comes from surfaces in the light image, including its optional margin.
+- [Image sweep](image-sweep.js) samples the textured mesh from the camera, including normal maps and cutouts. Offscreen occlusion uses triangle area and average material coverage in each grid cell. This can soften shadows from foliage and fabric. Reflected light comes from every wall cell of the grid, including those behind the camera.
 
 **Setup cost.** Surface links reserves 5, 10 or 20 MiB for the imported surface cache depending on the ray count, in addition to the link tables, probe textures and shadow maps. At 32³ in Game it reserves 10 MiB. The temporary hierarchy adds CPU and GPU memory during setup. Image sweep builds compact columns and allocates the light image on the first frame.
 
@@ -224,6 +224,8 @@ The maps are valid for static geometry and moving lights. New or moving geometry
 The **Bloom** selector offers Off, Fast and Smooth. Fast combines four downsampled images using bilinear sampling. Smooth reconstructs each with a cubic B-spline and combines them at quarter width and height. Pairing adjacent weights reduces each 4 × 4 filter to four bilinear reads. The result reuses mip level 2 after the downsampling chain completes, adding one render pass with no extra texture allocation. Switching modes reuses the existing lighting solution.
 
 In separate four-second 1920 × 1080 Chrome runs on the M3 with 256 animated lights, camera motion, 32³ Sweep Quality, SSAO and bounce, both Fast and Smooth averaged 59.8 completed frames/s. The 95th percentile from submission to completion was 14.4 ms with Fast and 14.9 ms with Smooth. These are measurements of the whole frame and include timing variation.
+
+**Active cells.** A surface blends the eight cells in front of it, so most of the grid is never shown. [We list the cells](active-cells.js) that a surface can read, and Sweep RC, Voxel cones, Live SH probes, Baked APV and Surface links gather light for those alone. The bounce pass covers only solid cells next to open air. Light still travels through the whole grid.
 
 ## Choosing a game budget
 
@@ -405,7 +407,7 @@ Open **Methods → Light leaks, bounce error and flicker**. With Shared grid hel
 
 **What changed.** The direct mesh path limits lamp range to 24 world units in the large scenes. Voxel methods mixed the lamps together and carried that light much farther. At Game settings, Sweep now halves free-space transmission over one range along the sweep axis. Cones fade along their ray over a wide footprint centered at 1.25 ranges. These approximations also attenuate reflected light. We multiply the lamp contribution to diffuse emission by √2 to compensate for about half a range. The compensation excludes sunlight. These are approximations to the finite light budget. They cannot recover individual lamp distances after mixing. Hybrid uses shadow maps for every direct lamp and keeps its original bounce.
 
-The shadow pass moves receivers less in the Citadel, and the shared grid stops light just outside the reconstructed wall. For coarse SH cells we bound the negative tail of the directional estimate using 15% of the local constant term. This helps dark patches but can brighten fully occluded directions. We retained the old indoor lookup after the room test showed more error there. Image sweep uses six more widely spaced samples per spoke for large-scene bounce and keeps tiny reconstruction weights for adjacent pixels. This catches silhouettes that would otherwise blink black when the nearest light sample is missing. Offscreen bounce remains unavailable.
+The shadow pass moves receivers less in the Citadel, and the shared grid stops light just outside the reconstructed wall. For coarse SH cells we bound the negative tail of the directional estimate using 15% of the local constant term. This helps dark patches but can brighten fully occluded directions. We retained the old indoor lookup after the room test showed more error there. Image sweep uses six more widely spaced samples per spoke for large-scene bounce and keeps tiny reconstruction weights for adjacent pixels. This catches silhouettes that would otherwise blink black when the nearest light sample is missing. At this revision Image sweep still missed bounce from outside the frame. [It no longer does](#image-sweep).
 
 To reproduce the diagnostic rows, run one view at a time in the local test page. Let the GPU cool between runs as needed.
 
@@ -500,9 +502,9 @@ console.table(await benchmarkHybrid(128, 13, 1280, 48, methods))
 
 ## Comparing methods
 
-Open **Methods** to change either GI or direct lamp lighting independently. The [GI table](SolverComparison.tsx) fixes lamp shadows at Shared grid (192³). The lamp table fixes GI at Sweep RC for timing. Each table benchmarks its own frames, so the same combination can have slightly different medians. Ranked maps uses a budget of 64 lamps sorted by power. Clicking a row keeps your current settings for the other controls.
+Open **Methods** to change either GI or direct lamp lighting independently. Switch between **Mac** and **Cloud** to see the numbers from an Apple M3 or from a cloud machine without a GPU. Each has its own [set of results](benchmarks.ts). The Mac numbers predate the [cloud optimization pass](performance.md#cloud-measurements), and so do the tables on this page unless they say otherwise. The [GI table](SolverComparison.tsx) fixes lamp shadows at Shared grid (192³). The lamp table fixes GI at Sweep RC for timing. Each table benchmarks its own frames, so the same combination can have slightly different medians. Ranked maps uses a budget of 64 lamps sorted by power. Clicking a row keeps your current settings for the other controls.
 
-The performance test uses the Citadel with 128 lamps, 1280 × 720, Game, 32³, one bounce, Smooth bloom, AO off and sunlight off. Image sweep uses a 512 × 288 bounce image. Surface cache refreshes every frame. The camera moves in every test. Lamps move except with Baked APV, where lighting is reused after the first frame.
+The performance test uses the Citadel with 128 lamps, 1280 × 720, Game, 32³, one bounce, Smooth bloom, AO off and sunlight off. Image sweep uses a 512 × 288 bounce image. Surface cache refreshes every frame. With Shared grid and Clearance shadows, each frame lights every other texel of the direct cache. The camera moves in every test. Lamps move except with Baked APV, where lighting is reused after the first frame.
 
 - **GI time** covers the GPU work to refresh indirect light, including volume injection, Image sweep receivers and any solver-specific relighting or filtering. Baked APV has no update during camera motion. Its first frame includes resolving the file and lighting the surfaces.
 - **Lamp time** covers clustering, shadow maps, lighting the surface cache and any separate fill pass for lamps outside the budget. Shared grid checks blockers while shading the cache. Analytic shadows counts its lists of blockers here and tests them in the draw pass, so compare full frames. Unshadowed still lights surfaces. Where the draw shader evaluates lamps per pixel, that work stays in the frame time. Ranked maps with Voxel cones can fuse fill into GI. The overlay counts that combined pass once under GI.
@@ -532,15 +534,15 @@ The scenes vary in more than geometry. Citadel uses 128 lamps and 64 × 64 shado
 
 We trace a second reference with blockers disabled (32 samples per pixel). Dividing the blocked by the unblocked linear intensity gives a visibility estimate for each RGB channel. We look two pixels to either side of each center horizontally and vertically. A change of at least 0.35 in any channel marks an edge if the dimmer unblocked value is at least 0.05 and at least 85% of the brighter one. This reduces false detections from surface boundaries and light falloff. Every method gets the same set of 11 × 11 RGB SSIM windows, even if it misses a shadow entirely. The score averages displayed RGB SSIM over those windows and multiplies by 100.
 
-Run `node scripts/headless.mjs shadows arcade/pillar` for one camera or `node scripts/headless.mjs shadows arcade` for all three. The other scene keys are `citadel`, `wells` and `room`. The [camera list](../../tests/quality3d.js) and [saved scores](shadow-scores.ts) use the same keys. Each pair lists the whole view first and shadow edges second.
+Run `node scripts/headless.mjs shadows arcade/pillar` for one camera or `node scripts/headless.mjs shadows arcade` for all three. The other scene keys are `citadel`, `wells` and `room`. The [camera list](../../tests/quality3d.js) and [saved scores](benchmarks.ts) use the same keys. Each pair lists the whole view first and shadow edges second.
 
 #### Shadow quality in two-lamp scenes
 
 In Stone arcade, Light wells and Cornell room, a lamp’s range exceeds the diagonal of the level. We can test the lamps directly at each surface and skip building 4,096 cluster lists. This saves a compute dispatch and nearly 128 KiB of GPU storage. The same path handles a single lamp and turns off cleanly with zero lamps.
 
-Mesh maps now compares the center and four corners of a smaller filter with less normal bias. Each comparison still uses bilinear filtering. In the Stone arcade stair motion test, the largest step fell from 1.22 to 1.20 pixels with no backward motion. A four-corner filter without the center gave sharper stills but introduced backward steps. Citadel keeps its nine comparisons and wider contact filter.
+Mesh maps now compares the center and four corners of a smaller filter with less normal bias. Each comparison still uses bilinear filtering. In the Stone arcade stair motion test, the largest step fell from 1.22 to 1.20 pixels with no backward motion. A four-corner filter without the center gave sharper stills but introduced backward steps. Citadel uses four comparisons, closer together than before, and moves each receiver by 0.7 of a map texel.
 
-Shared grid uses 12 samples and puts more near the receiving surface. Clearance shadows uses 16 samples with a gentler curve. For sample midpoint `t` in the unit interval the shader uses `t × (1 − c + c × t)`, with `c = 0.5` for occupancy and `0.2` for clearance. The positions are constants in the shader. Rays stop on full occlusion after each group of four reads. Ranked maps uses the five comparisons on its mapped lamp and the occupancy path on the other. Larger scenes and imported models keep their existing budgets.
+Shared grid takes one sample per 1.5 cells, with at least 12 and at most 64. It stops after any group of four that finds a full blocker. Clearance shadows steps by 90% of the distance to the nearest surface, up to 48 times. Ranked maps uses the five comparisons on its mapped lamp and the occupancy path on the other. Larger scenes and imported models keep their existing budgets.
 
 Use `node scripts/headless.mjs shadow-timing arcade/pillar 2` to measure the full frame and individual passes. The optional final number rotates method order. The camera orbits around the named view as the lamps move. The run uses Sweep RC at 1280 × 720 with six warmup frames and 35 timed frames. As with the Citadel table, compare full frame times too. Filtering a shadow in the material contributes to the draw pass.
 
@@ -562,15 +564,15 @@ The two grid increases were at most one timer tick on average. Shared grid’s l
 
 A procedural level is a union of convex shapes, so a shadow test can use the shapes themselves. [Each solid](solids.js) is recorded next to its triangles: a box, a box cut by planes or an upright cone.
 
-**Finding blockers.** [Receivers](receivers.js) split the visible faces by plane and world cell. A [compute pass](analytic.js) lists the solids that can block each lamp from each receiver. Every entry marks which of the receiver's 4 × 4 tiles it can reach. Tiles that are fully lit or fully dark need no further tests. Lamps take turns in eight groups. A group's lists cover all the space its lamps can cross before the next turn, so the lists can be a few frames old while the tests use the exact position of each lamp.
+**Finding blockers.** [Receivers](receivers.js) split the visible faces by plane and world cell. A [compute pass](analytic.js) lists the solids that can block each lamp from each receiver. Every entry marks which of the receiver's 4 × 4 tiles it can reach. Tiles that are fully lit or fully dark need no further tests. A bit per lamp marks receivers that nothing blocks. Other entries come in groups of four words so one read returns two solids. Lamps take turns in eight groups. A group's lists cover all the space its lamps can cross before the next turn, so the lists can be a few frames old while the tests use the exact position of each lamp.
 
-**Testing a pixel.** The draw pass tests the area a pixel covers on the surface, not a single point. The edge of a box and the lamp define a plane. Being on one side of it is a linear condition over the pixel. The shader finds the last face the light enters through and the first it leaves through, then checks that one condition at 16 samples. Cones use the two planes through the lamp that touch their sides. Each solid blocks a set of samples and the sets are combined, so shadows that touch or overlap leave no seam. Samples hidden by another solid do not count.
+**Testing a pixel.** A depth pass draws the level first, so covered surfaces never reach the test. The draw pass then tests the area a pixel covers on the surface, not a single point. The edge of a box and the lamp define a plane. Being on one side of it is a linear condition over the pixel. The shader finds the last face the light enters through and the first it leaves through, then checks that one condition at 16 samples. Cones use the two planes through the lamp that touch their sides. Each solid blocks a set of samples and the sets are combined, so shadows that touch or overlap leave no seam. Samples hidden by another solid do not count.
 
 **Bounce.** Surface links and the surface cache light their points with the same lists. Live probes trace the tree of solids instead. The volume methods keep their own lighting.
 
 The parts are well known: shaft culling, shadow volumes and coverage masks. We haven't found prior work that combines them this way for many moving lamps, so the table calls it potentially novel.
 
-Against the [path-traced shadow edges](#direct-shadow-fidelity) it averages 98.0 over the 12 views, and Mesh maps 90.3. In the Citadel with 128 moving lamps, building the lists takes 0.39 ms and the full frame 3.24 ms. Mesh maps takes 3.11 ms and Shared grid 2.1 ms. Lighting data uses 27.1 MiB of GPU memory, 52.1 MiB with Mesh maps and 33.2 MiB with Shared grid.
+Against the [path-traced shadow edges](#direct-shadow-fidelity) it averages 98.0 over the 12 views, and Mesh maps 90.3. In the Citadel with 128 moving lamps on Apple M3, building the lists took 0.39 ms and the full frame 3.24 ms before the depth pass and grouped lists. Mesh maps took 3.11 ms and Shared grid 2.1 ms. Lighting data used 27.1 MiB of GPU memory, 52.1 MiB with Mesh maps and 33.2 MiB with Shared grid. Grouping the lists adds 1 MiB.
 
 Those times are for the distant view. The cost grows with the number of pixels the level covers, so close views are slower. Median frames in the three Citadel fidelity views, in milliseconds, at 1280 × 720:
 
@@ -611,7 +613,7 @@ Green numbers indicate low cost, yellow medium cost and red high cost. The dialo
 
 ### Sweep and Shared grid timing check
 
-Sweep RC still traces every direction through every slice. During the first pass only opaque voxels gather incident light for the next bounce, so empty and partially transparent cells skip the temporary buffer write. The final pass still writes all cells. Shared grid can stop after four samples when the maximum density has already reached the full shadow threshold. More samples cannot change the result.
+Sweep RC traces every direction through every slice. During the first pass only opaque voxels gather incident light for the next bounce, so empty and partially transparent cells skip the temporary buffer write. The final pass wrote all cells at that revision. It now writes [only the cells that surfaces read](#volume-transport). Shared grid can stop after four samples when the maximum density has already reached the full shadow threshold. More samples cannot change the result.
 
 We compared both changes with commit `851a688` using the Citadel settings above. Each GPU time is the median of three run medians in milliseconds. Each run warmed up for six frames, measured 19 and rotated the starting quality level. We reversed the before/after order in the middle run.
 
@@ -635,7 +637,7 @@ We measured against `1f9e69e` using the Citadel settings above on Apple M3. The 
 | Image sweep | Quality       |      4.65 |     4.52 |         5.90 |        5.70 |
 | Image sweep | Full          |      9.76 |     9.37 |        10.94 |       10.55 |
 
-Image sweep's Game difference is one clock increment. Treat it as a tie. In separate paired checks, two moving frames per mode matched pixel for pixel at 32³. Image sweep kept the same pixels with a 16-pixel margin at both 511 and 768 pixels. These tests measure GPU work after setup.
+Image sweep's Game difference is one clock increment. Treat it as a tie. In separate paired checks, two moving frames per mode matched pixel for pixel at 32³. These tests measure GPU work after setup.
 
 ### Shadow map indices and buried samples timing check
 
@@ -645,7 +647,7 @@ Two changes reduce direct lighting work. Neither changes a shadow map or a lit t
 
 **Buried samples.** A face enclosed by another box cannot be seen from outside it. The underside of a column standing on a terrace is one example. Such faces hold a quarter of the cache texels in each procedural scene. Rounding at a silhouette can still show the edge of one, which is why the earlier attempt darkened stair edges. Shared grid, Clearance shadows and Unshadowed now skip a buried face's samples except for a rim two texels wide. The rim covers the bilinear lookup at the edge. Citadel drops from 462,090 to 404,121 samples and the Cornell room from 202,498 to 170,060. A face that moves is never treated as buried and never hides another face. Timed in Bun for Citadel, [finding the buried faces](surface-sampling.js) takes 0.7 ms and preparing fewer samples saves 1.0 ms.
 
-Mesh maps and Ranked maps rasterize the cache, so they still light every texel. Discarding the same interior texels in that pass saved less than one timer step, so we left it out. Removing buried faces from the shadow maps lowered Citadel's Mesh maps edge score by up to 0.35, so the maps keep them.
+Mesh maps and Ranked maps rasterize the cache. At the time they lit every texel. A stencil test now drops the hidden ones before shading. That matters little on an Apple M3, where discarding buried texels saved less than one timer step. The maps themselves skip casters that another solid encloses.
 
 We measured against `f2ecbc7` with the [lamp table settings](#comparing-methods). Each number is the median of four run medians, in milliseconds or MiB. The runs alternated before and after and rotated the starting method.
 
@@ -659,7 +661,7 @@ We measured against `f2ecbc7` with the [lamp table settings](#comparing-methods)
 
 The Mesh maps frame was faster in all four pairs. The other frame differences are one timer step or less, so treat them as ties. With Shared grid, the lamp pass took 0.92 ms before and 0.85 ms after in all four pairs. In the GI table, the frame median of each live method fell by about one step too. RAM and setup time did not change.
 
-A paired image check rendered four moving frames of each method combination from two or three cameras per scene at 384 × 288. It covered the five procedural scenes in Forward and the Citadel and Cornell room in Deferred. Surface Patches differs between two runs of the same code, so we left it out. Of the 928 remaining frames, 903 matched pixel for pixel. The other 25 used Surface links, Surface cache or Compact GI and differed by one level in at most 18 pixels. Rays that start inside a solid used to return light from buried faces. All 60 pairs of [shadow scores](shadow-scores.ts) stayed the same. In the GI fidelity and motion runs, only Surface links changed among the repeatable methods. Its stairs error fell from 7.11943 to 7.11937 and its lamp flicker from 1.40274 to 1.40272.
+A paired image check rendered four moving frames of each method combination from two or three cameras per scene at 384 × 288. It covered the five procedural scenes in Forward and the Citadel and Cornell room in Deferred. Surface Patches differs between two runs of the same code, so we left it out. Of the 928 remaining frames, 903 matched pixel for pixel. The other 25 used Surface links, Surface cache or Compact GI and differed by one level in at most 18 pixels. Rays that start inside a solid used to return light from buried faces. All 60 pairs of shadow scores stayed the same. In the GI fidelity and motion runs, only Surface links changed among the repeatable methods. Its stairs error fell from 7.11943 to 7.11937 and its lamp flicker from 1.40274 to 1.40272.
 
 ## Spherical harmonic probes
 
@@ -677,14 +679,15 @@ The file skips placing probes, tracing visibility paths, lighting reflectors and
 
 | Scene        | Download in bytes |
 | ------------ | ----------------: |
-| Citadel      |           159,276 |
-| Stone Arcade |           144,268 |
-| Room         |           132,060 |
-| Wells        |           134,378 |
-| Sponza       |            89,962 |
-| Bistro       |           191,117 |
+| Citadel      |           110,322 |
+| Stone Arcade |            88,640 |
+| Room         |            96,148 |
+| Wells        |            77,165 |
+| Sponza       |            58,847 |
+| Bistro       |           171,787 |
+| Alpine river |            44,630 |
 
-Each valid probe stores 12 signed half-precision coefficients. [The encoder](../../scripts/bake-apv.mjs) groups high and low bytes separately, delta-encodes the 16-bit grid indices and reserves tags for wall padding. Each `.bin` contains its own gzip stream. Nginx caches these versioned files for seven days and skips recompression. [The loader](apv.js) validates the lamp settings and expands coefficients to float32. Across sampled views of all six scenes the largest difference from a local bake was one 8-bit color step per channel with bloom off and Solver only.
+The files store only probes that light a surface once filtered. This cut the seven downloads from 934,425 to 647,539 bytes without changing the coefficients. Each stored probe has 12 signed half-precision coefficients. [The encoder](../../scripts/bake-apv.mjs) groups high and low bytes separately, delta-encodes the 16-bit grid indices and reserves tags for wall padding. Each `.bin` contains its own gzip stream. Nginx caches these versioned files for seven days and skips recompression. [The loader](apv.js) validates the lamp settings and expands coefficients to float32. Across sampled views of all six scenes the largest difference from a local bake was one 8-bit color step per channel with bloom off and Solver only.
 
 To regenerate all scenes, use Node 25 or newer with Chrome and Playwright Core. The baker also accepts scene names like `room sponza` as arguments.
 
@@ -693,7 +696,7 @@ npm install --prefix /tmp/gi-baker playwright-core@1.65.1
 PLAYWRIGHT_CORE=/tmp/gi-baker/node_modules/playwright-core/index.mjs node scripts/bake-apv.mjs
 ```
 
-When changing geometry, light anchors or the solver, bump the affected scene revisions in [assetStem](routes.js), update the Dockerfile checks and regenerate the matching files. Imported geometry and its probe file share a revision. Change `apvVersion` in [apv.js](apv.js) only for binary format changes. Commit the versioned binaries with the code.
+When changing geometry, light anchors or the solver, bump the affected scene revisions in [apvStem](routes.js), update the Dockerfile checks and regenerate the matching files. Scene packages have separate revisions in `assetStem`, so new probes never force a new scene download. Change `apvVersion` in [apv.js](apv.js) only for binary format changes. Commit the versioned binaries with the code.
 
 ### How the probes work
 
@@ -768,7 +771,7 @@ The following setup describes procedural levels. [Textured levels](#textured-lev
 3. When a lamp moves, [update direct lighting](shadows.js) on the surfaces, including those outside the camera view. Each probe follows its saved addresses to collect reflected light in six directions. Eight interleaved ray patterns give adjacent probes different views. A filter weights the center twice and each unobstructed axial neighbor once. Six short rays at setup determine which neighbors can exchange light.
 4. For multiple bounces each link also stores the nearest probe outside the hit and the dominant direction of the surface normal. Starting from zero each frame, each pass computes `B_next = T(D + B_previous / π)`, where D is current direct light and T gathers reflected light over the saved paths. Each pass replaces the previous estimate. This allows all four bounces to respond immediately when a lamp turns off.
 
-**Shared grid** tests every locally relevant lamp against one 192³ occupancy texture made from the scene solids. In Citadel it uses the maximum of eight trilinear samples along the segment to the lamp. At a flat wall the reconstructed occupancy reaches 50% at the face. We now reach full occlusion at 43% coverage, giving the surface a margin of 0.07 cell. This catches paths that reach the wall without sampling deep inside it. A thin wall can still fall entirely between taps. The shader skips the last four samples if the first four already reach full occlusion. Partial occlusion still needs all eight. This avoids a shadow atlas and temporal smoothing. Thin railings or stairs can fall between samples. **Mesh maps** uses Hybrid's depth maps and short history for direct light while keeping the same bounce algorithm. The **Voxels** view shows the coarse scene grid, separate from the 192³ shadow texture.
+**Shared grid** tests every locally relevant lamp against one 192³ occupancy texture made from the scene solids. In Citadel it uses the maximum of eight trilinear samples along the segment to the lamp. At a flat wall the reconstructed occupancy reaches 50% at the face. We now reach full occlusion at 34% coverage. This catches paths that reach the wall without sampling deep inside it. A thin wall can still fall entirely between taps. The shader skips the last four samples if the first four already reach full occlusion. Partial occlusion still needs all eight. This avoids a shadow atlas and temporal smoothing. Thin railings or stairs can fall between samples. **Mesh maps** uses Hybrid's depth maps and short history for direct light while keeping the same bounce algorithm. The **Voxels** view shows the coarse scene grid, separate from the 192³ shadow texture.
 
 Both modes assume static diffuse surfaces. Changes to geometry, reflectance, ray count, grid resolution or shadow mode require new links. Camera motion and light edits do not. The neighbor filter respects walls, but the final interpolation between probes can still leak through them. Multiple bounces use a nearby probe and a single direction at each hit, so fine color detail can wash out.
 
@@ -901,26 +904,23 @@ In paired close-up runs, generalizing the filter added about 0.46 ms at 128 lamp
 
 ## Image sweep
 
-[Try the Citadel with 256 lights](https://gi.verekia.com/citadel/?solver=image&count=256&ao=horizon) or choose **Global illumination → Image sweep**. Pause the lights, zoom in on the stairs, then switch **Occlusion** between Horizon and Solver only. Toggle **Screen bounce** separately to see the color reflected by nearby visible surfaces.
+[Try the Citadel with 256 lights](https://gi.verekia.com/citadel/?solver=image&count=256&ao=horizon) or choose **Global illumination → Image sweep**. Pause the lights, zoom in on the stairs, then switch **Occlusion** between Horizon and Solver only. Toggle **Diffuse bounce** to see the color reflected by nearby walls, including those outside the frame.
 
 [Image sweep](image-sweep.js) uses the same world-space directions and interpolation as Sweep RC. The change is where radiance is stored. Sweep RC saves incident radiance for every voxel in batches. At 32³ this takes 6 MiB of scratch space in Game and 24 MiB in Quality and Full. The GI solver needs no dense 3D storage. The separately selected lamp shadows may use a grid or a cone field.
 
-1. The mesh draw records visible positions, octahedral normals, albedo and depth in a 2D light image. Three lists group receivers by the adjacent pair of sweep planes needed along each axis. Each entry stores two 16-bit pixel coordinates in a single word. A ray can fetch the surface directly and only needs a linear address when it contributes energy.
-2. Each direction streams two planes through 16 KiB of workgroup memory. [Vertical occupancy masks](columns.js) and lamp lists per XZ column provide opacity and emission on demand. A bit marks each solid layer. A second mask indexes one extra byte per partially covered layer in textured scenes. Lamps and walls behind the camera still affect direct light. The demo supports 16 or 32 slices.
-3. When the planes straddle a visible point, the shader interpolates incident light and projects it onto the mesh normal. Fixed-point atomic adds integrate directions into RGB per pixel. Curved surfaces can differ from the volume solver's six-lobe interpolation.
-4. Eight screen-space searches track the local horizon. Newly covered angles estimate contact darkening and light reflected from nearby facing surfaces. Position and normal weights guide upsampling to the display resolution. Horizon, baked Mesh AO and SSAO are mutually exclusive.
+1. The mesh draw records visible positions, octahedral normals and depth in a 2D light image. Three lists group receivers by the adjacent pair of sweep planes needed along each axis. Each entry stores two 16-bit pixel coordinates in a single word. A ray can fetch the surface directly and only needs a linear address when it contributes energy.
+2. A first sweep lights every solid cell of the grid, including those behind the camera. Each cell reflects that light evenly, tinted by its color. It uses the same coarser set of directions as the first pass of Sweep RC.
+3. A second sweep carries the reflected light to the visible points. Each direction streams two planes through 16 KiB of workgroup memory. [Vertical occupancy masks](columns.js) and lamp lists per XZ column provide opacity and emission on demand. A bit marks each solid layer. A second mask indexes one extra byte per partially covered layer in textured scenes. Lamps and walls behind the camera still affect direct light. The demo supports 16 or 32 slices.
+4. When the planes straddle a visible point, the shader interpolates incident light and projects it onto the mesh normal. Fixed-point atomic adds integrate directions into RGB per pixel. Curved surfaces can differ from the volume solver's six-lobe interpolation. With separate lamp shadows the sweep carries bounce alone, which is soft enough to light one point per 2 × 2 pixels.
+5. With Horizon, eight screen-space searches darken contacts. Position and normal weights guide upsampling to the display resolution. Horizon, baked Mesh AO and SSAO are mutually exclusive.
 
-**Bounce margin** is off by default. Try [the Cornell room with a margin](https://gi.verekia.com/room/?solver=image&margin=on). With Screen bounce enabled, the renderer can extend the light image by 16 pixels on every side. It keeps the same pixel density and the same camera framing in the visible area. The sweep lights one sample per 2 × 2 block in the outer strip. The final pass only resolves the visible rectangle. A wall just outside the frame can still tint the floor, but surfaces behind the camera or hidden by other geometry cannot. Thin objects can disappear between samples in the strip.
+The selected lamp shadow method controls direct visibility. The incident lighting used to estimate bounce can still blur across thin barriers. Horizon can lose detail at silhouettes, behind objects and at screen edges. The volume solvers support a second world-space solve and camera-independent reuse. The Voxels debug draw is available only for those solvers.
 
-At 512 × 288 the margin increases estimated solver memory from 6.79 to 7.58 MiB. A short Chrome run on Apple M3 measured about 2.0 ms per GPU frame with either setting in the Citadel overview. A closer view measured 4.00 ms without the margin and 4.06 ms with it. The difference is close to the timestamp resolution. These are local measurements for Game, 128 lights and a 1280 × 720 canvas. The comparison table uses the default settings.
+Earlier versions estimated bounce from nearby pixels and offered a 16-pixel margin around the frame. Walls outside the view or behind other geometry never reflected light. In [three Citadel views](performance.md#cloud-measurements) the sweep over all walls cuts the bounce error from 39.9 to 16.2, close to Sweep RC. The margin option is gone, and `?margin=on` has no effect. The new bounce costs more GPU time.
 
-Run `await (await import('./benchmark3d.js')).benchmarkHybrid(128, 19, 1280, 65, [0,16,16,0].map(margin => ({solver:'image',margin})))` on the GPU test page to compare close views. Use 158 for the overview. The GPU regression places the red wall five light pixels beyond the left edge and checks for red bounce, unchanged interior lighting and memory recovery after switching the margin off.
+With P light-image pixels, N slices, D directions and W solid cells, persistent solver storage is O(P + N² + D + W) for the demo's bounded column lists, plus one byte per partially covered cell in imported scenes. The estimate excludes shared display targets, mesh and lamp uniforms, and assumes four bytes per depth sample. Actual allocation can vary with driver padding. Work still includes D × N³ world steps for each sweep and up to D × P receiver evaluations. The current workgroup layout caps N at 32.
 
-The selected lamp shadow method controls direct visibility. The incident lighting used to estimate bounce can still blur across thin barriers. Screen bounce is a short-range approximation to one reflection. Both it and Horizon can lose detail at silhouettes, behind objects and at screen edges. The volume solvers support a second world-space solve and camera-independent reuse. The Voxels debug draw is available only for those solvers.
-
-With P light-image pixels, N slices and D directions, persistent solver storage is O(P + N² + D) for the demo's bounded column lists, plus one byte per partially covered cell in imported scenes. Without the margin, the estimate counts 48 bytes per pixel plus GPU tables, excludes shared display targets, mesh and lamp uniforms, and assumes four bytes per depth sample. Actual allocation can vary with driver padding. Work still includes D × N³ world steps and up to D × P receiver evaluations. The current workgroup layout caps N at 32. At 16³, the original Sweep RC uses about 3.8 MiB and can be smaller than Image sweep.
-
-These historical frame rates were measured before the smaller Sweep batches and the receiver offset change.
+These historical frame rates were measured before the smaller Sweep batches, the receiver offset change and the new Image sweep bounce.
 
 | Citadel, 32 slices   | Light image | Solver storage | Completed FPS | Queue time, p95 |
 | -------------------- | ----------: | -------------: | ------------: | --------------: |

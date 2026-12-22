@@ -10,7 +10,8 @@ import { activeCells } from '../src/3d/active-cells.js'
 import { probeLayout } from '../src/3d/probes.js'
 import { buildScene } from '../src/3d/scene.js'
 import { supportsGI } from '../src/3d/lamp-shadows.js'
-import { citadelBenchmarks, giMethods } from '../src/3d/SolverComparison'
+import { apvDownload, benchmarks } from '../src/3d/benchmarks'
+import { giMethods } from '../src/3d/SolverComparison'
 import { lightingMemory } from './benchmark3d.js'
 
 const raw = path => Uint8Array.from(gunzipSync(readFileSync(path))).buffer
@@ -43,13 +44,15 @@ test('GI dropdown lists the available transport methods', () => {
   )
 })
 
-test('Citadel benchmarks include every supported GI method and the packaged GI download size', () => {
-  assert.deepEqual(
-    Object.keys(citadelBenchmarks),
-    giMethods.map(s => s.id).filter(id => supportsGI('citadel', id)),
-  )
-  assert.equal(citadelBenchmarks.apv.download, statSync(filename('citadel')).size)
-  for (const { ms, ram, vram } of Object.values(citadelBenchmarks)) assert.ok(ms > 0 && ram > 0 && vram > 0)
+for (const [platform, { gi, fidelity, errors }] of Object.entries(benchmarks))
+  test('The ' + platform + ' benchmarks include every supported GI method', () => {
+    const methods = giMethods.map(s => s.id).filter(id => supportsGI('citadel', id))
+    for (const table of [gi, fidelity, errors]) assert.deepEqual(Object.keys(table), methods)
+    for (const { ms, ram, vram } of Object.values(gi)) assert.ok(ms > 0 && ram > 0 && vram > 0)
+  })
+
+test('The comparison shows the size of the packaged GI file', () => {
+  assert.equal(apvDownload, statSync(filename('citadel')).size)
 })
 
 test('Memory estimate includes each retained lighting resource once', () => {

@@ -79,6 +79,23 @@ node scripts/headless.mjs shadow-timing arcade/pillar 2
 
 See the [performance audit](src/3d/performance.md) for renderer timings and profiling instructions. See the [research notes](src/3d/README.md#faster-relighting-and-better-ray-coverage) for the paired measurements and experimental tradeoffs.
 
+### Machines without a GPU
+
+Set `CLOUD=1` to run the same checks on SwiftShader, Chrome's software renderer. This works in a cloud container with four CPU cores. The `smoke` command then uses three browsers side by side.
+
+```sh
+CLOUD=1 node scripts/headless.mjs smoke
+CLOUD=1 REFERENCES=/tmp/references node scripts/headless.mjs lighting stairs 256
+git worktree add /tmp/before <commit>
+CLOUD=1 BASELINE=/tmp/before node scripts/headless.mjs paired sweep,cones,sweep/mesh,sweep/analytic
+```
+
+- `paired` times the current code against another checkout. It renders the same frame with both, one after the other, and reports the ratio with an interval of about 95%. An optional last number sets the frame count.
+- `REFERENCES` keeps path-traced images in a folder, so later runs with the same scene and camera skip the slowest step.
+- `lighting` and `shadows` accept a number of samples per pixel after the view.
+
+Software timings compare the amount of work. They don't predict the speed of a GPU. See [how we measure without a GPU](src/3d/performance.md#cloud-measurements).
+
 ### Interactive checks
 
 Run `bun run test:gpu` and open [the GPU tests](http://127.0.0.1:4173/tests/gpu.html) in a WebGPU browser. Check that the log ends with `PASS 3D GPU validation` and `Done`. For the larger scenes, run the following in the console on that page, one scene at a time.

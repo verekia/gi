@@ -639,19 +639,25 @@
     .picker {
       width: min(224px, 100%);
     }
-    .tabs button {
-      width: auto;
-      flex: auto;
-      padding-inline: 12px;
-      white-space: nowrap;
-    }
+  }
+  :is(.shadow-controls, .conditions) .tabs button {
+    width: auto;
+    flex: auto;
+    padding-inline: 12px;
+    white-space: nowrap;
   }
   .conditions {
     display: flex;
     align-items: center;
     flex-wrap: wrap;
-    justify-content: space-between;
-    gap: 8px;
+    gap: 8px 14px;
+    margin: 0 0 8px;
+    .setup {
+      flex: auto;
+    }
+  }
+  .platform-note {
+    color: var(--muted);
     margin: 0 0 12px;
   }
   caption,

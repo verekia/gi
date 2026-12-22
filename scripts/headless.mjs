@@ -1,12 +1,20 @@
 // Like the APV baker, use the installed Chrome and an external playwright-core.
 // Run one workload per invocation. Never fall back to a visible browser.
 import { execFileSync } from 'node:child_process'
+import { existsSync, statSync } from 'node:fs'
+import { mkdir, writeFile } from 'node:fs/promises'
+import { join } from 'node:path'
 
 const [command = 'smoke', option, rotation = '0'] = process.argv.slice(2)
 const mac = process.platform === 'darwin'
 // CLOUD=1 runs on SwiftShader, for machines without a GPU. Its timings only
 // compare work between shaders on that CPU, so they never mix with GPU results.
 const cloud = process.env.CLOUD === '1'
+// BASELINE names another checkout of this repository to compare with.
+// REFERENCES names a folder that keeps path traced images between runs.
+const { BASELINE: baseline, REFERENCES: references } = process.env
+if (command === 'paired' && !existsSync(join(baseline ?? '', 'src/3d/render.js')))
+  throw Error('Set BASELINE to another checkout of this repository')
 const cool = () =>
   !mac ||
   execFileSync(
@@ -53,17 +61,31 @@ try {
       if (msg.type() === 'error' || /GPUValidationError|invalid shader/i.test(msg.text())) errors.push(msg.text())
     })
     // Serve the same modules as test:gpu without opening a listening port.
-    await page.route('**/*', route => {
+    await page.route('**/*', async route => {
       const { origin, pathname } = new URL(route.request().url())
       if (origin !== 'http://127.0.0.1') return route.abort()
       if (/^\/ao\/[a-f0-9]+\.png$/.test(pathname)) return route.fulfill({ path: './public' + pathname })
       if (pathname === '/tests/') return route.fulfill({ contentType: 'text/html', body: '<title>GI checks</title>' })
+      const saved = references && pathname.match(/^\/references\/[a-f0-9]+$/)
+      if (saved) {
+        const path = join(references, pathname.slice(12))
+        if (route.request().method() === 'POST') {
+          await mkdir(references, { recursive: true })
+          await writeFile(path, route.request().postDataBuffer())
+        } else if (existsSync(path)) return route.fulfill({ path, contentType: 'application/octet-stream' })
+        return route.fulfill({ status: 204 })
+      }
+      if (baseline && /^\/base\/(tests|src\/3d)\/[a-z0-9-]+\.js$/.test(pathname))
+        return route.fulfill({ path: join(baseline, pathname.slice(6)) })
       if (
         /^\/(tests|src\/3d)\/[a-z0-9-]+\.js$/.test(pathname) ||
         pathname === '/tests/gpu.html' ||
         /^\/public\/(scenes|apv)\/[a-z0-9-]+\.(bin|rcz)$/.test(pathname)
-      )
-        return route.fulfill({ path: '.' + pathname })
+      ) {
+        // An older checkout can ask for an older revision of a file.
+        const path = existsSync('.' + pathname) ? '.' + pathname : join(baseline ?? '.', pathname)
+        return existsSync(path) && statSync(path).isFile() ? route.fulfill({ path }) : route.fulfill({ status: 404 })
+      }
       return route.fulfill({ status: 204 })
     })
     await page.goto('http://127.0.0.1/tests/')
@@ -103,7 +125,7 @@ try {
   })
   if (readback[0] !== 255 || Math.abs(readback[1] - 128) > 1 || readback[2] || readback[3] !== 255)
     throw Error('Canvas readback is broken: ' + readback)
-  if (['timing', 'gi', 'lamps', 'shadow-timing', 'profile', 'sustained'].includes(command) && !gpu.timestamps)
+  if (['timing', 'gi', 'lamps', 'paired', 'shadow-timing', 'profile', 'sustained'].includes(command) && !gpu.timestamps)
     throw Error('GPU timestamps unavailable')
   if (command === 'smoke') {
     // A software browser spends much of this time compiling on one core.
@@ -133,8 +155,25 @@ try {
     console.log(passed, 'GPU checks passed')
   } else {
     const result = await page.evaluate(
-      async ({ job, arg, offset, referencePauseMs }) => {
+      async ({ job, arg, offset, referencePauseMs, keep }) => {
         globalThis.referencePauseMs = referencePauseMs
+        if (keep)
+          globalThis.referenceStore = {
+            async load(key) {
+              const response = await fetch('/references/' + key)
+              return response.status === 200 ? new Float32Array(await response.arrayBuffer()) : null
+            },
+            save: (key, images) => fetch('/references/' + key, { method: 'POST', body: new Blob(images) }),
+          }
+        const samples = Number(offset) || undefined
+        if (job === 'paired') {
+          const { pairedTiming } = await import('./paired.js')
+          const methods = (arg ?? 'sweep').split(',').map(id => {
+            const [solver, visibility] = id.split('/')
+            return { solver, ...(visibility && { visibility, budget: 64 }) }
+          })
+          return pairedTiming(['', '/base'], methods, { samples: samples ?? 12, drawEvery: 3 })
+        }
         if (['imported', 'imported-shadows'].includes(job) && ['sponza', 'bistro'].includes(arg)) {
           const tests = await import('./imported.js')
           if (job === 'imported-shadows') return tests.checkImportedShadows(arg, offset === '0' ? undefined : offset)
@@ -178,7 +217,7 @@ try {
           if (!Object.hasOwn(q.shadowViews, scene)) throw Error('Choose citadel, arcade, wells or room')
           const rows = []
           for (const view of shot ? [shot] : Object.keys(q.shadowViews[scene])) {
-            const scores = await q.lampFidelityView(view, undefined, scene)
+            const scores = await q.lampFidelityView(view, samples, scene)
             rows.push({
               scene,
               view,
@@ -189,15 +228,21 @@ try {
           return rows
         }
         if (job === 'fidelity') return q.fidelityView(arg)
-        if (job === 'lighting') return q.lightingView(arg)
+        if (job === 'lighting') return q.lightingView(arg, samples)
         if (job === 'settled') return q.lightingView(arg, 256, ['patches'], 19)
         if (job === 'motion') return q.motionView(arg)
         if (job === 'settled-motion') return q.motionView(arg, 24, 20, ['patches'], 31)
         throw Error(
-          'Choose smoke, terrain, renderers, patches, patch-scenes, sustained, profile, imported, imported-shadows, timing, gi, lamps, shadows, shadow-timing, fidelity, lighting, settled, motion or settled-motion',
+          'Choose smoke, terrain, renderers, patches, patch-scenes, sustained, profile, imported, imported-shadows, timing, gi, lamps, paired, shadows, shadow-timing, fidelity, lighting, settled, motion or settled-motion',
         )
       },
-      { job: command, arg: option, offset: rotation, referencePauseMs: Number(process.env.REFERENCE_PAUSE_MS ?? 0) },
+      {
+        job: command,
+        arg: option,
+        offset: rotation,
+        referencePauseMs: Number(process.env.REFERENCE_PAUSE_MS ?? 0),
+        keep: !!references,
+      },
     )
     console.log(JSON.stringify(result))
   }

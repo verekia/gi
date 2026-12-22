@@ -5,8 +5,8 @@ import { renderPath } from '../src/3d/geometry-buffer.js'
 import { formatDraw, FrameTiming, queriesPerFrame, updateMedian } from '../src/3d/frame-timing.js'
 import { createElement } from 'react'
 import { renderToStaticMarkup } from 'react-dom/server'
-import { SolverComparison, citadelBenchmarks, lampBenchmarks } from '../src/3d/SolverComparison'
-import { shadowScores } from '../src/3d/shadow-scores'
+import { SolverComparison, lampMethods as comparedLamps } from '../src/3d/SolverComparison'
+import { benchmarks } from '../src/3d/benchmarks'
 import { shadowViews, lampFidelityView, lampTimingView } from './quality3d.js'
 import { lampMethods } from './benchmark3d.js'
 
@@ -91,22 +91,24 @@ test('Reused lighting differs from an update shorter than the timer resolution',
 
 test('Comparison includes each lamp method and reports update and frame times independently', () => {
   assert.deepEqual(
-    lampBenchmarks.map(row => row.id),
+    comparedLamps.map(row => row.id),
     lampMethods.map(m => m.visibility),
   )
   const within = (ms, [low, high]) => assert.ok(low > 0 && low <= ms && ms <= high)
-  for (const row of lampBenchmarks) {
-    within(row.lamps, row.lampRange)
-    within(row.ms, row.range)
-    for (const shot of shadowScores) {
-      const pair = shot[row.id]
-      assert.ok(pair.length === 2 && pair.every(x => Number.isFinite(x) && x >= 0 && x <= 100))
+  for (const { gi, lamps, shadows } of Object.values(benchmarks)) {
+    for (const [id, row] of Object.entries(lamps)) {
+      within(row.lamps, row.lampRange)
+      within(row.ms, row.range)
+      for (const shot of shadows) {
+        const pair = shot[id]
+        assert.ok(pair.length === 2 && pair.every(x => Number.isFinite(x) && x >= 0 && x <= 100))
+      }
     }
-  }
-  for (const [key, row] of Object.entries(citadelBenchmarks)) {
-    within(row.ms, row.range)
-    if (key === 'apv') assert.equal(row.gi, null)
-    else within(row.gi, row.giRange)
+    for (const [key, row] of Object.entries(gi)) {
+      within(row.ms, row.range)
+      if (key === 'apv') assert.ok(row.gi === null && row.firstFrame > row.ms)
+      else within(row.gi, row.giRange)
+    }
   }
 })
 
@@ -115,7 +117,8 @@ test('Shadow scores cover all three camera positions in each benchmark scene', (
     assert.equal(Object.keys(views).length, 3)
     return Object.keys(views).map(view => scene + '/' + view)
   })
-  assert.deepEqual(shadowScores.map(({ scene, view }) => scene + '/' + view).toSorted(), expected.toSorted())
+  for (const { shadows } of Object.values(benchmarks))
+    assert.deepEqual(shadows.map(({ scene, view }) => scene + '/' + view).toSorted(), expected.toSorted())
   assert.throws(() => lampFidelityView('pillar', 64, 'citadel'), /Unknown shadow view/)
   assert.throws(() => lampTimingView('stairs', 'arcade'), /Unknown shadow view/)
   assert.throws(() => lampTimingView('pillar', 'arcade', -1), /rotation/)
@@ -167,8 +170,8 @@ test('Full frame timings stay in tooltips, including cached APV', () => {
   const html = renderToStaticMarkup(createElement(SolverComparison))
   assert.doesNotMatch(html, /<th[^>]*>Frame<|class="metric frame"/)
   const rows = [
-    ...Object.entries(citadelBenchmarks).map(([id, row]) => ['gi', id, row]),
-    ...lampBenchmarks.map(row => ['lamps', row.id, row]),
+    ...Object.entries(benchmarks.mac.gi).map(([id, row]) => ['gi', id, row]),
+    ...Object.entries(benchmarks.mac.lamps).map(([id, row]) => ['lamps', id, row]),
   ]
   for (const [topic, id, row] of rows) {
     const tip = 'timing-' + topic + '-' + id

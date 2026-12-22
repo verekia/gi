@@ -1,6 +1,7 @@
 import { useState } from 'react'
 import { scenes } from './routes'
-import { shadowScores } from './shadow-scores'
+import { apvDownload, benchmarks } from './benchmarks'
+import type { Platform } from './benchmarks'
 import { giNames, lampNames } from './methods'
 
 const sources = {
@@ -90,40 +91,12 @@ export const giMethods = [
   },
 ] as const
 
-// Citadel, Game, shared grid, 128 lamps. Each row uses the same direct pass.
-// Ranges cover four run medians, rotating the starting solver each time.
-export const citadelBenchmarks = {
-  sweep: { gi: 0.92, giRange: [0.92, 0.98], ms: 2.06, range: [2.03, 2.1], ram: 12.78, vram: 33.17 },
-  cones: { gi: 0.26, giRange: [0.2, 0.26], ms: 1.38, range: [1.38, 1.38], ram: 12.78, vram: 28.95 },
-  sh: { gi: 0.13, giRange: [0.13, 0.2], ms: 1.25, range: [1.25, 1.31], ram: 12.78, vram: 26.69 },
-  apv: {
-    gi: null,
-    giRange: undefined,
-    ms: 0.46,
-    range: [0.46, 0.46],
-    ram: 12.78,
-    vram: 23.37,
-    firstFrame: 1.41,
-    download: 110322,
-  },
-  links: { gi: 0.13, giRange: [0.13, 0.2], ms: 1.25, range: [1.25, 1.25], ram: 12.78, vram: 29.3 },
-  image: { gi: 0.79, giRange: [0.79, 0.79], ms: 1.84, range: [1.77, 1.84], ram: 6.8, vram: 24.45 },
-  surface: { gi: 0.13, giRange: [0.13, 0.13], ms: 1.25, range: [1.25, 1.25], ram: 12.78, vram: 28.45 },
-  compact: { gi: 0.13, giRange: [0.13, 0.13], ms: 1.25, range: [1.18, 1.25], ram: 12.78, vram: 28.45 },
-  patches: { gi: 0.39, giRange: [0.39, 0.39], ms: 1.57, range: [1.57, 1.57], ram: 12.78, vram: 33.28 },
-} as const
-
-// Sweep RC for timing. Direct-only RGB SSIM with bounce disabled.
-export const lampBenchmarks = [
+export const lampMethods = [
   {
     id: 'mesh',
     name: lampNames.mesh,
     novelty: 'Established',
     description: 'Each lamp gets a shadow map. Fine detail costs more as you add lamps.',
-    lamps: 2.82,
-    lampRange: [2.82, 2.88],
-    ms: 3.11,
-    range: [3.08, 3.15],
   },
   {
     id: 'budget',
@@ -131,67 +104,35 @@ export const lampBenchmarks = [
     novelty: 'Adaptation',
     description:
       'Maps cover 64 of 128 lamps in Citadel and one of two elsewhere. The rest use cones in Citadel and grid shadows elsewhere.',
-    lamps: 1.7,
-    lampRange: [1.7, 1.77],
-    ms: 2.33,
-    range: [2.29, 2.36],
   },
   {
     id: 'grid',
     name: lampNames.grid,
     novelty: 'Established',
     description: 'All lamps check the same 192³ grid. Thin walls can leak light.',
-    lamps: 0.85,
-    lampRange: [0.85, 0.85],
-    ms: 2.1,
-    range: [2.03, 2.1],
   },
   {
     id: 'clearance',
     name: lampNames.clearance,
     novelty: 'Adaptation',
     description: 'Stores distance to surfaces in a grid. Catches thinner blockers but can shimmer as the camera moves.',
-    lamps: 0.82,
-    lampRange: [0.79, 1.11],
-    ms: 2.13,
-    range: [2.03, 2.62],
   },
   {
     id: 'analytic',
     name: lampNames.analytic,
     novelty: 'Potentially novel',
     description:
-      'Tests each pixel against the exact boxes and cones of a procedural level. Most of the cost is in drawing: full frames take about as long as Mesh maps from afar and a third longer up close.',
-    lamps: 0.39,
-    lampRange: [0.39, 0.46],
-    ms: 3.24,
-    range: [3.21, 3.54],
+      'Tests each pixel against the exact boxes and cones of a procedural level. Most of the cost is in drawing: on an Apple M3, full frames take about as long as Mesh maps from afar and a third longer up close.',
   },
   {
     id: 'off',
     name: lampNames.off,
     novelty: null,
     description: 'Lamps light surfaces through walls. Useful for checking how much shadows cost.',
-    lamps: 0.33,
-    lampRange: [0.26, 0.33],
-    ms: 1.57,
-    range: [1.57, 1.57],
   },
 ] as const
 
-// RGB SSIM × 100 against the path tracer. Stairs, terraces and arches
-// use the same fixed lamps for every solver. See tests/quality3d.js.
-const fidelity: Record<(typeof giMethods)[number]['id'], [number, number, number]> = {
-  sweep: [87.68, 86.76, 83.53],
-  cones: [87.47, 86.16, 82.92],
-  sh: [88.25, 87.57, 83.52],
-  apv: [88.32, 87.79, 83.78],
-  links: [88.16, 87.41, 84.24],
-  image: [86, 85.86, 81.79],
-  surface: [88.19, 87.56, 84.8],
-  compact: [88.25, 87.72, 85.36],
-  patches: [87.21, 86.18, 83.18],
-}
+type GIMethod = (typeof giMethods)[number]['id']
 
 function Fidelity({
   views,
@@ -212,12 +153,13 @@ function Fidelity({
 }
 
 const limits = {
-  gi: { name: 'GI time', low: 0.5, medium: 1.5, unit: 'ms' },
-  lamps: { name: 'Lamp time', low: 0.5, medium: 1.5, unit: 'ms' },
   ram: { name: 'RAM', low: 8, medium: 16, unit: 'MiB' },
   vram: { name: 'VRAM', low: 26, medium: 30, unit: 'MiB' },
   file: { name: 'GI file', low: 0, medium: 256, unit: 'KiB' },
 } as const
+const timings = { gi: 'GI time', lamps: 'Lamp time' } as const
+
+const milliseconds = (platform: Platform, value: number) => value.toFixed(benchmarks[platform].digits)
 
 function costRating(value: number, { low, medium }: { low: number; medium: number }) {
   return value <= low ? 'low' : value <= medium ? 'medium' : 'high'
@@ -226,6 +168,7 @@ function costRating(value: number, { low, medium }: { low: number; medium: numbe
 type TimingRange = readonly [number, number]
 
 function Timing({
+  platform,
   id,
   topic,
   value,
@@ -233,25 +176,28 @@ function Timing({
   frame,
   frameRange,
 }: {
+  platform: Platform
   id: string
   topic: 'gi' | 'lamps'
   value: number | null
-  range?: TimingRange
+  range: TimingRange | null
   frame: number
   frameRange: TimingRange
 }) {
-  const { name } = limits[topic]
-  const cost = value === null ? undefined : costRating(value, limits[topic])
+  const name = timings[topic]
+  const { gi, cutoffs } = benchmarks[platform]
+  const cost = value === null ? undefined : costRating(value, cutoffs[topic])
+  const show = (ms: number) => milliseconds(platform, ms)
   const tip = `timing-${topic}-${id}`
   const spread = ([min, max]: TimingRange) =>
-    min === max ? `${min.toFixed(2)} ms` : `${min.toFixed(2)}–${max.toFixed(2)} ms`
+    show(min) === show(max) ? `${show(min)} ms` : `${show(min)}–${show(max)} ms`
   return (
     <td className={'metric ' + topic}>
       <span className="metric-label">{name}</span>
       <button
         type="button"
         className="timing"
-        aria-label={name + (value === null ? ' cached' : ' ' + value.toFixed(2) + ' ms')}
+        aria-label={name + (value === null ? ' cached' : ' ' + show(value) + ' ms')}
         aria-describedby={tip}
         onClick={event => event.currentTarget.focus({ preventScroll: true })}
       >
@@ -259,13 +205,13 @@ function Timing({
           <span className="amount cached">Cached*</span>
         ) : (
           <span className="amount" data-cost={cost}>
-            {value.toFixed(2)} <small>ms</small>
+            {show(value)} <small>ms</small>
           </span>
         )}
         <span role="tooltip" id={tip}>
-          <strong>Full frame {frame.toFixed(2)} ms</strong>
+          <strong>Full frame {show(frame)} ms</strong>
           <span>Frame range {spread(frameRange)}</span>
-          <span>{range ? `${name} range ${spread(range)}` : `First frame ${citadelBenchmarks.apv.firstFrame} ms`}</span>
+          <span>{range ? `${name} range ${spread(range)}` : `First frame ${show(gi.apv.firstFrame)} ms`}</span>
         </span>
       </button>
     </td>
@@ -289,23 +235,13 @@ function Metric({ topic, value }: { topic: 'ram' | 'vram' | 'file'; value: numbe
   )
 }
 
-function Feature({
-  label,
-  enabled,
-  detail,
-  description = label + (enabled ? ' supported' : ' unavailable'),
-}: {
-  label: string
-  enabled: boolean | 'partial'
-  detail?: string
-  description?: string
-}) {
+function Feature({ label, enabled }: { label: string; enabled: boolean }) {
+  const description = label + (enabled ? ' supported' : ' unavailable')
   return (
     <td className="feature">
       <span className="metric-label">{label}</span>
       <span className="feature-value" role="img" aria-label={description} title={description}>
-        {enabled !== 'partial' && <i data-icon={enabled ? 'check' : 'close'} />}
-        {detail}
+        <i data-icon={enabled ? 'check' : 'close'} />
       </span>
     </td>
   )
@@ -314,19 +250,8 @@ function Feature({
 // Citadel lightingView (256 spp) and motionView (8 frames, 64 spp).
 // Keep the errors separate. Each test measures a different failure.
 const errorLabels = ['Bounce error', 'Lamp flicker', 'Camera flicker'] as const
-const errors: Record<(typeof giMethods)[number]['id'], [number, number | null, number]> = {
-  sweep: [16.16, 1.4, 7.3],
-  cones: [17.64, 1.4, 7.29],
-  sh: [15.38, 1.4, 7.3],
-  apv: [16.07, null, 7.34],
-  links: [13.12, 1.4, 7.42],
-  image: [40.01, 1.41, 7.83],
-  surface: [12.31, 1.41, 7.25],
-  compact: [11.5, 1.4, 7.23],
-  patches: [13.82, 1.48, 8.22],
-}
-
-function LightingErrors() {
+function LightingErrors({ platform }: { platform: Platform }) {
+  const { errors, leaks } = benchmarks[platform]
   return (
     <details className="lighting-errors">
       <summary>Light leaks, bounce error and flicker</summary>
@@ -361,7 +286,7 @@ function LightingErrors() {
       </table>
       <p>
         <strong>Light leaks</strong> measure extra direct light in deep shadows. All {giMethods.length} GI methods
-        scored 18.3 with the same shared grid. <strong>Bounce error</strong> measures reflected light alone. Both use
+        scored {leaks} with the same shared grid. <strong>Bounce error</strong> measures reflected light alone. Both use
         the three fidelity views with 256 samples per pixel.
       </p>
       <p>
@@ -373,15 +298,15 @@ function LightingErrors() {
   )
 }
 
-const lampScenes = [...new Set(shadowScores.map(row => row.scene))]
+const platforms = ['mac', 'cloud'] as const
+const lampScenes = [...new Set(benchmarks.mac.shadows.map(row => row.scene))]
 const viewLabel = (view: string) => view.charAt(0).toUpperCase() + view.slice(1)
 
-function LampComparison() {
+function LampComparison({ platform }: { platform: Platform }) {
+  const { lamps, shadows } = benchmarks[platform]
   const [scope, setScope] = useState('all')
   const [edges, setEdges] = useState(true)
-  const selected = shadowScores.filter(
-    row => scope === 'all' || scope === row.scene || scope === row.scene + '/' + row.view,
-  )
+  const selected = shadows.filter(row => scope === 'all' || scope === row.scene || scope === row.scene + '/' + row.view)
   const labels = selected.map(({ scene, view }) => scenes[scene] + ' · ' + viewLabel(view))
 
   return (
@@ -395,7 +320,7 @@ function LampComparison() {
       <div className="shadow-controls">
         <div className="picker small">
           <select aria-label="Shadow benchmark view" value={scope} onChange={event => setScope(event.target.value)}>
-            <option value="all">All scenes · {shadowScores.length} views</option>
+            <option value="all">All scenes · {shadows.length} views</option>
             {lampScenes.map(scene => (
               <option key={scene} value={scene}>
                 {scenes[scene]}
@@ -403,7 +328,7 @@ function LampComparison() {
             ))}
             {lampScenes.map(scene => (
               <optgroup key={scene} label={scenes[scene]}>
-                {shadowScores
+                {shadows
                   .filter(row => row.scene === scene)
                   .map(({ view }) => (
                     <option key={view} value={scene + '/' + view}>
@@ -439,7 +364,7 @@ function LampComparison() {
           </tr>
         </thead>
         <tbody>
-          {lampBenchmarks.map(({ id, name, novelty, lamps, lampRange, ms, range, description }) => (
+          {lampMethods.map(({ id, name, novelty, description }) => (
             <tr key={id}>
               <th scope="row">
                 <button type="button" data-visibility={id}>
@@ -447,7 +372,15 @@ function LampComparison() {
                 </button>
               </th>
               <Fidelity views={selected.map(row => row[id][edges ? 1 : 0])} labels={labels} />
-              <Timing id={id} topic="lamps" value={lamps} range={lampRange} frame={ms} frameRange={range} />
+              <Timing
+                platform={platform}
+                id={id}
+                topic="lamps"
+                value={lamps[id].lamps}
+                range={lamps[id].lampRange}
+                frame={lamps[id].ms}
+                frameRange={lamps[id].range}
+              />
               <td className="novelty" data-novelty={novelty}>
                 <span className="metric-label">Novelty</span>
                 {novelty ?? '—'}
@@ -461,12 +394,12 @@ function LampComparison() {
   )
 }
 
-function CitadelMetrics({ id }: { id: (typeof giMethods)[number]['id'] }) {
-  const { gi, giRange, ms, range, ram, vram } = citadelBenchmarks[id]
+function CitadelMetrics({ platform, id }: { platform: Platform; id: GIMethod }) {
+  const { gi, giRange, ms, range, ram, vram } = benchmarks[platform].gi[id]
   return (
     <>
-      <Fidelity views={fidelity[id]} />
-      <Timing id={id} topic="gi" value={gi} range={giRange} frame={ms} frameRange={range} />
+      <Fidelity views={benchmarks[platform].fidelity[id]} />
+      <Timing platform={platform} id={id} topic="gi" value={gi} range={giRange} frame={ms} frameRange={range} />
       <Metric topic="ram" value={ram} />
       <Metric topic="vram" value={vram} />
     </>
@@ -474,6 +407,10 @@ function CitadelMetrics({ id }: { id: (typeof giMethods)[number]['id'] }) {
 }
 
 export function SolverComparison() {
+  const [platform, setPlatform] = useState<Platform>('mac')
+  const { gi, cutoffs, machine } = benchmarks[platform]
+  const cloud = platform === 'cloud'
+
   return (
     <dialog className="guide comparison" id="comparison" aria-labelledby="comparison-title">
       <form method="dialog">
@@ -482,15 +419,27 @@ export function SolverComparison() {
           <i data-icon="close" />
         </button>
       </form>
-      <p className="conditions">
-        <span>
-          <strong>Timing · Citadel</strong> · 128 lights · Game · 32³ · 1280 × 720 · Apple M3
+      <div className="conditions">
+        <div className="tabs" role="group" aria-label="Measured on">
+          {platforms.map(id => (
+            <button key={id} type="button" aria-pressed={platform === id} onClick={() => setPlatform(id)}>
+              {benchmarks[id].name}
+            </button>
+          ))}
+        </div>
+        <span className="setup">
+          <strong>Timing · Citadel</strong> · 128 lights · Game · 32³ · 1280 × 720 · {machine}
         </span>
         <span className="cost-key">
           <span data-cost="low">Low cost</span>
           <span data-cost="medium">Medium</span>
           <span data-cost="high">High</span>
         </span>
+      </div>
+      <p className="platform-note">
+        {cloud
+          ? 'Measured without a GPU: four CPU cores do all of the drawing. Compare methods with each other. These times don’t predict a real GPU.'
+          : 'Measured before the latest optimizations. Cloud has numbers for the current code.'}
       </p>
       <h3 id="gi-comparison">Global illumination</h3>
       <p className="feature-key">
@@ -550,17 +499,10 @@ export function SolverComparison() {
                   {solver.name}
                 </button>
               </th>
-              <CitadelMetrics id={solver.id} />
-              <Metric topic="file" value={solver.id === 'apv' ? citadelBenchmarks.apv.download / 1024 : 0} />
+              <CitadelMetrics platform={platform} id={solver.id} />
+              <Metric topic="file" value={solver.id === 'apv' ? apvDownload / 1024 : 0} />
               <Feature label="Moving lamps" enabled={solver.id !== 'apv'} />
-              <Feature
-                label="Offscreen bounce"
-                enabled={solver.id === 'image' ? 'partial' : true}
-                detail={solver.id === 'image' ? 'Edges only' : undefined}
-                description={
-                  solver.id === 'image' ? 'Optional bounce from a 16-pixel margin outside the frame' : undefined
-                }
-              />
+              <Feature label="Offscreen bounce" enabled />
               <td className="novelty" data-novelty={solver.novelty}>
                 <span className="metric-label">Novelty</span>
                 {solver.novelty}
@@ -579,11 +521,11 @@ export function SolverComparison() {
         </tbody>
       </table>
       <p className="bake-note">
-        * APV measures camera movement with fixed lights. The first GPU frame took {citadelBenchmarks.apv.firstFrame} ms
-        including direct shadows and probe filtering.
+        * APV measures camera movement with fixed lights. The first GPU frame took{' '}
+        {milliseconds(platform, gi.apv.firstFrame)} ms including direct shadows and probe filtering.
       </p>
-      <LampComparison />
-      <LightingErrors />
+      <LampComparison platform={platform} />
+      <LightingErrors platform={platform} />
       <details>
         <summary>How we measured and rated each method</summary>
         <p>
@@ -598,8 +540,11 @@ export function SolverComparison() {
           jagged shadows.
         </p>
         <p>
-          Citadel uses 2,048 reference samples per pixel at 192 × 144. The three smaller scenes use 384 × 288 and test
-          both lamps at each of 64 samples per pixel. Sunlight, ambient lighting, fog, bloom and extra AO are off.
+          Citadel uses{' '}
+          {cloud ? '256 reference samples per pixel for GI and 512 for shadows' : '2,048 reference samples per pixel'}{' '}
+          at 192 × 144. The three smaller scenes use 384 × 288 and test both lamps at each of 64 samples per pixel. More
+          noise in the reference lowers every score, so don’t compare scores between Mac and Cloud. Sunlight, ambient
+          lighting, fog, bloom and extra AO are off.
         </p>
         <p>
           We compare local brightness, contrast and detail in each color channel using{' '}
@@ -611,9 +556,9 @@ export function SolverComparison() {
         </p>
         <p>
           A green check means supported, a red X means unsupported and a gray slash means the column does not apply.
-          Offscreen bounce means a surface can reflect light even when the camera cannot see it. Image sweep can include
-          a narrow strip outside the frame with Bounce margin enabled. The benchmark leaves it off. Baked APV stores
-          bounce for fixed lamps.
+          Offscreen bounce means a surface can reflect light even when the camera cannot see it. Baked APV stores bounce
+          for fixed lamps.{' '}
+          {!cloud && 'The Mac numbers for Image sweep use its older bounce, which came only from surfaces on screen.'}
         </p>
         <p>
           GI time includes building the light field or rasterizing Image sweep receivers. Lamp time includes any
@@ -625,7 +570,11 @@ export function SolverComparison() {
         </p>
         <p>The number colors show cost for this test. Results will vary by device.</p>
         <ul className="cutoffs">
-          {Object.values(limits).map(({ name, low, medium, unit }) => (
+          {[
+            { name: timings.gi, unit: 'ms', ...cutoffs.gi },
+            { name: timings.lamps, unit: 'ms', ...cutoffs.lamps },
+            ...Object.values(limits),
+          ].map(({ name, low, medium, unit }) => (
             <li key={name}>
               <strong>{name}</strong> · {low > 0 && `low up to ${low} ${unit}, `}medium up to {medium} {unit}, high
               above that.
@@ -633,8 +582,9 @@ export function SolverComparison() {
           ))}
         </ul>
         <p>
-          Headless Chrome 159 on Apple M3. Each run measured 13 GPU frames after six warmups, from the first GPU pass
-          through tone mapping. We rotated the order across four runs per table and show the median of the run medians.
+          {cloud
+            ? 'Headless Chrome 159 with the SwiftShader software renderer on a four-core cloud machine. Each run measured 12 lighting updates and four drawn frames after two warmups. Image sweep, Surface Patches and Baked APV measured four of each. We waited for each frame before starting the next. We rotated the order across three runs and show the median of the run medians.'
+            : 'Headless Chrome 159 on Apple M3. Each run measured 13 GPU frames after six warmups, from the first GPU pass through tone mapping. We rotated the order across four runs per table and show the median of the run medians.'}{' '}
           Hover over or tap a timing for its range and full frame time. The camera moved in every test. Lamps moved in
           every test except APV. CPU setup and display time are excluded.
         </p>

@@ -6,7 +6,7 @@ The app requests `sponza-v2.rcz` (13,662,126 bytes), `bistro-v2.rcz` (13,253,272
 
 The repository includes all three packages in `public/scenes/`. Next copies them into `out/scenes/` during the static export. The Docker build checks for all three files and packages them with the rest of the site. Nginx serves them at `/scenes/` and caches them for seven days.
 
-Each file contains a gzip stream that the browser decompresses. Nginx serves the bytes as `application/octet-stream` without HTTP compression. When changing a package, update the version in the converter, [assetStem](../../src/3d/routes.js), Docker build checks and fingerprints below. [Rebake the matching APV file](../../src/3d/README.md#what-the-apv-file-saves) so that the lighting uses the new geometry.
+Each file contains a gzip stream that the browser decompresses. Nginx serves the bytes as `application/octet-stream` without HTTP compression. When changing a package, update the version in the converter, [assetStem](../../src/3d/routes.js), Docker build checks and fingerprints below. Bump `apvStem` in the same file and [rebake the matching APV file](../../src/3d/README.md#what-the-apv-file-saves) so that the lighting uses the new geometry.
 
 ## Material occlusion
 

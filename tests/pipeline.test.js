@@ -5,7 +5,7 @@ import { giIds, lampIds } from '../src/3d/methods.js'
 import { lightingPlan, supportsGI, supportsLamps, lightingDefaults, shadowBudget } from '../src/3d/lamp-shadows.js'
 import { scenes } from '../src/3d/routes.js'
 import { transportSettings } from '../src/3d/lighting.js'
-import { giMethods, lampBenchmarks } from '../src/3d/SolverComparison'
+import { giMethods, lampMethods } from '../src/3d/SolverComparison'
 import { comparisonLevel, prepareComparison } from './benchmark3d.js'
 
 test('Every supported combination routes to one bounce solver and one lamp method', () => {
@@ -14,7 +14,7 @@ test('Every supported combination routes to one bounce solver and one lamp metho
     giIds,
   )
   assert.deepEqual(
-    lampBenchmarks.map(m => m.id),
+    lampMethods.map(m => m.id),
     lampIds,
   )
   for (const scene of Object.keys(scenes)) {
