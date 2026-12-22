@@ -106,7 +106,7 @@ for (const n of [16, 32]) {
       const world = buildScene(name, n)
       const image = buildScene(name, n, true)
       assert.deepEqual(image.mesh, world.mesh)
-      assert.deepEqual(Object.keys(image).toSorted(), ['boxStarts', 'columns', 'extent', 'mesh', 'solids'])
+      assert.deepEqual(Object.keys(image).toSorted(), ['boxStarts', 'columns', 'extent', 'mesh', 'solids', 'walls'])
       assert.equal(image.columns.byteLength, 12 * n * n)
       const solid = new Uint8Array(n ** 3)
       for (let z = 0; z < n; z++)
@@ -116,6 +116,21 @@ for (const n of [16, 32]) {
         solid.every((v, i) => v === world.cells[4 * i + 3]),
         name,
       )
+      // Each solid cell appears once, at the slot its column mask implies.
+      const count = (image.walls.length - n * n) / 2
+      assert.equal(
+        count,
+        solid.reduce((sum, v) => sum + v, 0),
+      )
+      for (let i = 0; i < count; i++) {
+        const cell = image.walls[n * n + i],
+          color = image.walls[n * n + count + i]
+        const [x, y, z] = [cell % n, Math.floor(cell / n) % n, Math.floor(cell / n ** 2)]
+        const below = image.columns[(x + n * z) * 3] & ((1 << y) - 1)
+        assert.equal(image.walls[x + n * z] + below.toString(2).replace(/[^1]/g, '').length, i)
+        for (let k = 0; k < 3; k++)
+          assert.ok(Math.abs(((color >>> (10 * k)) & 1023) / 1023 - world.albedo[4 * cell + k]) < 0.001)
+      }
     }
   })
 }

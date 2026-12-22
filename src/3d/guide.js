@@ -7,7 +7,7 @@ export function updatePipeline(
   plan,
   screen,
   sample,
-  { sun, intensity, hasLamps, count, bounce, margin, view, viewName },
+  { sun, intensity, hasLamps, count, bounce, view, viewName },
 ) {
   const flow = guide.querySelector('.pipeline')
   const write = (key, value) => {
@@ -60,7 +60,7 @@ export function updatePipeline(
       'Visible surfaces share patches in world space. Moving lamps relight saved ray hits. The material normal sets the final bounce at each pixel.',
     )
   else if (plan.gi === 'image')
-    notes.push('Image sweep stores bounce at camera-visible surfaces' + (margin ? ' and just beyond the frame.' : '.'))
+    notes.push('Every wall in the scene can reflect light. Only the surfaces in view store the result.')
   else if (plan.gi === 'sweep' || plan.gi === 'cones')
     notes.push('The GI grid estimates reflected light separately from the lamp shadows you see on surfaces.')
   else notes.push('This method reuses direct lighting to estimate what nearby surfaces reflect.')

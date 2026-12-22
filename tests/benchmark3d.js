@@ -600,7 +600,7 @@ export async function benchmarkHybrid(
           false,
           true,
           0,
-          image ? { bounce: true, contacts: false, limit: 512, margin: method.margin } : null,
+          image ? { bounce: true, contacts: false, limit: 512 } : null,
           timing,
         )
         if (i === samples - 1) {
@@ -941,7 +941,7 @@ export async function compareGI(
           false,
           false,
           0,
-          solver === 'image' ? { bounce: true, contacts: false, limit: 512, margin: method.margin } : null,
+          solver === 'image' ? { bounce: true, contacts: false, limit: 512 } : null,
         )
         device.queue.submit([encoder.finish()])
         ctx.drawImage(canvas, 0, 0)

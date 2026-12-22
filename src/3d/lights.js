@@ -154,6 +154,17 @@ fn emit(@builtin(global_invocation_id) id:vec3u, @builtin(num_workgroups) groups
 }
 `
 
+// Grid rows that can contain part of a lamp, counted from the ground. Above
+// these and the highest wall, no ray can meet a light source.
+export function lampRows(lights, n, extent) {
+  const scale = n / extent
+  let top = 0
+  for (const { position, radius, color } of lights)
+    if (color.some(x => x > 0))
+      top = Math.max(top, Math.ceil(position[1] * scale + Math.max(1.1, radius * scale + 0.65) - 0.5))
+  return Math.min(n, top)
+}
+
 export class LightPass {
   static async create(device) {
     const module = device.createShaderModule({ code: shader })
@@ -203,7 +214,7 @@ export class LightPass {
     // A single injection can feed both GI (all lamps) and the direct
     // cone field (only lamps that did not get a shadow map).
     this.injectGI = !!volume.cells && !volume.surfaceRays
-    const target = volume.cells ? volume : fill
+    const target = (this.target = volume.cells ? volume : fill)
     if (!target) {
       this.solids = null
       this.group = null
@@ -260,6 +271,7 @@ export class LightPass {
       // The lamp draw uses RGB only. The fourth component scales grid coverage.
       this.data[base + 7] = coverageScale(l.radius, this.n, this.extent)
     }
+    this.top = lampRows(lights, this.n, this.extent)
     if (update) shadowMask(this.scores, budget, this.mask)
     this.budget = budget
     this.device.queue.writeBuffer(this.lights, 0, this.data, 0, this.header + 8 * lights.length)
@@ -277,6 +289,7 @@ export class LightPass {
     // The fill may still need its own injection with diffuse bounce off.
     // Charge the shared dispatch exactly once, to the active consumer.
     if (gi || this.fillTarget?.hasFill) {
+      this.target.setLampRows?.(this.top)
       const timestampWrites = timing?.pass(gi ? 'gi' : 'lamps')
       const pass = encoder.beginComputePass({ label: 'Inject moving lights', timestampWrites })
       pass.setPipeline(this.pipeline)

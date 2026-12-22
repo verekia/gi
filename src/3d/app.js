@@ -56,8 +56,6 @@ const initialControls = [
   aoTarget,
   $('#size'),
 ]
-const bounceMargin = $('#margin')
-bounceMargin.checked = params.get('margin') === 'on'
 if (params.get('bounce') === 'off') $('#bounce').checked = false
 // URL parameters only initialize the controls. Only switching scenes changes the URL.
 $('#scene').value = sceneFromURL(new URL(location.href))
@@ -256,7 +254,6 @@ function imageControls() {
   if ((image || harbor() || patchMode()) && $('#view').value === '2') $('#view').value = '0'
   $('#imageRow').hidden = !image
   $('#memory').hidden = !image && !isProbe() && !sparse() && !patchMode()
-  $('#bounceLabel').textContent = image ? 'Screen bounce' : 'Diffuse bounce'
   for (const option of $('#grid').options)
     option.textContent =
       option.value + (image || sparse() || patchMode() ? '' : '³') + (option.value === '16' ? ' · Fast' : ' · Fine')
@@ -639,7 +636,6 @@ function frame(time) {
           bounce: $('#bounce').checked,
           contacts: display.contacts,
           limit: +$('#size').value,
-          margin: bounceMargin.checked ? 16 : 0,
         }
       : null,
     stamp,
@@ -755,7 +751,6 @@ function samplingControls() {
   const { budgeted, gridFallback } = planForControls().direct
   const image = algorithm.value === 'image'
   const bounce = $('#bounce').checked
-  $('#marginRow').hidden = !image || !bounce
   preview.hidden = !image || !bounce
   $('#reflectionsRow').hidden = algorithm.value !== 'links' || !bounce
   $('#budgetRow').hidden = !budgeted
@@ -1420,7 +1415,6 @@ function interaction() {
   })
   $('#bloom').addEventListener('change', () => redraw())
   $('#size').addEventListener('change', () => redraw())
-  bounceMargin.addEventListener('change', () => redraw())
   $('#bounce').addEventListener('change', () => {
     samplingControls()
     redraw(true)
@@ -1480,7 +1474,6 @@ function showPipeline() {
     hasLamps: intensity > 0 && (lights?.some(l => l.power > 0) ?? true),
     count: lights?.length ?? defaultCount(plan.scene),
     bounce: $('#bounce').checked,
-    margin: bounceMargin.checked,
     view: +$('#view').value,
     viewName: $('#view').selectedOptions[0].text,
   })

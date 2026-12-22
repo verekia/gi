@@ -12,26 +12,35 @@ import { buildScene } from '../src/3d/scene.js'
 import { ImageSweep, imageKernels } from '../src/3d/image-sweep.js'
 import { camera, Renderer } from '../src/3d/render.js'
 
-export async function checkVolume(check) {
+const groups = {
+  async sweep(device, kernels, check) {
+    for (const mode of ['game', 'quality', 'full'])
+      await checkMode(device, kernels, 16, mode, (name, ok) => check('sweep ' + mode + ' ' + name, ok))
+    await checkGameInput(device, kernels, (name, ok) => check('sweep ' + name, ok))
+  },
+  materials: (device, kernels, check) => checkMaterialFiltering(device, check),
+  cones: checkCones,
+  lanterns: checkLanterns,
+  image: checkImage,
+  hybrid: checkHybrid,
+  shadows: checkLampShadows,
+  links: (device, kernels, check) => checkLinks(device, check),
+  probes: (device, kernels, check) => checkProbes(device, check),
+  reference: (device, kernels, check) => checkReference(device, check),
+  harbor: checkHarbor,
+}
+export const checkGroups = Object.keys(groups)
+
+export async function checkVolume(check, only = checkGroups) {
   const adapter = await navigator.gpu.requestAdapter()
   const device = await adapter.requestDevice()
   device.pushErrorScope('validation')
   try {
     const kernels = await createKernels(device)
-    for (const mode of ['game', 'quality', 'full']) {
-      await checkMode(device, kernels, 16, mode, (name, ok) => check('sweep ' + mode + ' ' + name, ok))
+    for (const name of only) {
+      if (!Object.hasOwn(groups, name)) throw Error('Choose ' + checkGroups.join(', '))
+      await groups[name](device, kernels, check)
     }
-    await checkGameInput(device, kernels, (name, ok) => check('sweep ' + name, ok))
-    await checkMaterialFiltering(device, check)
-    await checkCones(device, kernels, check)
-    await checkLanterns(device, kernels, check)
-    await checkImage(device, kernels, check)
-    await checkHybrid(device, kernels, check)
-    await checkLampShadows(device, kernels, check)
-    await checkLinks(device, check)
-    await checkProbes(device, check)
-    await checkReference(device, check)
-    await checkHarbor(device, kernels, check)
     check('3D GPU validation', !(await device.popErrorScope()))
   } finally {
     device.destroy()
@@ -61,20 +70,19 @@ async function checkImage(device, kernels, check) {
       const render = (
         solver,
         lights = lamps,
-        { contacts = false, bounce = false, shaded = false, eye = view, margin = 0, limit, reuse = false } = {},
+        { contacts = false, bounce = false, shaded = false, eye = view, limit, reuse = false } = {},
       ) => {
         const encoder = device.createCommandEncoder()
         if (solver instanceof ImageSweep) {
           if (!reuse) solver.upload(lights)
         } else {
           emit.encode(encoder, lights)
-          solver.encodeGPU(encoder, false)
+          solver.encodeGPU(encoder, bounce)
         }
         // Omit the lamp meshes so the comparison measures received light.
         renderer.encode(encoder, eye, [], [n, 1, shaded ? 0 : 1, 0], false, false, 0, {
           bounce,
           contacts,
-          margin,
           limit,
         })
         device.queue.submit([encoder.finish()])
@@ -84,6 +92,7 @@ async function checkImage(device, kernels, check) {
       const volume = new Volume(device, kernels, n, { order: 2 })
       init(volume, false)
       const reference = render(volume)
+      const reflected = render(volume, lamps, { bounce: true })
       volume.dispose()
       const image = new ImageSweep(device, compiled, n, 2)
       init(image, true)
@@ -106,6 +115,12 @@ async function checkImage(device, kernels, check) {
       check('Sky fill leaves Lighting only unchanged at ' + n, diff(direct, render(image)) === 0)
       renderer.skyFill = 1
       check('Image sweep matches direct room lighting at ' + n, diff(direct, reference) < 2)
+      const mismatch = diff(bounced, reflected),
+        added = diff(reflected, reference)
+      check(
+        'Image sweep matches reflected room light at ' + n,
+        mismatch < 0.2 * added || console.error(mismatch, added),
+      )
       check('Image sweep clears stale light at ' + n, diff(direct, dark) > 2 && diff(dark, render(image, [])) === 0)
       check(
         'Image sweep adds reflected light at ' + n,
@@ -127,36 +142,23 @@ async function checkImage(device, kernels, check) {
       )
       check('Camera motion invalidates receivers at ' + n, image.receiverKey !== key)
       if (n === 32) {
-        // The red wall ends at x=5, z=8. Its far edge projects five
-        // light pixels to the left of the viewport. Only the wider
-        // receiver pass can see it. Use an odd width to exercise packing.
+        // The red wall ends at x=5, z=8 and stays left of the frame. It
+        // must still tint the floor. Use an odd width to exercise packing.
         const limit = 239
         const x = 5 + (16 * (1 + 10 / limit) * (width / height)) / 2.36
-        const settings = { eye: camera(0, 0, 16, width / height, [x, 16, 8]), bounce: true, limit }
+        const settings = { eye: camera(0, 0, 16, width / height, [x, 16, 8]), limit }
         const light = [{ ...lamps[0], position: [8, 16, 12] }]
-        const before = render(image, light, settings)
-        const baseBytes = image.bytes
-        const wider = render(image, light, { ...settings, margin: 16 })
+        const flat = render(image, light, settings)
+        const lit = render(image, light, { ...settings, bounce: true })
         let red = 0,
-          green = 0,
-          center = 0
-        for (let i = 0; i < before.length; i += 4) {
-          const u = ((i / 4) % width) / width
-          const v = Math.floor(i / 4 / width) / height
-          if (u < 0.08) {
-            red += wider[i] - before[i]
-            green += wider[i + 1] - before[i + 1]
-          } else if (u > 0.2 && u < 0.8 && v > 0.2 && v < 0.8) center += Math.abs(wider[i] - before[i])
+          green = 0
+        for (let i = 0; i < flat.length; i += 4) {
+          if (((i / 4) % width) / width >= 0.08) continue
+          red += lit[i] - flat[i]
+          green += lit[i + 1] - flat[i + 1]
         }
-        check('Offscreen red wall reflects color at the left edge', red > 100 && red > 2 * green)
-        check(
-          'Bounce margin preserves visible light image resolution and interior',
-          image.width === limit && image.paddedWidth === limit + 32 && center / (width * height) < 0.05,
-        )
-        check(
-          'Disabling bounce margin restores the original solve and memory',
-          diff(before, render(image, light, settings)) === 0 && image.bytes === baseBytes,
-        )
+        check('Offscreen red wall reflects color at the left edge', red > 100 && red > 1.5 * green)
+        check('Image sweep honors an odd light image width', image.width === limit)
       }
       image.dispose()
     }

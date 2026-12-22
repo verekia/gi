@@ -2,10 +2,14 @@ import { sunColor, solarFlux } from './sun.js'
 import { lightTypes } from './lights.js'
 import { linkDirections } from './links.js'
 import { directLighting } from './shadows.js'
+import { activeCells } from './active-cells.js'
+
+const padded = 0x80000000
 
 // Each exposed voxel face has its own reflected colour. Opposite sides
 // of a one-cell wall must never share a light sample. Index zero is sky.
-export function probeLayout({ cells, albedo }, n, adaptive) {
+// With a list of receiving cells, drop every probe their filter never reads.
+export function probeLayout({ cells, albedo }, n, adaptive, receivers) {
   const total = n ** 3
   const solid = i => cells[4 * i + 3] >= 0.5
   const faces = [0, 0, 0, 0]
@@ -60,11 +64,91 @@ export function probeLayout({ cells, albedo }, n, adaptive) {
     if (!solid(i)) continue
     for (let f = 0; f < 6; f++) {
       if (!lookup[i * 6 + f]) continue
-      owners[i] = 0x80000000 | (i + stride[f >> 1] * (f % 2 ? -1 : 1))
+      owners[i] = padded | (i + stride[f >> 1] * (f % 2 ? -1 : 1))
       break
     }
   }
-  return { faces: new Float32Array(faces), lookup, probes: new Float32Array(probes), owners, shared }
+  return {
+    faces: new Float32Array(faces),
+    lookup,
+    ...(receivers ? pruneProbes(probes, owners, receivers, n) : { probes: new Float32Array(probes), owners }),
+    shared,
+  }
+}
+
+// The cell whose probe lights a receiver, or -1 deep inside a wall.
+const probeCell = (owners, i) => (!owners[i] ? -1 : owners[i] >= padded ? owners[i] - padded : i)
+
+// Visit the open cells around one. Bits count X first, then Y and Z.
+function filterCells(owners, center, n, visit) {
+  const x = center % n,
+    y = Math.floor(center / n) % n,
+    z = Math.floor(center / (n * n))
+  for (let bit = 0; bit < 27; bit++) {
+    const i = x + (bit % 3) - 1,
+      j = y + (Math.floor(bit / 3) % 3) - 1,
+      k = z + Math.floor(bit / 9) - 1
+    if (Math.min(i, j, k) < 0 || Math.max(i, j, k) >= n) continue
+    const cell = i + n * (j + n * k)
+    if (owners[cell] && owners[cell] < padded) visit(cell, bit)
+  }
+}
+
+function pruneProbes(probes, owners, receivers, n) {
+  const ids = new Uint32Array(probes.length / 4 + 1)
+  const kept = new Uint32Array(owners.length)
+  for (const i of receivers) {
+    const center = probeCell(owners, i)
+    if (center < 0) continue
+    if (center !== i) kept[i] = owners[i]
+    filterCells(owners, center, n, cell => {
+      kept[cell] = owners[cell]
+      ids[owners[cell]] = 1
+    })
+  }
+  let count = 0
+  const result = []
+  for (let id = 1; id < ids.length; id++) {
+    if (!ids[id]) continue
+    ids[id] = ++count
+    result.push(...probes.slice(4 * id - 4, 4 * id))
+  }
+  for (let i = 0; i < kept.length; i++) if (kept[i] && kept[i] < padded) kept[i] = ids[kept[i]]
+  return { probes: new Float32Array(result), owners: kept }
+}
+
+// Wall cells repeat the light of an open neighbor. Filter each open cell
+// once, then store the result everywhere it is needed. Each pair of words
+// holds the center, the first target, the valid taps and the target count.
+export function resolveList(owners, receivers, n) {
+  const targets = new Map()
+  for (const i of receivers) {
+    const center = probeCell(owners, i)
+    if (center < 0) continue
+    if (!targets.has(center)) targets.set(center, [])
+    targets.get(center).push(i)
+  }
+  const centers = [...targets.keys()].sort((a, b) => a - b)
+  const records = new Uint32Array(2 * centers.length)
+  const cells = []
+  centers.forEach((center, k) => {
+    let taps = 0
+    filterCells(owners, center, n, (_, bit) => {
+      taps |= 1 << bit
+    })
+    const list = targets.get(center)
+    records[2 * k] = center | (cells.length << 15)
+    records[2 * k + 1] = taps | (list.length << 27)
+    cells.push(...list)
+  })
+  return { records, cells: new Uint32Array(cells) }
+}
+
+// Taps at each distance from the center share one weight.
+const tapMasks = [0, 0, 0, 0]
+for (let bit = 0; bit < 27; bit++) {
+  const offset = [bit % 3, Math.floor(bit / 3) % 3, Math.floor(bit / 9)].map(x => x - 1)
+  tapMasks[Math.round(Math.hypot(...offset) ** 2)] |= 1 << bit
 }
 
 const shader = `
@@ -81,6 +165,8 @@ struct SH { r:vec4f,g:vec4f,b:vec4f }
 @group(0) @binding(11) var<storage,read_write> coefficients:array<SH>;
 @group(0) @binding(12) var<storage,read> owners:array<u32>;
 @group(0) @binding(13) var atlas:texture_storage_3d<rgba16float,write>;
+@group(0) @binding(15) var<storage,read> records:array<vec2u>;
+@group(0) @binding(16) var<storage,read> targets:array<u32>;
 
 // Geometry only. Traverse from air to the first boundary, saving the
 // face on the side the ray entered. A miss receives no lamp energy.
@@ -181,45 +267,41 @@ fn projectSH(@builtin(global_invocation_id) id:vec3u){
   coefficients[i+1]=SH(c.r*scale,c.g*scale,c.b*scale);
 }
 
-@compute @workgroup_size(4,4,4)
+fn cellCoord(i:u32)->vec3u{ return vec3u(i%cfg.n,(i/cfg.n)%cfg.n,i/(cfg.n*cfg.n)); }
+
+@compute @workgroup_size(64)
 fn resolveSH(@builtin(global_invocation_id) id:vec3u){
+  if(id.x>=arrayLength(&records)){return;}
   let n=cfg.n;
   // Filter in coefficient space before clamping the reconstructed light.
-  // Ignore solid neighbors, including those padded for sampler filtering.
-  let index=dot(id,vec3u(1,n,n*n));
-  let owner=owners[index];
-  if(owner==0u){
-    textureStore(atlas,id,vec4f(0));
-    textureStore(atlas,id+vec3u(0,0,n),vec4f(0));
-    textureStore(atlas,id+vec3u(0,0,2*n),vec4f(0));
-    return;
-  }
-  let center=select(index,owner&0x7fffffffu,owner>=0x80000000u);
-  let pos=vec3i(vec3u(center%n,center/n%n,center/(n*n)));
+  // Solid neighbors, including those padded for sampler filtering, are not
+  // among the listed taps.
+  let record=records[id.x];
+  let center=record.x&32767u;
+  let taps=record.y&0x7ffffffu;
+  let corner=center-1u-n-n*n;
   var c=SH();
-  var weight=0.;
-  for(var z=-1;z<=1;z++){
-    for(var y=-1;y<=1;y++){
-      for(var x=-1;x<=1;x++){
-        let offset=vec3i(x,y,z);
-        let q=vec3u(pos+offset);
-        if(any(q>=vec3u(n))){continue;}
-        let other=owners[dot(q,vec3u(1,n,n*n))];
-        if(other==0 || other>=0x80000000u){continue;}
-        let sample=coefficients[other];
-        let w=f32(8u>>u32(dot(offset,offset)));
-        c.r+=w*sample.r;
-        c.g+=w*sample.g;
-        c.b+=w*sample.b;
-        weight+=w;
-      }
-    }
+  var bits=taps;
+  while(bits!=0u){
+    let bit=countTrailingZeros(bits);
+    bits&=bits-1u;
+    let offset=vec3u(bit%3u,(bit/3u)%3u,bit/9u);
+    let sample=coefficients[owners[corner+dot(offset,vec3u(1u,n,n*n))]];
+    let w=f32(8u>>dot(vec3u(offset!=vec3u(1u)),vec3u(1u)));
+    c.r+=w*sample.r;
+    c.g+=w*sample.g;
+    c.b+=w*sample.b;
   }
-  let scale=select(0.,1./max(1.,weight),owner!=0);
+  let count=vec4f(countOneBits(vec4u(taps)&vec4u(${tapMasks.map(x => x + 'u').join(',')})));
+  let scale=1./dot(count,vec4f(8.,4.,2.,1.));
   c=SH(c.r*scale,c.g*scale,c.b*scale);
-  textureStore(atlas,id,c.r);
-  textureStore(atlas,id+vec3u(0,0,n),c.g);
-  textureStore(atlas,id+vec3u(0,0,2*n),c.b);
+  let start=record.x>>15u;
+  for(var k=0u;k<(record.y>>27u);k++){
+    let cell=cellCoord(targets[start+k]);
+    textureStore(atlas,cell,c.r);
+    textureStore(atlas,cell+vec3u(0,0,n),c.g);
+    textureStore(atlas,cell+vec3u(0,0,2*n),c.b);
+  }
 }
 @compute @workgroup_size(4,4,4)
 fn clearSH(@builtin(global_invocation_id) id:vec3u){
@@ -299,21 +381,27 @@ export class ProbeVolume {
         pass.dispatchWorkgroups(...groups)
       }
     }
-    const groups = [n / 4, n / 4, n / 4]
+    const receivers = activeCells(scene, n)
+    const bindResolve = (cfg, coefficients, owners) => {
+      const { records, cells } = resolveList(owners, receivers, n)
+      return bind(
+        'resolveSH',
+        { 0: cfg, 11: coefficients, 12: alloc(owners), 13: view, 15: alloc(records), 16: alloc(cells) },
+        [Math.ceil(records.length / 128)],
+      )
+    }
     this.clear = bind('clearSH', { 13: view }, [n / 4, n / 4, (3 * n) / 4])
+    // Remove the light of another level.
+    this.stale = true
     if (preset) {
       this.relight = this.project = this.coefficients = null
       this.count = preset.count
       const cfg = alloc(new Uint32Array([n, order, this.count, 0]), GPUBufferUsage.UNIFORM)
-      this.resolve = bind(
-        'resolveSH',
-        { 0: cfg, 11: alloc(preset.coefficients), 12: alloc(preset.owners), 13: view },
-        groups,
-      )
+      this.resolve = bindResolve(cfg, alloc(preset.coefficients), preset.owners)
       this.bytes = this.buffers.reduce((sum, b) => sum + b.size, 24 * n ** 3)
       return
     }
-    const { probes, faces, lookup, owners } = probeLayout(scene, n, this.baked)
+    const { probes, faces, lookup, owners } = probeLayout(scene, n, this.baked, receivers)
     const count = (this.count = probes.length / 4)
     const pair = faces.length / 4 <= 65536 && order % 2 === 0 ? 2 : 1
     const words = (count * order) / pair
@@ -341,7 +429,7 @@ export class ProbeVolume {
       [Math.ceil((faces.length / 4 - 1) / 64)],
     )
     this.project = bind('projectSH', { ...paths, 2: light, 11: sh }, [Math.ceil(count / 64)])
-    this.resolve = bind('resolveSH', { 0: cfg, 11: sh, 12: alloc(owners), 13: view }, groups)
+    this.resolve = bindResolve(cfg, sh, owners)
     const table = alloc(lookup, GPUBufferUsage.STORAGE, true)
     const trace = bind('traceProbes', { ...paths, 9: table }, [
       Math.min(1024, Math.ceil(words / 64)),
@@ -362,13 +450,15 @@ export class ProbeVolume {
       label: this.baked ? 'Bake adaptive probes' : 'Relight SH probes',
       timestampWrites,
     })
+    if (this.stale || !bounce) this.clear(pass)
+    this.stale = false
     if (bounce) {
       if (this.fileKey === undefined) {
         this.relight(pass)
         this.project(pass)
       }
       this.resolve(pass)
-    } else this.clear(pass)
+    }
     pass.end()
     return this.view
   }

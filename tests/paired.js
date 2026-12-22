@@ -14,7 +14,7 @@ export async function loadTree(root = '') {
   return Object.assign({}, ...modules)
 }
 
-async function openSession(tree, device, methods, { name, width, height = Math.round((width * 9) / 16) }) {
+export async function openSession(tree, device, methods, { name, width, height = Math.round((width * 9) / 16) }) {
   const canvas = document.createElement('canvas')
   canvas.style.cssText = 'position:absolute;left:-3000px;top:0;width:' + width + 'px;height:' + height + 'px'
   document.body.append(canvas)
@@ -32,7 +32,7 @@ async function openSession(tree, device, methods, { name, width, height = Math.r
   return { tree, device, canvas, renderer, scene, kernels, emit, lights, origins, name }
 }
 
-async function openMethod(session, method) {
+export async function openMethod(session, method) {
   const { tree, device, renderer, scene, kernels, emit, lights, origins, name } = session
   lights.forEach((lamp, i) => (lamp.position = origins[i].slice()))
   let preset

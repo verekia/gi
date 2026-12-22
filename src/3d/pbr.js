@@ -2,7 +2,7 @@ import { landscapeFormats, modelFormats } from './geometry-buffer.js'
 import { modelRecord, terrainRecord, terrainLighting } from './deferred.js'
 import { surfaces } from './normals.js'
 import { surfaceView } from './occlusion.js'
-import { solarFlux, sunMaterial, skyBackground } from './sun.js'
+import { sunMaterial, skyBackground } from './sun.js'
 import { lightTypes } from './lights.js'
 import { mappedVisibility, gridVisibility } from './shadows.js'
 
@@ -108,12 +108,10 @@ const readMaterial = opaque => ` let base=textureSample(baseMap,repeatSampler,i.
 const imageSurface =
   cameraView +
   surfaces +
-  solarFlux +
   `
-struct Out { @location(0) position:vec4f, @location(1) color:vec4f }
-@fragment fn record(i:V)->Out{
+@fragment fn record(i:V)->@location(0) vec4f{
 ${readMaterial(false)}
- return Out(vec4f(i.world,encodeNormal(s.normal)),vec4f(diffuse(s),incidentSun(i.world,normal)/3.));
+ return vec4f(i.world,encodeNormal(s.normal));
 }
 `
 const depthPass = `
@@ -264,9 +262,7 @@ ${separate ? direct(clustered) : ''}
                   ? modelFormats.map(format => ({ format }))
                   : depth
                     ? []
-                    : record
-                      ? [{ format: 'rgba16float' }, { format: 'rgba8unorm' }]
-                      : [{ format: 'rgba16float' }],
+                    : [{ format: 'rgba16float' }],
           },
       depthStencil: store
         ? undefined

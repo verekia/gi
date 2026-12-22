@@ -5,13 +5,15 @@
 <pre id="log"></pre>
 <script type="module">
   import { checkVolume } from './volume.js'
+  // ?only=image,links runs just those groups.
+  const only = new URLSearchParams(location.search).get('only')?.split(',')
   const log = document.querySelector('#log')
   function check(name, ok) {
     log.textContent += (ok ? 'PASS ' : 'FAIL ') + name + '\n'
     if (!ok) throw Error(name)
   }
   if (navigator.gpu) {
-    await checkVolume(check)
+    await checkVolume(check, only)
   } else log.textContent += 'SKIP WebGPU unsupported\n'
   log.textContent += 'Done'
 </script>

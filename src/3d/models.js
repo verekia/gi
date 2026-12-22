@@ -188,12 +188,13 @@ export function voxelize(model, n, stream = false) {
   const cells = stream ? null : new Float32Array(4 * n ** 3),
     albedo = stream ? null : new Float32Array(cells.length)
   sampleTriangles(model, n, (ix, iy, iz, weight, m) => {
-    if (columns) return columns.sample(ix, iy, iz, weight)
+    if (columns) return columns.sample(ix, iy, iz, weight, colors.subarray(m, m + 3))
     const i = 4 * (ix + n * (iy + n * iz))
     for (let d = 0; d < 3; d++) albedo[i + d] += colors[m + d] * weight
     cells[i + 3] += weight
   })
-  if (columns) return { extent: 32, columns: columns.pack() }
+  // Packing first decides which layers are opaque.
+  if (columns) return { extent: 32, columns: columns.pack(), walls: columns.walls() }
   const voxels = mesh(),
     scale = 32 / n
   for (let i = 0; i < cells.length; i += 4) {

@@ -25,10 +25,11 @@ const setup =
   surfaces +
   points +
   `
-struct Params { n:u32, count:u32, scale:f32, stride:u32, recycle:u32, sunHeight:f32 }
+struct Params { n:u32, count:u32, scale:f32, stride:u32, recycle:u32, sunHeight:f32, probes:u32 }
 @group(0) @binding(0) var<uniform> params:Params;
 @group(0) @binding(4) var<storage,read> dirs:array<vec4f>;
 @group(0) @binding(5) var<storage,read_write> links:array<u32>;
+@group(0) @binding(11) var<storage,read> probes:array<u32>;
 
 fn address(p:vec3f,normal:vec3f)->u32{
   let q=clamp(p*4.,vec3f(0),vec3f(127.99999));
@@ -63,9 +64,11 @@ fn address(p:vec3f,normal:vec3f)->u32{
 @compute @workgroup_size(64)
 fn traceModel(@builtin(global_invocation_id) id:vec3u){
   let n=params.n;
-  let i=id.x+id.y*n*n*params.count;
+  let i=id.x+id.y*65536u;
   let probe=i/params.count;
-  let cell=vec3u(probe%n,(probe/n)%n,probe/(n*n));
+  if(probe>=params.probes){return;}
+  let at=probes[probe]&32767u;
+  let cell=vec3u(at%n,(at/n)%n,at/(n*n));
   let p=(vec3f(cell)+.5)*params.scale;
   let phase=dot(cell&vec3u(1),vec3u(1,2,4));
   let d=dirs[phase*params.count+i%params.count].xyz;
@@ -82,31 +85,33 @@ fn traceModel(@builtin(global_invocation_id) id:vec3u){
   let index=address(point,normal);
   if(index==0xffffffffu){return;}
   // The relight pass reads the same ray number across adjacent probes.
-  let slot=probe+(i%params.count)*n*n*n;
+  let slot=probe+(i%params.count)*params.probes;
   links[slot]=(color.r<<28)|(color.g<<24)|(color.b<<20)|index;
   if(params.recycle!=0){
     let a=abs(normal);
     let axis=select(select(2u,1u,a.y>=a.z),0u,a.x>=max(a.y,a.z));
     let face=axis*2+u32(normal[axis]<0.);
     let q=vec3u(clamp(point/params.scale+.6*normal,vec3f(0),vec3f(f32(n-1))));
-    links[n*n*n*(params.count+1)+slot]=q.x+n*(q.y+n*(q.z+n*face));
+    links[params.probes*(params.count+1)+slot]=q.x+n*(q.y+n*(q.z+n*face));
   }
 }
 
-@compute @workgroup_size(4,4,4)
+@compute @workgroup_size(64)
 fn modelNeighbors(@builtin(global_invocation_id) id:vec3u){
+  if(id.x>=params.probes){return;}
   let n=params.n;
-  let i=dot(id,vec3u(1,n,n*n));
-  let p=(vec3f(id)+.5)*params.scale;
+  let at=probes[id.x]&32767u;
+  let cell=vec3u(at%n,(at/n)%n,at/(n*n));
+  let p=(vec3f(cell)+.5)*params.scale;
   var mask=0u;
   for(var k=0u;k<6;k++){
     var d=vec3f(0);
     d[k/2]=select(-1.,1.,k%2==0);
-    if(any(vec3u(vec3i(id)+vec3i(d))>=vec3u(n))){continue;}
+    if(any(vec3u(vec3i(cell)+vec3i(d))>=vec3u(n))){continue;}
     let hit=intersect(p,d,.0003,params.scale,true);
     if(hit.id==0xffffffffu){mask|=1u<<k;}
   }
-  links[n*n*n*params.count+i]=mask;
+  links[params.probes*params.count+id.x]=mask;
 }
 `
 const relight = shared =>
@@ -175,19 +180,19 @@ export class ModelLinkCache {
     })
     this.bytes = this.points.size + this.used.size + capacity * 8
   }
-  build(solver, scene, bind, params, rays, links, groups) {
-    const { device, n, filtered } = solver
+  build(solver, scene, bind, params, rays, links, probes, rayGroups, probeGroups) {
+    const { device, filtered } = solver
     const pipelines = solver.pipelines.model
     const { nodes, triangles } = hierarchy(scene)
     const tree = upload(device, nodes, GPUBufferUsage.STORAGE)
     const ids = upload(device, triangles, GPUBufferUsage.STORAGE)
     const [base, detail, sampler] = scene.model.maps
-    const geometry = { 0: params, 1: tree, 2: ids, 3: scene.model.vertex, 5: links, 6: base, 8: sampler }
+    const geometry = { 0: params, 1: tree, 2: ids, 3: scene.model.vertex, 5: links, 6: base, 8: sampler, 11: probes }
     const cache = { 9: this.points, 10: this.used }
-    const trace = bind(pipelines.trace, { ...geometry, ...cache, 4: rays, 7: detail }, groups)
+    const trace = bind(pipelines.trace, { ...geometry, ...cache, 4: rays, 7: detail }, rayGroups)
     const encoder = device.createCommandEncoder()
     trace(encoder)
-    if (filtered) bind(pipelines.neighbors, geometry, [n / 4, n / 4, n / 4])(encoder)
+    if (filtered) bind(pipelines.neighbors, geometry, probeGroups)(encoder)
     device.queue.submit([encoder.finish()])
     tree.destroy()
     ids.destroy()

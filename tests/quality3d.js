@@ -202,6 +202,37 @@ export function lightingErrors(direct, full, refDirect, refFull, unblocked) {
   }
 }
 
+// Reflected light is smooth, but path-traced noise is not, and it dominates a
+// per-pixel error. Average blocks of linear light before comparing them, so
+// small differences between methods stay visible.
+export function blockErrors(direct, full, refDirect, refFull, width, size = 4) {
+  let error = 0,
+    bias = 0,
+    count = 0
+  const height = full.length / 4 / width
+  for (let y = 0; y + size <= height; y += size)
+    for (let x = 0; x + size <= width; x += size)
+      for (let k = 0; k < 3; k++) {
+        let method = 0,
+          reference = 0,
+          covered = 0
+        for (let j = 0; j < size * size; j++) {
+          const i = 4 * ((y + Math.floor(j / size)) * width + x + (j % size))
+          if (full[i + 3] < 1) continue
+          covered++
+          method += full[i + k] - direct[i + k]
+          reference += refFull[i + k] - refDirect[i + k]
+        }
+        if (covered < (size * size) / 2) continue
+        const e = displayLevel(method / covered) - displayLevel(reference / covered)
+        error += Math.abs(e)
+        bias += e
+        count++
+      }
+  if (!count) throw Error('No covered blocks')
+  return { blockMAE: error / count, blockBias: bias / count }
+}
+
 // Read the resolved linear target only for diagnostics. The regular
 // renderer keeps its original texture usage and never copies frames.
 async function hdrReader(device, renderer) {
@@ -319,6 +350,21 @@ export async function qualitySequence(
   return measureSequence(name, samples, frames, methods, width, yawStep, null)
 }
 
+// Everything a path-traced image depends on. A changed shader, level, lamp
+// or camera never reuses an old reference.
+async function referenceKey(code, mesh, lamps, settings) {
+  const parts = [new TextEncoder().encode(code), mesh, lamps, new Float64Array(settings)]
+  const bytes = parts.map(a => new Uint8Array(a.buffer, a.byteOffset, a.byteLength))
+  const all = new Uint8Array(bytes.reduce((sum, a) => sum + a.length, 0))
+  let at = 0
+  for (const a of bytes) {
+    all.set(a, at)
+    at += a.length
+  }
+  const digest = new Uint8Array(await crypto.subtle.digest('SHA-256', all))
+  return Array.from(digest, x => x.toString(16).padStart(2, '0')).join('')
+}
+
 async function measureSequence(name, samples, frames, methods, width, yawStep, fixedView, diagnostic, warmup = 0) {
   if (!Number.isInteger(warmup) || warmup < 0 || warmup > 64) throw RangeError('Invalid lighting warmup')
   if (!Number.isInteger(samples) || samples < 1 || !Number.isInteger(frames) || frames < 1 || !methods.length)
@@ -379,22 +425,45 @@ async function measureSequence(name, samples, frames, methods, width, yawStep, f
       ctx.drawImage(source, 0, 0)
       return ctx.getImageData(0, 0, canvas.width, canvas.height).data
     }
-    const job = createReference(device, output, scene, emit, await referencePipelines(device, false))
+    const pipelines = await referencePipelines(device, false)
+    const job = createReference(device, output, scene, emit, pipelines)
     const readHDR = diagnostic === 'lighting' ? await hdrReader(device, renderer) : null
     const exposure = city ? 0.44 : 1
     let refFull, refDirect, unblocked, edgeMask
     // Matching sample indices ensure the direct term cancels in the
     // path-traced difference, including at silhouettes.
     async function trace(view, bounces, count, open = false) {
+      const half = fixedView && !open && (!diagnostic || diagnostic === 'direct' || shadows)
+      const key =
+        globalThis.referenceStore &&
+        (await referenceKey(pipelines.code, scene.mesh, emit.data, [
+          ...view.data,
+          canvas.width,
+          canvas.height,
+          bounces,
+          count,
+          exposure,
+          Number(open),
+          Number(half),
+        ]))
+      const saved = key && (await globalThis.referenceStore.load(key))
+      if (saved) {
+        const size = canvas.width * canvas.height * 4
+        if (half) halfReference = displayPixels(saved.subarray(size), 1)
+        return saved.subarray(0, size)
+      }
+      let middle
       for (let s = 0; s < count; s++) {
         await job.sample(view, s, bounces, exposure, 0, true, undefined, open)
         // Pace only untimed path references on thermally limited devices.
         if ((s + 1) % 32 === 0 && globalThis.referencePauseMs)
           await new Promise(resolve => setTimeout(resolve, globalThis.referencePauseMs))
-        if (fixedView && !open && (!diagnostic || diagnostic === 'direct' || shadows) && s + 1 === count / 2)
-          halfReference = displayPixels(await job.read(), s + 1)
+        if (half && s + 1 === count / 2) middle = (await job.read()).map(v => v / (s + 1))
       }
-      return (await job.read()).map(v => v / count)
+      const mean = (await job.read()).map(v => v / count)
+      if (middle) halfReference = displayPixels(middle, 1)
+      if (key && (!half || middle)) await globalThis.referenceStore.save(key, half ? [mean, middle] : [mean])
+      return mean
     }
     const refs = []
     const results = []
@@ -422,7 +491,7 @@ async function measureSequence(name, samples, frames, methods, width, yawStep, f
             false,
             false,
             0,
-            image ? { bounce, contacts: false, limit: 512, margin: method.margin } : null,
+            image ? { bounce, contacts: false, limit: 512 } : null,
           )
           device.queue.submit([enc.finish()])
         }
@@ -447,7 +516,11 @@ async function measureSequence(name, samples, frames, methods, width, yawStep, f
         if (readHDR) {
           const full = await readHDR()
           render(false)
-          isolated = lightingErrors(await readHDR(), full, refDirect, refFull, unblocked)
+          const direct = await readHDR()
+          isolated = {
+            ...lightingErrors(direct, full, refDirect, refFull, unblocked),
+            ...blockErrors(direct, full, refDirect, refFull, canvas.width),
+          }
         }
       }
       const result = { ...method, ...qualityMetrics(images, refs), ...isolated }

@@ -1119,11 +1119,8 @@ export class Renderer {
     if (walking) this.hiker.cast(encoder, screenOptions, timing)
     if (this.image) {
       this.staticSun?.encode(encoder, this.mesh, this.scene.sun, timing)
-      const { bounce, contacts, stamp, limit, margin = 0 } = imageOptions
-      if (
-        this.image.resize(this.canvas.width, this.canvas.height, limit, bounce ? margin : 0) ||
-        this.resources?.[1] !== this.image.view
-      )
+      const { bounce, contacts, stamp, limit } = imageOptions
+      if (this.image.resize(this.canvas.width, this.canvas.height, limit) || this.resources?.[1] !== this.image.view)
         this.bindLighting(this.image.view)
       if (this.image.encode(encoder, this.mesh, uniforms, bounce, contacts, timing, stamp)) this.staticFrame = null
     }

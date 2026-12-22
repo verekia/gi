@@ -60,7 +60,7 @@ test('Image sweep stores each imported layer to within one coverage byte', () =>
     src.colors[3] = 0.38
     const { cells } = voxelize(src, n)
     const streamed = voxelize(src, n, true)
-    assert.deepEqual(Object.keys(streamed).toSorted(), ['columns', 'extent'])
+    assert.deepEqual(Object.keys(streamed).toSorted(), ['columns', 'extent', 'walls'])
     const { columns } = streamed
     const weights = new Uint8Array(columns.buffer, 12 * n * n)
     for (let j = 0; j < n * n; j++) {

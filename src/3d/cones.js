@@ -27,6 +27,8 @@ struct Settings { nearSteps:u32, diffuse:u32 }
 @group(0) @binding(5) var<storage,read_write> field:array<Irradiance>;
 @group(0) @binding(6) var<uniform> settings:Settings;
 @group(0) @binding(8) var atlas:texture_storage_3d<rgba16float,write>;
+// Cells whose light is read later, grouped in bricks.
+@group(0) @binding(9) var<storage,read> list:array<u32>;
 
 @compute @workgroup_size(4,4,4)
 fn seed(@builtin(global_invocation_id) id:vec3u){
@@ -117,29 +119,34 @@ fn traceCone(id:vec3u,n:u32,invN:f32,origin:vec3f,direction:Direction,aligned:bo
   return result.rgb;
 }
 
-@compute @workgroup_size(4,4,4)
-fn integrate(@builtin(global_invocation_id) id:vec3u){ _ = gatherCones(id,false); }
+@compute @workgroup_size(64)
+fn integrate(@builtin(global_invocation_id) id:vec3u){ _ = gatherCones(id.x,false); }
 
-@compute @workgroup_size(4,4,4)
-fn integrateAligned(@builtin(global_invocation_id) id:vec3u){ _ = gatherCones(id,true); }
+@compute @workgroup_size(64)
+fn integrateAligned(@builtin(global_invocation_id) id:vec3u){ _ = gatherCones(id.x,true); }
 
-@compute @workgroup_size(4,4,4)
-fn integratePublish(@builtin(global_invocation_id) id:vec3u){
-  let out=gatherCones(id,false);
+@compute @workgroup_size(64)
+fn integratePublish(@builtin(global_invocation_id) id:vec3u){ store(id.x,gatherCones(id.x,false)); }
+
+@compute @workgroup_size(64)
+fn integrateAlignedPublish(@builtin(global_invocation_id) id:vec3u){ store(id.x,gatherCones(id.x,true)); }
+
+fn listed(entry:u32,n:u32)->vec3u{
+  let i=list[entry]&32767u;
+  let shift=firstLeadingBit(n);
+  return vec3u(i&(n-1u),(i>>shift)&(n-1u),i>>(2u*shift));
+}
+
+fn store(entry:u32,out:Irradiance){
   let n=textureDimensions(atlas).x;
+  let id=listed(entry,n);
   for(var k=0u;k<6u;k++){ textureStore(atlas,vec3i(id+vec3u(0,0,k*n)),out.faces[k]); }
 }
 
-@compute @workgroup_size(4,4,4)
-fn integrateAlignedPublish(@builtin(global_invocation_id) id:vec3u){
-  let out=gatherCones(id,true);
-  let n=textureDimensions(atlas).x;
-  for(var k=0u;k<6u;k++){ textureStore(atlas,vec3i(id+vec3u(0,0,k*n)),out.faces[k]); }
-}
-
-fn gatherCones(id:vec3u,aligned:bool)->Irradiance{
+fn gatherCones(entry:u32,aligned:bool)->Irradiance{
   let count=arrayLength(&dirs);
   let n=textureDimensions(pyramid).x;
+  let id=listed(entry,n);
   let invN=1./f32(n);
   let origin=(vec3f(id)+.5)*invN;
   let i=id.x+n*(id.y+n*id.z);
@@ -167,44 +174,39 @@ fn gatherCones(id:vec3u,aligned:bool)->Irradiance{
   for(var k=0u;k<select(6u,3u,diffuse);k++){
     let value=vec4f(sum.faces[k].rgb,phi[k%3u]);
     sum.faces[k]=value;
-    field[i].faces[k]=value;
+    field[entry].faces[k]=value;
   }
   return sum;
 }
 `
 
 export function scheduleCones(volume, kernels, order, reflected, alloc) {
-  const { device, n, cells, field } = volume
+  const { device, n, cells, field, active, walls } = volume
   const faces = order === 2 ? 1 : 6
   const levels = faces === 1 ? 3 : Math.log2(n)
-  const pyramid = device.createTexture({
+  const pyramid = (volume.pyramid ??= device.createTexture({
     size: [n, n, n * faces],
     dimension: '3d',
     mipLevelCount: levels,
     format: 'rgba16float',
     usage: GPUTextureUsage.TEXTURE_BINDING | GPUTextureUsage.STORAGE_BINDING,
-  })
-  volume.pyramid = pyramid
+  }))
 
   const mips = Array.from({ length: levels }, (_, baseMipLevel) =>
     pyramid.createView({ baseMipLevel, mipLevelCount: 1 }),
   )
   const linear = device.createSampler({ minFilter: 'linear', magFilter: 'linear' })
-  function dispatch(name, resources, side = n) {
+  function dispatch(name, resources, side = n, list) {
     const pipeline = kernels[name]
     const group = device.createBindGroup({
       layout: pipeline.getBindGroupLayout(0),
       entries: Object.entries(resources).map(([k, resource]) => ({ binding: +k, resource })),
     })
-    const groups = Math.ceil(side / 4)
+    const groups = list ? [list.size / 256] : [Math.ceil(side / 4), Math.ceil(side / 4), Math.ceil((side * faces) / 4)]
     return pass => {
       pass.setPipeline(pipeline)
       pass.setBindGroup(0, group)
-      pass.dispatchWorkgroups(
-        groups,
-        groups,
-        name === 'seed' || name === 'reduce' ? Math.ceil((side * faces) / 4) : groups,
-      )
+      pass.dispatchWorkgroups(...groups)
     }
   }
   const down = mips.slice(1).map((view, i) => dispatch('reduce', { 1: view, 2: mips[i], 3: linear }, n >> (i + 1)))
@@ -230,20 +232,19 @@ export function scheduleCones(volume, kernels, order, reflected, alloc) {
         : publish
           ? 'integrateAlignedPublish'
           : 'integrateAligned'
-    return [
-      dispatch('seed', { 0: { buffer: source }, 1: mips[0] }),
-      ...down,
-      dispatch(name, {
-        0: { buffer: source },
-        2: pyramid.createView(),
-        3: linear,
-        4: { buffer: tables.get(k) },
-        5: { buffer: field },
-        6: { buffer: settings },
-        7: { buffer: volume.range },
-        ...(publish ? { 8: volume.view } : {}),
-      }),
-    ]
+    const { list } = diffuse ? walls : active
+    const resources = {
+      0: { buffer: source },
+      2: pyramid.createView(),
+      3: linear,
+      4: { buffer: tables.get(k) },
+      5: { buffer: field },
+      6: { buffer: settings },
+      7: { buffer: volume.range },
+      9: { buffer: list },
+      ...(publish ? { 8: volume.view } : {}),
+    }
+    return [dispatch('seed', { 0: { buffer: source }, 1: mips[0] }), ...down, dispatch(name, resources, n, list)]
   }
   volume.steps = schedule(cells, order, false, true)
   volume.prepass = schedule(cells, Math.max(2, order - 2), true, false)

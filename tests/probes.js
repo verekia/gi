@@ -27,7 +27,8 @@ export async function checkProbes(device, check) {
       const volume = new ProbeVolume(device, renderer.probePipelines, n, sampling('game', n, method))
       emit.setScene(scene, volume, directLighting('mesh'))
       renderer.setScene(scene, volume, emit)
-      async function read(lights, bounce = true, x = 2) {
+      // Probes only light the cells beside a surface.
+      async function read(lights, bounce = true, x = 4) {
         const encoder = device.createCommandEncoder()
         emit.encode(encoder, lights)
         renderer.shadows.encode(encoder, renderer.mesh, lights)

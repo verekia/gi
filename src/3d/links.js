@@ -1,5 +1,7 @@
 import { ModelLinkCache } from './model-links.js'
 import { sunColor } from './sun.js'
+import { activeCells, lightTargets } from './active-cells.js'
+
 // Store a hit on the surface lightmap instead of storing a ray's color.
 // Geometry is static. Lighting, including visibility from lamps, can change.
 export function triangleBins(mesh, extent, n) {
@@ -50,7 +52,7 @@ export function linkDirections(count, phase) {
 }
 
 export const linkTrace = `
-struct Params { n:u32, count:u32, scale:f32, stride:u32, recycle:u32, sunHeight:f32 }
+struct Params { n:u32, count:u32, scale:f32, stride:u32, recycle:u32, sunHeight:f32, probes:u32 }
 @group(0) @binding(0) var<uniform> params:Params;
 @group(0) @binding(1) var<storage,read> dirs:array<vec4f>;
 @group(0) @binding(2) var<storage,read> bins:array<u32>;
@@ -122,7 +124,7 @@ fn castLink(p:vec3f,d:vec3f,edge:bool,link:u32)->vec2u{
     if(any(cell<vec3i(0)) || any(cell>=vec3i(i32(n)))){break;}
     next+=select(vec3f(0),delta,advance);
   }
-  if(!edge && params.recycle!=0){links[n*n*n*(params.count+1)+link]=destination;}
+  if(!edge && params.recycle!=0){links[params.probes*(params.count+1)+link]=destination;}
   return vec2u(select(hit,0u,edge),bitcast<u32>(distance));
 }
 `
@@ -130,45 +132,58 @@ const shader =
   sunColor +
   linkTrace +
   `
-fn hitTest(p:vec3f,d:vec3f,edge:bool,link:u32)->u32{
-  return castLink(p,d,edge,link).x;
+// Cells to light first, then the neighbors their filter reads. The bits
+// above each address mark the neighbors that are in open air.
+@group(0) @binding(9) var<storage,read> probes:array<u32>;
+@group(0) @binding(10) var<storage,read> records:array<u32>;
+@group(0) @binding(11) var<storage,read> targets:array<u32>;
+
+fn probeCell(entry:u32)->vec3u{
+  let n=params.n;
+  let i=probes[entry]&32767u;
+  return vec3u(i%n,(i/n)%n,i/(n*n));
 }
 
 @compute @workgroup_size(64)
 fn trace(@builtin(global_invocation_id) id:vec3u){
-  let n=params.n;
-  let i=id.x+id.y*n*n*params.count;
+  let i=id.x+id.y*65536u;
   let j=i%params.count;
   let probe=i/params.count;
-  let p=vec3f(f32(probe%n),f32((probe/n)%n),f32(probe/(n*n)))+.5;
-  let d=dirs[rayIndex(vec3u(p),j)].xyz;
-  let slot=probe+j*n*n*n;
-  links[slot]=hitTest(p,d,false,slot);
+  if(probe>=params.probes){return;}
+  let cell=probeCell(probe);
+  let slot=probe+j*params.probes;
+  links[slot]=castLink(vec3f(cell)+.5,dirs[rayIndex(cell,j)].xyz,false,slot).x;
 }
 
-@compute @workgroup_size(4,4,4)
+@compute @workgroup_size(64)
 fn neighbors(@builtin(global_invocation_id) id:vec3u){
-  let n=params.n;
-  let i=dot(id,vec3u(1,n,n*n));
+  if(id.x>=params.probes){return;}
+  let cell=probeCell(id.x);
+  let open=probes[id.x]>>15u;
   var mask=0u;
   for(var k=0u;k<6;k++){
+    if((open&(1u<<k))==0u){continue;}
     var d=vec3f(0);
     d[k/2]=select(-1.,1.,k%2==0);
-    mask|=hitTest(vec3f(id)+.5,d,true,0u)<<k;
+    mask|=castLink(vec3f(cell)+.5,d,true,0u).x<<k;
   }
-  links[n*n*n*params.count+i]=mask;
+  links[params.probes*params.count+id.x]=mask;
 }
 
 @group(0) @binding(8) var raw:texture_3d<f32>;
-@compute @workgroup_size(4,4,4)
+@compute @workgroup_size(64)
 fn filterLinks(@builtin(global_invocation_id) id:vec3u){
+  if(id.x>=arrayLength(&records)){return;}
   let n=params.n;
-  let i=dot(id,vec3u(1,n,n*n));
+  let cell=probeCell(id.x);
   // Two parts center, one per connected neighbor. Never sample the next
   // packed face across a grid boundary.
-  let mask=links[n*n*n*params.count+i];
+  let mask=links[params.probes*params.count+id.x];
+  let scale=1./(2.+f32(countOneBits(mask)));
+  let first=records[id.x]&0x3ffffu;
+  let last=first+(records[id.x]>>18u);
   for(var f=0u;f<6;f++){
-    let v=vec3i(id+vec3u(0,0,n*f));
+    let v=vec3i(cell+vec3u(0,0,n*f));
     var sum=textureLoad(raw,v,0).rgb*2.;
     for(var k=0u;k<6;k++){
       if((mask&(1u<<k))!=0){
@@ -177,25 +192,31 @@ fn filterLinks(@builtin(global_invocation_id) id:vec3u){
         sum+=textureLoad(raw,x,0).rgb;
       }
     }
-    textureStore(field,v,vec4f(sum/(2.+f32(countOneBits(mask))),1));
+    for(var t=first;t<last;t++){
+      let place=targets[t];
+      if((place&(1u<<(15u+f)))==0u){continue;}
+      let i=place&32767u;
+      textureStore(field,vec3u(i%n,(i/n)%n,i/(n*n)+n*f),vec4f(sum*scale,1));
+    }
   }
 }
 
 // Gather current outgoing diffuse radiance from the saved surface hits.
 // Project onto the same six cosine lobes as the other volume solvers.
-@compute @workgroup_size(4,4,4)
-fn gather(@builtin(global_invocation_id) id:vec3u){project(id,false);}
+@compute @workgroup_size(64)
+fn gather(@builtin(global_invocation_id) id:vec3u){project(id.x,false);}
 
-@compute @workgroup_size(4,4,4)
-fn reflectAgain(@builtin(global_invocation_id) id:vec3u){project(id,true);}
+@compute @workgroup_size(64)
+fn reflectAgain(@builtin(global_invocation_id) id:vec3u){project(id.x,true);}
 
-fn project(id:vec3u,recycle:bool){
+fn project(entry:u32,recycle:bool){
+  if(entry>=params.probes){return;}
   let n=params.n;
-  let i=dot(id,vec3u(1,n,n*n));
+  let id=probeCell(entry);
   let tint=select(vec3f(0),sunlightColor(params.sunHeight),params.sunHeight>0.);
   var sum:array<vec3f,6>;
   for(var j=0u;j<params.count;j++){
-    let slot=i+n*n*n*j;
+    let slot=entry+params.probes*j;
     let hit=links[slot];
     if(hit==0u){continue;}
     let pixel=hit&0xfffffu;
@@ -207,7 +228,7 @@ fn project(id:vec3u,recycle:bool){
     if(recycle){
       // Replace the field with T(direct + previous / pi). Adding the
       // previous field to the output would count the first bounce twice.
-      let other=links[n*n*n*(params.count+1)+slot];
+      let other=links[params.probes*(params.count+1)+slot];
       let xyz=vec3u(other%n,(other/n)%n,other/(n*n));
       incoming+=textureLoad(raw,xyz,0).rgb/3.14159265;
     }
@@ -240,6 +261,42 @@ export async function linkPipelines(device) {
     ['trace', 'gather', 'clear', 'neighbors', 'filterLinks', 'reflectAgain'].map(build),
   )
   return { trace, gather, clear, neighbors, filter, reflectAgain }
+}
+
+// Procedural levels know which cell centers are inside a solid. Imported
+// ones only know which cells a triangle crosses, so trace from all of those.
+export function linkProbes(scene, n) {
+  const open = i => !!scene.model || !scene.cells || scene.cells[4 * i + 3] < 1
+  const centers = lightTargets(activeCells(scene, n), open, n)
+  const probes = [...centers.keys()]
+  const known = new Set(probes)
+  const stride = [1, n, n * n]
+  const near = i => {
+    const at = [i % n, Math.floor(i / n) % n, Math.floor(i / (n * n))]
+    let mask = 0
+    for (let k = 0; k < 6; k++) {
+      const sign = k % 2 ? -1 : 1
+      const x = at[k >> 1] + sign
+      if (x >= 0 && x < n && open(i + sign * stride[k >> 1])) mask |= 1 << k
+    }
+    return mask
+  }
+  for (const i of centers.keys()) {
+    const mask = near(i)
+    for (let k = 0; k < 6; k++) {
+      const j = i + (k % 2 ? -1 : 1) * stride[k >> 1]
+      if (!(mask & (1 << k)) || known.has(j)) continue
+      known.add(j)
+      probes.push(j)
+    }
+  }
+  const targets = []
+  const records = Uint32Array.from(centers.values(), list => {
+    const record = targets.length | (list.length << 18)
+    targets.push(...list)
+    return record
+  })
+  return { probes: Uint32Array.from(probes, i => i | (near(i) << 15)), records, targets: new Uint32Array(targets) }
 }
 
 export class SurfaceLinks {
@@ -279,21 +336,26 @@ export class SurfaceLinks {
       b.unmap()
       return b
     }
-    // Ray-major layout: one contiguous probe grid per direction, then one
+    // Ray-major layout: one contiguous probe list per direction, then one
     // connectivity mask per probe. Recycled addresses use the same order.
-    const settings = new Uint32Array([n, count, 0, width, Number(this.canRecycle), 0, 0, 0])
+    const lists = linkProbes(scene, n)
+    const total = (this.probes = lists.probes.length)
+    const settings = new Uint32Array([n, count, 0, width, Number(this.canRecycle), 0, total, 0])
     new Float32Array(settings.buffer)[2] = scene.extent / n
     const params = buffer(settings, GPUBufferUsage.UNIFORM | GPUBufferUsage.COPY_DST)
     this.solarParams = params
     this.scene = scene
     this.sunHeight = 0
-    const records = new Float32Array(8 * count * 4)
-    for (let j = 0; j < 8; j++) records.set(linkDirections(count, this.filtered ? j : undefined), 4 * count * j)
-    const rays = buffer(records)
+    const directions = new Float32Array(8 * count * 4)
+    for (let j = 0; j < 8; j++) directions.set(linkDirections(count, this.filtered ? j : undefined), 4 * count * j)
+    const rays = buffer(directions)
     const links = device.createBuffer({
-      size: n ** 3 * (count * (this.canRecycle ? 2 : 1) + 1) * 4,
+      size: total * (count * (this.canRecycle ? 2 : 1) + 1) * 4,
       usage: GPUBufferUsage.STORAGE,
     })
+    const probes = buffer(lists.probes)
+    const records = buffer(lists.records)
+    const targets = buffer(lists.targets)
     const dispatch = (pipeline, resources, groups) => {
       const entries = Object.entries(resources).map(([binding, resource]) => ({
         binding: +binding,
@@ -314,17 +376,18 @@ export class SurfaceLinks {
         pass.end()
       }
     }
-    const shared = { 0: params, 1: rays, 5: links, 6: cache.view }
-    const groups = [(n * n * count) / 64, n]
+    const shared = { 0: params, 1: rays, 5: links, 6: cache.view, 9: probes }
+    const rayGroups = [Math.min(1024, Math.ceil((total * count) / 64)), Math.ceil((total * count) / 65536)]
+    const probeGroups = [Math.ceil(total / 64)]
     if (this.modelCache) {
-      this.modelCache.build(this, scene, bind, params, rays, links, groups)
+      this.modelCache.build(this, scene, bind, params, rays, links, probes, rayGroups, probeGroups)
     } else {
       const bins = buffer(triangleBins(scene.mesh, scene.extent, n))
       const mesh = buffer(scene.mesh)
-      const geometry = { 0: params, 2: bins, 3: mesh, 4: cache.charts, 5: links, 6: cache.view }
+      const geometry = { 0: params, 2: bins, 3: mesh, 4: cache.charts, 5: links, 6: cache.view, 9: probes }
       const encoder = device.createCommandEncoder()
-      bind(pipelines.trace, { ...geometry, 1: rays }, groups)(encoder)
-      if (this.filtered) bind(pipelines.neighbors, geometry, [n / 4, n / 4, n / 4])(encoder)
+      bind(pipelines.trace, { ...geometry, 1: rays }, rayGroups)(encoder)
+      if (this.filtered) bind(pipelines.neighbors, geometry, probeGroups)(encoder)
       device.queue.submit([encoder.finish()])
       bins.destroy()
       mesh.destroy()
@@ -338,12 +401,20 @@ export class SurfaceLinks {
     })
     const raw = scratch.createView()
     const gatherInputs = { ...shared, 7: this.filtered ? raw : view, 8: this.filtered ? view : raw }
-    this.gather = dispatch(pipelines.gather, gatherInputs, [n / 4, n / 4, n / 4])
-    this.again = dispatch(pipelines.reflectAgain, gatherInputs, [n / 4, n / 4, n / 4])
-    this.filter = dispatch(pipelines.filter, { 0: params, 5: links, 7: view, 8: raw }, [n / 4, n / 4, n / 4])
+    this.gather = dispatch(pipelines.gather, gatherInputs, probeGroups)
+    this.again = dispatch(pipelines.reflectAgain, gatherInputs, probeGroups)
+    this.filter = dispatch(
+      pipelines.filter,
+      { 0: params, 5: links, 7: view, 8: raw, 9: probes, 10: records, 11: targets },
+      [Math.ceil(lists.records.length / 64)],
+    )
     this.cache = cache
-    this.resources = [params, rays, links, scratch]
-    this.bytes = params.size + rays.size + links.size + 2 * n ** 3 * 48 + (this.modelCache?.bytes ?? 0)
+    this.resources = [params, rays, links, probes, records, targets, scratch]
+    this.stale = true
+    this.bytes =
+      [params, rays, links, probes, records, targets].reduce((sum, b) => sum + b.size, 0) +
+      2 * n ** 3 * 48 +
+      (this.modelCache?.bytes ?? 0)
   }
   encodeGPU(encoder, bounce, timing) {
     if (bounce) {
@@ -355,6 +426,9 @@ export class SurfaceLinks {
       if (this.reflections > 1 && !this.canRecycle) throw Error('Rebuild the links before adding reflections')
       this.modelCache?.relight(encoder, timing?.pass('gi'))
       const pass = encoder.beginComputePass({ label: 'Surface links', timestampWrites: timing?.pass('gi') })
+      // Remove the light of another level.
+      if (this.stale) this.clear(pass)
+      this.stale = false
       this.gather(pass)
       if (this.filtered) this.filter(pass)
       for (let i = 1; i < this.reflections; i++) {

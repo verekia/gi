@@ -43,6 +43,7 @@ async function bake(name) {
   const { Renderer } = await import('/src/3d/render.js')
   const { LightPass } = await import('/src/3d/lights.js')
   const { ProbeVolume, probeLayout } = await import('/src/3d/probes.js')
+  const { activeCells } = await import('/src/3d/active-cells.js')
   const { sampling } = await import('/src/3d/volume.js')
   const { buildScene } = await import('/src/3d/scene.js')
   const { loadModel, models } = await import('/src/3d/models.js')
@@ -81,7 +82,7 @@ async function bake(name) {
     return {
       key: lampKey(name, lights),
       count: volume.count,
-      owners: Array.from(probeLayout(scene, 32, true).owners),
+      owners: Array.from(probeLayout(scene, 32, true, activeCells(scene, 32)).owners),
       coefficients,
     }
   } finally {

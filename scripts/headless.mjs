@@ -27,11 +27,14 @@ const software = [
   '--use-angle=swiftshader',
   '--disable-vulkan-surface',
 ]
-const browser = await chromium.launch(
-  cloud
-    ? { headless: true, args: software }
-    : { channel: 'chrome', headless: true, chromiumSandbox: true, args: ['--enable-gpu'] },
-)
+const launch = () =>
+  chromium.launch(
+    cloud
+      ? { headless: true, args: software }
+      : { channel: 'chrome', headless: true, chromiumSandbox: true, args: ['--enable-gpu'] },
+  )
+const browser = await launch()
+const extra = []
 let interrupted = false
 const guard = setInterval(() => {
   if (!cool()) {
@@ -41,27 +44,31 @@ const guard = setInterval(() => {
   }
 }, 2000)
 try {
-  const page = await browser.newPage()
   const errors = []
-  page.on('pageerror', error => errors.push(error.message))
-  page.on('console', msg => {
-    if (msg.type() === 'error' || /GPUValidationError|invalid shader/i.test(msg.text())) errors.push(msg.text())
-  })
-  // Serve the same modules as test:gpu without opening a listening port.
-  await page.route('**/*', route => {
-    const { origin, pathname } = new URL(route.request().url())
-    if (origin !== 'http://127.0.0.1') return route.abort()
-    if (/^\/ao\/[a-f0-9]+\.png$/.test(pathname)) return route.fulfill({ path: './public' + pathname })
-    if (pathname === '/tests/') return route.fulfill({ contentType: 'text/html', body: '<title>GI checks</title>' })
-    if (
-      /^\/(tests|src\/3d)\/[a-z0-9-]+\.js$/.test(pathname) ||
-      pathname === '/tests/gpu.html' ||
-      /^\/public\/(scenes|apv)\/[a-z0-9-]+\.(bin|rcz)$/.test(pathname)
-    )
-      return route.fulfill({ path: '.' + pathname })
-    return route.fulfill({ status: 204 })
-  })
-  await page.goto('http://127.0.0.1/tests/')
+  const page = await openPage(browser)
+  async function openPage(browser) {
+    const page = await browser.newPage()
+    page.on('pageerror', error => errors.push(error.message))
+    page.on('console', msg => {
+      if (msg.type() === 'error' || /GPUValidationError|invalid shader/i.test(msg.text())) errors.push(msg.text())
+    })
+    // Serve the same modules as test:gpu without opening a listening port.
+    await page.route('**/*', route => {
+      const { origin, pathname } = new URL(route.request().url())
+      if (origin !== 'http://127.0.0.1') return route.abort()
+      if (/^\/ao\/[a-f0-9]+\.png$/.test(pathname)) return route.fulfill({ path: './public' + pathname })
+      if (pathname === '/tests/') return route.fulfill({ contentType: 'text/html', body: '<title>GI checks</title>' })
+      if (
+        /^\/(tests|src\/3d)\/[a-z0-9-]+\.js$/.test(pathname) ||
+        pathname === '/tests/gpu.html' ||
+        /^\/public\/(scenes|apv)\/[a-z0-9-]+\.(bin|rcz)$/.test(pathname)
+      )
+        return route.fulfill({ path: '.' + pathname })
+      return route.fulfill({ status: 204 })
+    })
+    await page.goto('http://127.0.0.1/tests/')
+    return page
+  }
   const gpu = await page.evaluate(async () => {
     const adapter = await navigator.gpu?.requestAdapter({ powerPreference: 'high-performance' })
     if (!adapter) throw Error('No WebGPU adapter in headless Chrome')
@@ -99,13 +106,31 @@ try {
   if (['timing', 'gi', 'lamps', 'shadow-timing', 'profile', 'sustained'].includes(command) && !gpu.timestamps)
     throw Error('GPU timestamps unavailable')
   if (command === 'smoke') {
-    await page.goto('http://127.0.0.1/tests/gpu.html')
-    await page.waitForFunction(() => /FAIL|Done/.test(document.querySelector('#log').textContent), null, {
-      timeout: cloud ? 1200000 : 30000,
-    })
-    const log = await page.locator('#log').textContent()
-    if (!log.includes('PASS 3D GPU validation') || log.includes('FAIL')) throw Error(log.slice(-1000))
-    console.log(log.match(/PASS /g).length, 'GPU checks passed')
+    // A software browser spends much of this time compiling on one core.
+    // Running a few side by side finishes sooner without starving any.
+    const { checkGroups } = await page.evaluate(async () => ({ ...(await import('./volume.js')) }))
+    const names = option?.split(',') ?? checkGroups
+    const lanes = cloud ? 3 : 1
+    const queue = lanes > 1 ? names.map(name => [name]) : [names]
+    let passed = 0
+    async function work(tab) {
+      for (let next = queue.shift(); next; next = queue.shift()) {
+        await tab.goto('http://127.0.0.1/tests/gpu.html?only=' + next)
+        await tab.waitForFunction(() => /FAIL|Done/.test(document.querySelector('#log').textContent), null, {
+          timeout: cloud ? 1200000 : 30000,
+        })
+        const log = await tab.locator('#log').textContent()
+        if (!log.includes('PASS 3D GPU validation') || log.includes('FAIL')) throw Error(next + ': ' + log.slice(-1000))
+        passed += log.match(/PASS /g).length
+      }
+    }
+    const tabs = [page]
+    while (tabs.length < Math.min(lanes, queue.length)) {
+      extra.push(await launch())
+      tabs.push(await openPage(extra.at(-1)))
+    }
+    await Promise.all(tabs.map(work))
+    console.log(passed, 'GPU checks passed')
   } else {
     const result = await page.evaluate(
       async ({ job, arg, offset, referencePauseMs }) => {
@@ -179,6 +204,6 @@ try {
   if (errors.length) throw Error(errors.join('\n'))
 } finally {
   clearInterval(guard)
-  await browser.close()
+  await Promise.all([browser, ...extra].map(b => b.close()))
   if (interrupted) console.error('Stopped because the Mac thermal state rose above nominal.')
 }

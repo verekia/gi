@@ -219,12 +219,8 @@ export default function Lab({ initialScene = defaultScene }: { initialScene?: st
             <canvas id="lightPreview" hidden aria-label="Live light image before surface colors and bloom" />
             <output id="memory" hidden></output>
             <label className="row">
-              <span id="bounceLabel">Diffuse bounce</span>
+              <span>Diffuse bounce</span>
               <input type="checkbox" role="switch" id="bounce" defaultChecked />
-            </label>
-            <label className="row" id="marginRow" hidden>
-              <span>Bounce margin</span>
-              <input type="checkbox" role="switch" id="margin" />
             </label>
           </section>
           <section aria-labelledby="direct-heading">
@@ -560,8 +556,7 @@ export default function Lab({ initialScene = defaultScene }: { initialScene?: st
         <p>
           Like Sweep RC, Image sweep accounts for lamps and walls behind you, but saves light only where the camera can
           see a surface. That can save memory. Moving the camera means doing the work again. In Sponza and Bistro, the
-          light image picks up the material colors and normal maps. Turn on <strong>Bounce margin</strong> to include
-          surfaces just outside the frame.
+          light image picks up the normal maps.
         </p>
         <p className="try">
           <strong>Try it</strong> Pause the lights, choose <strong>Lighting only</strong> and switch solvers. With the
@@ -604,16 +599,15 @@ export default function Lab({ initialScene = defaultScene }: { initialScene?: st
           </p>
         </details>
         <details>
-          <summary>Diffuse bounce and screen bounce</summary>
+          <summary>Diffuse bounce</summary>
           <p>
             Light hitting a red wall can give the floor a red tint. <strong>Diffuse bounce</strong> treats lit surfaces
             as new light sources and runs the solver a second time.
           </p>
           <p>
-            In Image sweep, <strong>Screen bounce</strong> borrows color from nearby surfaces in the light image. Try
-            turning away from the red wall in the <strong>Cornell room</strong>. With <strong>Bounce margin</strong> on,
-            the wall can still tint the floor just after it leaves the frame. The extra 16 pixels on each side cost some
-            memory and GPU time. Surfaces hidden behind objects or behind the camera still cannot contribute.
+            Image sweep does the same without a 3D light grid. One sweep lights every wall and a second carries the
+            reflected color to the surfaces in view. Try turning away from the red wall in the{' '}
+            <strong>Cornell room</strong>. It keeps tinting the floor after it leaves the frame.
           </p>
         </details>
         <details>

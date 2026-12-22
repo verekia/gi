@@ -43,7 +43,9 @@ export async function checkLinks(device, check) {
     })
     const cache = { charts, texture, view: texture.createView() }
     volume.setScene({ mesh, extent: 8 }, cache)
-    async function probe(power, bounce = true, x = 1, face = 0) {
+    // The solver only lights cells beside a surface.
+    const beside = blocked || opposed ? 1 : 4
+    async function probe(power, bounce = true, x = beside, face = 0) {
       // Only the right wall receives direct light.
       const pixels = new Uint8Array(atlas.width * atlas.height * 4)
       const { x: left, y, w, h } = atlas.islands[0]
@@ -84,7 +86,7 @@ export async function checkLinks(device, check) {
       check('An isolated reflector gains no energy from extra bounces', (await probe(255))[0] === r)
       check('Surface links transfer the reflector color', r > 0 && r < 0x7c00 && g === 0 && b === 0)
       check('Surface links update from direct light without rebuilding', (await probe(0))[0] === 0)
-      check('Surface links reject back faces', (await probe(255, true, 7, 1))[0] === 0)
+      check('Surface links reject back faces', (await probe(255, true, 6, 1))[0] === 0)
       check('Surface links clear stale light when bounce is disabled', (await probe(255, false))[0] === 0)
     }
     texture.destroy()

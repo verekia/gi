@@ -99,7 +99,7 @@ export function buildScene(name, n, stream = false, blockerSize = 0, denseFill =
         for (let i = lo[0]; i < hi[0]; i++) {
           if (contains && !contains((i + 0.5) / scale, (j + 0.5) / scale, (k + 0.5) / scale)) continue
           if (columns) {
-            columns.add(i, j, k)
+            columns.add(i, j, k, color)
             if (!denseFill) continue
           }
           const offset = id(i, j, k)
@@ -246,6 +246,7 @@ export function buildScene(name, n, stream = false, blockerSize = 0, denseFill =
       extent,
       mesh: new Float32Array(model.vertices),
       columns: columns.pack(),
+      walls: columns.walls(),
       ...(denseFill ? { cells } : {}),
       ...(blockerSize ? { blockers, blockerSize } : {}),
       boxStarts,

@@ -2,6 +2,7 @@ import { solarFlux, sunColor } from './sun.js'
 import { lightTypes, rangeUniform, rangeSettings } from './lights.js'
 import { sweep, directions, scheduleSweep } from './sweep.js'
 import { coneShader, scheduleCones } from './cones.js'
+import { activeCells, packCells, wallCells } from './active-cells.js'
 
 // Emit light only from exposed faces of solid cells. The direction is
 // preserved until the existing isotropic voxel bounce combines the faces.
@@ -38,6 +39,7 @@ struct Irradiance { faces:array<vec4f,6> }
 @group(0) @binding(2) var<storage,read> albedo:array<vec4f>;
 @group(0) @binding(3) var atlas:texture_storage_3d<rgba16float, write>;
 @group(0) @binding(4) var<storage,read_write> reflected:array<vec4f>;
+@group(0) @binding(6) var<storage,read> list:array<u32>;
 
 @compute @workgroup_size(64)
 fn bounce(@builtin(global_invocation_id) id:vec3u) {
@@ -53,28 +55,25 @@ fn bounceOnly(@builtin(global_invocation_id) id:vec3u) {
 // maps. Only replace opaque walls with their reflected light.
 @compute @workgroup_size(64)
 fn bounceWithFill(@builtin(global_invocation_id) id:vec3u) {
-  let c=cells[id.x];
+  let c=cells[list[id.x]&32767u];
   if(c.a==1 && all(c.rgb==vec3f(0))) { reflectCells(id.x,true); }
 }
 
-fn reflectCells(i:u32, secondaryOnly:bool) {
+fn reflectCells(entry:u32, secondaryOnly:bool) {
+  let i = list[entry]&32767u;
   // An opaque voxel is a small isotropic secondary source. The 2pi
   // normalization approximates incident energy on its exposed hemisphere.
   let c = cells[i];
   if (c.a==1 && all(c.rgb==vec3f(0))) {
-    let f = field[i];
+    let f = field[entry];
     let phi = vec3f(f.faces[0].w,f.faces[1].w,f.faces[2].w);
     reflected[i] = vec4f(albedo[i].rgb*(phi*(lampRange.bounceScale/6.2831853)${solar ? ' + solarReflection(i)' : ''}),1);
   } else { reflected[i] = select(c,vec4f(0),secondaryOnly); }
 }
 
 @compute @workgroup_size(4,4,4)
-fn publish(@builtin(global_invocation_id) id:vec3u) {
-  let n = textureDimensions(atlas).x;
-  let idx = id.x+n*(id.y+n*id.z);
-  for (var i=0u; i<6u; i++) {
-    textureStore(atlas,vec3i(id+vec3u(0,0,i*n)),field[idx].faces[i]);
-  }
+fn clear(@builtin(global_invocation_id) id:vec3u) {
+  textureStore(atlas,id,vec4f(0));
 }
 `
 
@@ -104,7 +103,7 @@ export async function createKernels(device) {
     ]),
     pipelines(device, sweep, ['trace', 'gather', 'gatherPublish']),
     pipelines(device, resolve(true), ['bounce', 'bounceOnly', 'bounceWithFill']),
-    pipelines(device, resolve(false), ['bounce', 'bounceOnly', 'bounceWithFill', 'publish']),
+    pipelines(device, resolve(false), ['bounce', 'bounceOnly', 'bounceWithFill', 'clear']),
   ])
   return { ...cones, ...sweeps, sun, ...output }
 }
@@ -163,20 +162,13 @@ export class Volume {
         usage: GPUTextureUsage.TEXTURE_BINDING,
       })
       this.view = this.atlas.createView()
-      this.bytes = 8
       return
     }
-    const { STORAGE, COPY_DST, COPY_SRC } = GPUBufferUsage
-    const alloc = (label, size, usage = STORAGE) => {
-      const buffer = device.createBuffer({ label, size, usage })
-      this.buffers.push(buffer)
-      return buffer
-    }
-    this.cells = alloc('Sources and opacity', n ** 3 * 16, STORAGE | COPY_DST)
-    const reflected = alloc('Secondary sources', n ** 3 * 16)
-    this.secondary = reflected
-    this.albedo = alloc('Diffuse albedo', n ** 3 * 16, STORAGE | COPY_DST)
-    this.field = alloc('Directional lighting', n ** 3 * 96, STORAGE | COPY_SRC | (this.indirectOnly ? COPY_DST : 0))
+    this.kernels = kernels
+    const { STORAGE, COPY_DST } = GPUBufferUsage
+    this.cells = this.alloc('Sources and opacity', n ** 3 * 16, STORAGE | COPY_DST)
+    this.secondary = this.alloc('Secondary sources', n ** 3 * 16, STORAGE | COPY_DST)
+    this.albedo = this.alloc('Diffuse albedo', n ** 3 * 16, STORAGE | COPY_DST)
     this.atlas = device.createTexture({
       size: [n, n, n * 6],
       dimension: '3d',
@@ -184,20 +176,7 @@ export class Volume {
       usage: GPUTextureUsage.TEXTURE_BINDING | GPUTextureUsage.STORAGE_BINDING,
     })
     this.view = this.atlas.createView()
-    const step = (name, buffers, groups, solar = false) => {
-      const pipeline = (solar ? kernels.sun : kernels)[name]
-      const entries = Object.entries(buffers).map(([key, b]) => ({
-        binding: +key,
-        resource: b.size ? { buffer: b } : b,
-      }))
-      const bindings = device.createBindGroup({ layout: pipeline.getBindGroupLayout(0), entries })
-      return pass => {
-        pass.setPipeline(pipeline)
-        pass.setBindGroup(0, bindings)
-        pass.dispatchWorkgroups(...groups)
-      }
-    }
-    this.range = alloc('Lamp range', 16, GPUBufferUsage.UNIFORM | COPY_DST)
+    this.range = this.alloc('Lamp range', 16, GPUBufferUsage.UNIFORM | COPY_DST)
     this.setRange = extent => {
       // Hybrid already has individual lamp range tests. Its sweep
       // carries only reflections. Leave the reference presets unchanged.
@@ -205,25 +184,108 @@ export class Volume {
       device.queue.writeBuffer(this.range, 0, rangeSettings(extent, n, limited))
     }
     this.setRange(0)
-    if (cones) scheduleCones(this, kernels, order, reflected, alloc)
-    else scheduleSweep(this, order, reflected, alloc, step)
+    this.clear = this.step('clear', { 3: this.view }, [n / 4, n / 4, (n * 6) / 4])
+  }
+
+  alloc(label, size, usage = GPUBufferUsage.STORAGE, list = this.buffers) {
+    const buffer = this.device.createBuffer({ label, size, usage })
+    list.push(buffer)
+    return buffer
+  }
+
+  step(name, buffers, groups, solar = false) {
+    const pipeline = (solar ? this.kernels.sun : this.kernels)[name]
+    const entries = Object.entries(buffers).map(([key, b]) => ({
+      binding: +key,
+      resource: b.size ? { buffer: b } : b,
+    }))
+    const bindings = this.device.createBindGroup({ layout: pipeline.getBindGroupLayout(0), entries })
+    return pass => {
+      pass.setPipeline(pipeline)
+      pass.setBindGroup(0, bindings)
+      pass.dispatchWorkgroups(...groups)
+    }
+  }
+
+  // Solve only the cells a level's surfaces can read. Without a level, solve
+  // the whole grid.
+  setScene(scene) {
+    if (this.surfaceOnly || (this.steps && this.scene === scene)) return
+    this.scene = scene
+    for (const b of this.lists ?? []) b.destroy()
+    this.lists = []
+    const { device, n, order, cells, secondary } = this
+    const { STORAGE, COPY_DST, COPY_SRC } = GPUBufferUsage
+    const alloc = (label, size, usage) => this.alloc(label, size, usage, this.lists)
+    const upload = (label, data) => {
+      const buffer = alloc(label, data.byteLength, STORAGE | COPY_DST)
+      device.queue.writeBuffer(buffer, 0, data)
+      return buffer
+    }
+    const pack = found => {
+      const { list, pairs, pairCount } = packCells(found, n, this.cones)
+      return {
+        entries: list,
+        list: upload('Listed cells', list),
+        pairs: this.cones ? null : upload('Listed pairs', pairs),
+        pairCount,
+      }
+    }
+    // With lamps in the grid, the bounce pass also copies every open cell.
+    const reflectors = scene && this.indirectOnly ? wallCells(scene, n) : null
+    const receivers = scene ? activeCells(scene, n) : null
+    this.active = pack(receivers)
+    this.walls = pack(reflectors)
+    // Reflected light starts at a wall, so it never comes back down
+    // from the open air above all of them. Lamps can be anywhere.
+    const highest = [receivers, reflectors].map(
+      a => a?.reduce((top, i) => Math.max(top, (Math.floor(i / n) % n) + 1), 1) ?? n,
+    )
+    this.wallRows = Math.max(...highest)
+    this.top = this.indirectOnly && !this.includesFill ? this.wallRows : n
+    this.lampRows = n
+    const size = Math.max(this.active.entries.length, this.walls.entries.length)
+    this.field = alloc('Directional lighting', size * 96, STORAGE | COPY_SRC | (this.indirectOnly ? COPY_DST : 0))
+    if (this.cones) scheduleCones(this, this.kernels, order, secondary, alloc)
+    else scheduleSweep(this, order, secondary, alloc, this.step.bind(this))
     const entry = this.includesFill ? 'bounceWithFill' : this.indirectOnly ? 'bounceOnly' : 'bounce'
-    const inputs = { 0: this.field, 1: this.cells, 2: this.albedo, 4: reflected, 7: this.range }
-    const groups = [n ** 3 / 64]
-    const lamps = step(entry, inputs, groups)
+    const { list } = this.walls
+    const inputs = { 0: this.field, 1: cells, 2: this.albedo, 4: secondary, 6: list, 7: this.range }
+    const lamps = this.step(entry, inputs, [list.size / 256])
     this.bounce = lamps
     this.bindSun = sources => {
       this.bounce =
         sources.sunMap && !this.surfaceRays
-          ? step(entry, { ...inputs, 5: sources.lights, 14: sources.sunView }, groups, true)
+          ? this.step(entry, { ...inputs, 5: sources.lights, 14: sources.sunView }, [list.size / 256], true)
           : lamps
     }
-    this.publish = step('publish', { 0: this.field, 3: this.view }, [n / 4, n / 4, n / 4])
-    this.bytes = this.buffers.reduce((acc, b) => acc + b.size, 0) + n ** 3 * 6 * 8
-    if (cones) {
-      const { depthOrArrayLayers, mipLevelCount } = this.pyramid
-      for (let i = 0; i < mipLevelCount; i++) this.bytes += (n >> i) ** 2 * (depthOrArrayLayers >> i) * 8
-    }
+    // The bounce pass skips cells inside walls. They still block light.
+    const opaque = new Float32Array(n ** 3 * 4)
+    if (reflectors) for (let i = 3; i < opaque.length; i += 4) opaque[i] = Number(scene.cells[i] === 1)
+    device.queue.writeBuffer(secondary, 0, opaque)
+    // Remove the light of another level.
+    const encoder = device.createCommandEncoder()
+    const pass = encoder.beginComputePass()
+    this.clear(pass)
+    pass.end()
+    device.queue.submit([encoder.finish()])
+  }
+
+  // Passes that start at the lamps can also skip the empty rows above them.
+  setLampRows(rows) {
+    if (this.cones || !this.steps || rows === this.lampRows) return
+    this.lampRows = rows
+    const top = new Uint32Array([Math.max(rows, this.wallRows)])
+    for (const params of this.lampSteps) this.device.queue.writeBuffer(params, 16, top)
+  }
+
+  get bytes() {
+    if (this.surfaceOnly) return 8
+    const { n, pyramid } = this
+    let bytes = [...this.buffers, ...(this.lists ?? [])].reduce((sum, b) => sum + b.size, 0) + n ** 3 * 6 * 8
+    for (let i = 0; i < (pyramid?.mipLevelCount ?? 0); i++)
+      bytes += (n >> i) ** 2 * (pyramid.depthOrArrayLayers >> i) * 8
+    return bytes
   }
 
   encode(encoder, scene, bounce = false, timestampWrites) {
@@ -249,6 +311,7 @@ export class Volume {
   }
 
   solve(encoder, bounce, timestampWrites) {
+    if (!this.steps) this.setScene(null)
     const solve = bounce || !this.indirectOnly || (this.includesFill && this.hasFill)
     this.emptyField = !solve
     if (!solve) encoder.clearBuffer(this.field)
@@ -261,20 +324,24 @@ export class Volume {
       this.bounce(pass)
     }
     if (solve) for (const step of bounce || this.includesFill ? this.indirect : this.steps) step(pass)
-    if (!solve) this.publish(pass)
+    if (!solve) this.clear(pass)
     pass.end()
     return this.view
   }
 
+  // The directional light of every cell. Cells outside the list stay zero.
   async read() {
-    const { device, field } = this
+    const { device, field, n } = this
     const copy = device.createBuffer({ size: field.size, usage: GPUBufferUsage.COPY_DST | GPUBufferUsage.MAP_READ })
     const encoder = device.createCommandEncoder()
     encoder.copyBufferToBuffer(field, 0, copy, 0, field.size)
     device.queue.submit([encoder.finish()])
     try {
       await copy.mapAsync(GPUMapMode.READ)
-      return new Float32Array(copy.getMappedRange().slice(0))
+      const listed = new Float32Array(copy.getMappedRange())
+      const values = new Float32Array(n ** 3 * 24)
+      this.active.entries.forEach((entry, k) => values.set(listed.subarray(24 * k, 24 * k + 24), 24 * (entry & 32767)))
+      return values
     } finally {
       copy.destroy()
     }
@@ -282,7 +349,7 @@ export class Volume {
 
   dispose() {
     this.surface?.dispose()
-    for (const b of this.buffers) b.destroy()
+    for (const b of [...this.buffers, ...(this.lists ?? [])]) b.destroy()
     this.pyramid?.destroy()
     this.atlas.destroy()
   }

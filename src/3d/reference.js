@@ -131,9 +131,8 @@ const display = `
 `
 
 export async function referencePipelines(device, textured) {
-  const module = device.createShaderModule({
-    code: lightTypes + skyBackground + sunColor + materialCode + (textured ? imported : plain) + traversal + trace,
-  })
+  const code = lightTypes + skyBackground + sunColor + materialCode + (textured ? imported : plain) + traversal + trace
+  const module = device.createShaderModule({ code })
   const post = device.createShaderModule({ code: display })
   const errors = (await module.getCompilationInfo()).messages.filter(m => m.type === 'error')
   if (errors.length) throw Error(errors.map(m => m.lineNum + ' ' + m.message).join('\n'))
@@ -146,7 +145,7 @@ export async function referencePipelines(device, textured) {
       fragment: { module: post, entryPoint: 'show', targets: [{ format }] },
     }),
   ])
-  return { compute, show, format }
+  return { compute, show, format, code }
 }
 
 export function createReference(device, canvas, scene, sources, { compute, show, format }) {

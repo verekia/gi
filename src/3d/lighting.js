@@ -160,7 +160,11 @@ export function requiredCache(scene, volume, direct) {
 }
 
 export function bindTransport(renderer, scene, volume, sources, preset) {
-  volume.bindSun?.(sources)
+  if (volume instanceof Volume) {
+    volume.setScene(scene)
+    volume.bindSun?.(sources)
+  }
+  sources.fill?.setScene(scene)
   if (volume.surfaceRays) {
     if (
       volume.surface?.cache !== renderer.shadows.cache ||

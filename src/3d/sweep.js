@@ -81,7 +81,7 @@ export function cubeDirections(first, second = first) {
 export const sweep =
   rangeUniform +
   `
-struct Params { n:u32, count:u32, start:u32, flags:u32 }
+struct Params { n:u32, count:u32, start:u32, flags:u32, top:u32, stride:u32 }
 struct Direction { local:vec4f, world:vec4f }
 struct Irradiance { faces:array<vec4f,6> }
 struct Pair { w0:u32, w1:u32, w2:u32 }
@@ -91,6 +91,9 @@ struct Pair { w0:u32, w1:u32, w2:u32 }
 @group(0) @binding(3) var<storage,read_write> incoming:array<Pair>;
 @group(0) @binding(4) var<storage,read_write> field:array<Irradiance>;
 @group(0) @binding(5) var atlas:texture_storage_3d<rgba16float,write>;
+// Cells whose light is read later, and where to find their X pair.
+@group(0) @binding(6) var<storage,read> list:array<u32>;
+@group(0) @binding(8) var<storage,read> pairs:array<vec2u>;
 
 fn pack(v:vec3f) -> vec2u {
   return vec2u(pack2x16float(v.xy),pack2x16float(vec2f(v.z,0)));
@@ -108,6 +111,14 @@ fn unpack1(w1:u32,w2:u32) -> vec3f {
   return vec3f(unpack2x16float(w1).y,unpack2x16float(w2));
 }
 
+// Most cells are open air or the inside of a wall. Keep incoming light only
+// for pairs that a gather will read.
+fn save(base:u32,i:u32,a:vec3f,b:vec3f) {
+  let word=pairs[i>>6u];
+  let bit=1u<<((i>>1u)&31u);
+  if ((word.x&bit)!=0u) { incoming[base+word.y+countOneBits(word.x&(bit-1u))]=packPair(a,b); }
+}
+
 // One direction per workgroup with two 32x32 ping-pong planes (16 KiB, 1 barrier/slice).
 // Global scratch packs each adjacent even/odd X voxel pair into one 12-byte struct
 // (6 bytes/ray, exact f16), cutting scratch VRAM and bandwidth by 25%.
@@ -116,9 +127,6 @@ var<workgroup> planes:array<vec2u,2048>;
 fn trace(@builtin(workgroup_id) group:vec3u,@builtin(local_invocation_index) lane:u32) {
   let d=dirs[group.x+p.start].local;
   let n=p.n;
-  let area=n*n;
-  let halfSize=(area*n)>>1u;
-  let shift=firstLeadingBit(n);
   let axis=u32(d.x);
   // Swap plane axes for Y sweeps so adjacent lanes access contiguous X voxels.
   let swap=axis==1u;
@@ -128,29 +136,35 @@ fn trace(@builtin(workgroup_id) group:vec3u,@builtin(local_invocation_index) lan
   let rawUv=abs(d.zw);
   let uv=select(rawUv,rawUv.yx,swap);
   let distance=length(vec3f(1,rawUv));
-  let strides=vec3u(1,n,area);
+  let strides=vec3u(1,n,n*n);
   let stride=strides[axis];
   let rawSide=vec2u(strides[(axis+1u)%3u],strides[(axis+2u)%3u]);
   let side=select(rawSide,rawSide.yx,swap);
+  // Rows above the highest wall and lamp hold no light and nothing reads them.
+  let size=vec3u(n,p.top,n);
+  let slices=size[axis];
+  let plane=select(vec2u(size[(axis+1u)%3u],size[(axis+2u)%3u]),vec2u(n),swap);
+  let area=plane.x*plane.y;
   let diffuse=(p.flags&1u)!=0u;
   let emptyStep=select(lampRange.step,1.,diffuse);
-  let baseOut=group.x*halfSize;
+  let baseOut=group.x*p.stride;
   if (axis==0u) {
     var savedLight:array<vec3f,4>;
-    var savedOpaque:array<u32,4>;
-    for(var slice=0u;slice<n;slice++) {
-      let x=select(slice,n-1u-slice,reverse);
+    var position:array<vec2u,4>;
+    for(var k=0u;k<4u;k++) { position[k]=vec2u((lane+k*256u)%plane.x,(lane+k*256u)/plane.x); }
+    for(var slice=0u;slice<slices;slice++) {
+      let x=select(slice,slices-1u-slice,reverse);
       let prev=1024u*(slice&1u);
       let nextPlane=1024u-prev;
       for(var k=0u;k<4u;k++) {
         let laneIndex=lane+k*256u;
         if (laneIndex>=area) { break; }
-        let q=vec2u(laneIndex&(n-1u),laneIndex>>shift);
+        let q=position[k];
         var light=vec3f(0);
         if (slice>0u) {
           let other=q+step;
-          let valid=other<vec2u(n);
-          let offset=select(vec2u(0),step*vec2u(1,n),valid);
+          let valid=other<plane;
+          let offset=select(vec2u(0),step*vec2u(1,plane.x),valid);
           let j=prev+laneIndex;
           let a=unpack(planes[j]);
           let b=select(vec3f(0),unpack(planes[j+offset.x]),valid.x);
@@ -160,14 +174,11 @@ fn trace(@builtin(workgroup_id) group:vec3u,@builtin(local_invocation_index) lan
         }
         let i=x+q.x*side.x+q.y*side.y;
         let cell=cells[i];
-        let isOpaque=u32(cell.a==1.);
-        if ((slice&1u)==0u) {
-          savedLight[k]=light;
-          savedOpaque[k]=isOpaque;
-        } else if (!diffuse || (isOpaque|savedOpaque[k])!=0u) {
+        if ((slice&1u)==0u) { savedLight[k]=light; }
+        else {
           let l0=select(savedLight[k],light,reverse);
           let l1=select(light,savedLight[k],reverse);
-          incoming[baseOut+(i>>1u)]=packPair(l0,l1);
+          save(baseOut,i,l0,l1);
         }
         var out=light*emptyStep;
         if (cell.a>=1.) { out=cell.rgb; }
@@ -182,8 +193,9 @@ fn trace(@builtin(workgroup_id) group:vec3u,@builtin(local_invocation_index) lan
   // sharing inner bilinear plane taps and writing one packed pair to scratch.
   let stepPos=step.x==1u;
   let halfArea=area>>1u;
-  for(var slice=0u;slice<n;slice++) {
-    let x=select(slice,n-1u-slice,reverse);
+  let shift=firstLeadingBit(n);
+  for(var slice=0u;slice<slices;slice++) {
+    let x=select(slice,slices-1u-slice,reverse);
     let prev=1024u*(slice&1u);
     let nextPlane=1024u-prev;
     for(var pairLane=lane;pairLane<halfArea;pairLane+=256u) {
@@ -195,7 +207,7 @@ fn trace(@builtin(workgroup_id) group:vec3u,@builtin(local_invocation_index) lan
       if (slice>0u) {
         let j0=prev+idx0;
         let j1=j0+1u;
-        let validY=(q0.y+step.y)<n;
+        let validY=(q0.y+step.y)<plane.y;
         let offY=select(0u,step.y*n,validY);
         let p00=unpack(planes[j0]);
         let p10=unpack(planes[j1]);
@@ -218,9 +230,7 @@ fn trace(@builtin(workgroup_id) group:vec3u,@builtin(local_invocation_index) lan
       let i0=x*stride+q0.x+q0.y*side.y;
       let cell0=cells[i0];
       let cell1=cells[i0+1u];
-      if (!diffuse || cell0.a==1. || cell1.a==1.) {
-        incoming[baseOut+(i0>>1u)]=packPair(l0,l1);
-      }
+      save(baseOut,i0,l0,l1);
       var out0=l0*emptyStep;
       if (cell0.a>=1.) { out0=cell0.rgb; }
       else if (cell0.a>0.) { out0=mix(cell0.rgb,l0,pow(1.-cell0.a,distance)); }
@@ -237,12 +247,12 @@ fn trace(@builtin(workgroup_id) group:vec3u,@builtin(local_invocation_index) lan
 // Each batch reuses the same compact 12-byte-per-pair scratch. Cache direction
 // vectors in workgroup memory and fuse texture publishing into the final batch.
 var<workgroup> wdirs:array<vec4f,48>;
-fn accumulateCell(i:u32,lane:u32) -> Irradiance {
+fn accumulateCell(entry:u32,lane:u32) -> Irradiance {
   if (lane<p.count) { wdirs[lane]=dirs[lane+p.start].world; }
   workgroupBarrier();
-  let n=p.n;
-  let halfSize=(n*n*n)>>1u;
-  let pairIdx=i>>1u;
+  let packed=list[entry];
+  let i=packed&32767u;
+  let slot=packed>>15u;
   let odd=(i&1u)!=0u;
   let diffuse=(p.flags&1u)!=0u;
   let skipPhi=(p.flags&2u)!=0u;
@@ -256,7 +266,7 @@ fn accumulateCell(i:u32,lane:u32) -> Irradiance {
   var f5=vec3f(0);
   var phi=vec3f(0);
   for(var j=0u;j<p.count;j++) {
-    let pair=incoming[j*halfSize+pairIdx];
+    let pair=incoming[j*p.stride+slot];
     var rgb:vec3f;
     if (odd) {
       if (pair.w2==0u && (pair.w1>>16u)==0u) { continue; }
@@ -283,10 +293,10 @@ fn accumulateCell(i:u32,lane:u32) -> Irradiance {
   var acc=array<vec3f,6>(f0,f1,f2,f3,f4,f5);
   for(var k=0u;k<faces;k++) {
     var value=vec4f(acc[k],phi[k%3u]);
-    if (p.start!=0u) { value+=field[i].faces[k]; }
+    if (p.start!=0u) { value+=field[entry].faces[k]; }
     if (last) { value=max(value,vec4f(0)); }
     sum.faces[k]=value;
-    field[i].faces[k]=value;
+    field[entry].faces[k]=value;
   }
   return sum;
 }
@@ -301,7 +311,7 @@ fn gatherPublish(@builtin(global_invocation_id) id:vec3u,@builtin(local_invocati
   let out=accumulateCell(id.x,lane);
   let n=p.n;
   let shift=firstLeadingBit(n);
-  let i=id.x;
+  let i=list[id.x]&32767u;
   let coord=vec3u(i&(n-1u),(i>>shift)&(n-1u),i>>(2u*shift));
   for(var k=0u;k<6u;k++) {
     textureStore(atlas,vec3i(coord+vec3u(0,0,k*n)),out.faces[k]);
@@ -310,13 +320,14 @@ fn gatherPublish(@builtin(global_invocation_id) id:vec3u,@builtin(local_invocati
 `
 
 export function scheduleSweep(volume, order, reflected, alloc, step) {
-  const { device, n, cells, field, view } = volume
+  const { device, n, cells, field, view, active, walls } = volume
   const { STORAGE, UNIFORM, COPY_DST } = GPUBufferUsage
-  // Voxel pairs pack two RGB half-floats into one 12-byte struct (6 bytes/ray):
-  // 4.5 MiB for a 24-ray Game slab and 9 MiB for a 48-ray Quality/Full slab.
+  // Voxel pairs pack two RGB half-floats into one 12-byte struct (6 bytes/ray).
+  // A dense 24-ray Game slab takes 4.5 MiB. Listed cells need about a third.
   const batch = order === 2 && n === 32 ? 24 : 48
-  const scratch = alloc('Sweep incident RGB', batch * n ** 3 * 6)
+  const scratch = alloc('Sweep incident RGB', batch * Math.max(active.pairCount, walls.pairCount) * 12)
   const tables = new Map()
+  volume.lampSteps = []
   function schedule(source, k, diffuse, publish) {
     if (!tables.has(k)) {
       const rows = volume.quadrature(k)
@@ -325,18 +336,21 @@ export function scheduleSweep(volume, order, reflected, alloc, step) {
       tables.set(k, { table, length: rows.length })
     }
     const { table, length } = tables.get(k)
+    const { list, pairs, pairCount } = diffuse ? walls : active
     const flags = +diffuse | (publish && volume.indirectOnly ? 2 : 0)
     const steps = []
     for (let start = 0; start < length; start += batch) {
       const count = Math.min(batch, length - start)
       const isLast = publish && start + count === length
-      const params = alloc('Sweep parameters', 16, UNIFORM | COPY_DST)
-      device.queue.writeBuffer(params, 0, new Uint32Array([n, count, start, flags]))
+      const params = alloc('Sweep parameters', 32, UNIFORM | COPY_DST)
+      const top = source === reflected ? volume.top : n
+      device.queue.writeBuffer(params, 0, new Uint32Array([n, count, start, flags, top, pairCount]))
+      if (source !== reflected) volume.lampSteps.push(params)
       const buffers = { 0: params, 1: table, 2: source, 3: scratch }
       steps.push(
-        step('trace', { ...buffers, 7: volume.range }, [count]),
-        step(isLast ? 'gatherPublish' : 'gather', { ...buffers, 4: field, ...(isLast ? { 5: view } : {}) }, [
-          n ** 3 / 64,
+        step('trace', { ...buffers, 7: volume.range, 8: pairs }, [count]),
+        step(isLast ? 'gatherPublish' : 'gather', { ...buffers, 4: field, 6: list, ...(isLast ? { 5: view } : {}) }, [
+          list.size / 256,
         ]),
       )
     }
