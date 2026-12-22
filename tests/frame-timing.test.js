@@ -153,7 +153,9 @@ test('Surface Patches appears once in the GI table with a measured Citadel timin
     .find(text => text.includes('data-solver="patches"'))
     ?.split('</tr>')[0]
   assert.ok(row)
-  assert.equal(row.match(/<td /g)?.length, 10)
+  assert.equal(row.match(/<td /g)?.length + 1, table.match(/<th scope="col"/g)?.length)
+  assert.match(table, /<th scope="col">Novelty<\/th>/)
+  assert.match(row, /data-novelty="Established"/)
   assert.ok(row.includes('timing-gi-patches') && row.includes('https://www.youtube.com/watch?v=m15_Quyb4hw'))
   assert.doesNotMatch(row, /Alpine river only|Experimental|Unavailable in Citadel/)
   assert.match(row, /<strong>\d+<\/strong><small>\/100/)

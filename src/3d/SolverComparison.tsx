@@ -19,6 +19,7 @@ export const giMethods = [
   {
     id: 'sweep',
     name: giNames.sweep,
+    novelty: 'Adaptation',
     strength: 'Reuses light as it crosses each slice.',
     weakness: 'Thin walls can leak bounce.',
     sources: ['Radiance sweeping', 'Discrete ordinates'],
@@ -26,6 +27,7 @@ export const giMethods = [
   {
     id: 'cones',
     name: giNames.cones,
+    novelty: 'Established',
     strength: 'Gathers distant bounce cheaply.',
     weakness: 'Light can leak through thin walls.',
     sources: ['Voxel cone tracing (VCT)'],
@@ -33,6 +35,7 @@ export const giMethods = [
   {
     id: 'sh',
     name: giNames.sh,
+    novelty: 'Established',
     strength: 'Reuses paths as lights move.',
     weakness: 'Soft bounce can miss fine details.',
     sources: ['Irradiance SH'],
@@ -40,6 +43,7 @@ export const giMethods = [
   {
     id: 'apv',
     name: giNames.apv,
+    novelty: 'Established',
     strength: 'Dense probes near walls.',
     weakness: 'Fixed lamps. Edits trigger a new bake.',
     sources: ['Adaptive Probe Volumes', 'Irradiance SH'],
@@ -47,6 +51,7 @@ export const giMethods = [
   {
     id: 'links',
     name: giNames.links,
+    novelty: 'Adaptation',
     strength: 'Up to four diffuse bounces.',
     weakness: 'Moving walls need new links.',
     sources: ['Illumination composition'],
@@ -54,6 +59,7 @@ export const giMethods = [
   {
     id: 'image',
     name: giNames.image,
+    novelty: 'Potentially novel',
     strength: 'Needs less CPU memory.',
     weakness: 'Recomputes as you move.',
     sources: ['Radiance sweeping'],
@@ -61,6 +67,7 @@ export const giMethods = [
   {
     id: 'surface',
     name: giNames.surface,
+    novelty: 'Adaptation',
     strength: 'Reuses paths between surfaces.',
     weakness: 'Only for procedural scenes.',
     sources: ['Illumination composition'],
@@ -68,6 +75,7 @@ export const giMethods = [
   {
     id: 'compact',
     name: giNames.compact,
+    novelty: 'Potentially novel',
     strength: 'Less bounce error at Game memory cost.',
     weakness: 'Longer setup. Citadel only.',
     sources: ['Illumination composition', 'Stratified resampling'],
@@ -75,6 +83,7 @@ export const giMethods = [
   {
     id: 'patches',
     name: giNames.patches,
+    novelty: 'Established',
     strength: 'Reuses surface lighting as the camera moves.',
     weakness: 'New patches need time to converge.',
     sources: ['GPC 2026 talk'],
@@ -469,6 +478,9 @@ export function SolverComparison() {
         <br />
         <strong>GI time</strong> covers the bounce update. Hover over or tap a timing for the full frame, including
         Shared grid lamp shadows, drawing and post-processing.
+        <br />
+        <strong>Novelty</strong> is our assessment. “Potentially novel” means we haven’t found the same approach in
+        prior work.
       </p>
       <table aria-labelledby="gi-comparison">
         <caption>
@@ -503,6 +515,7 @@ export function SolverComparison() {
               <br />
               bounce
             </th>
+            <th scope="col">Novelty</th>
             <th scope="col">Strength</th>
             <th scope="col">Trade-off</th>
             <th scope="col">Related work</th>
@@ -527,6 +540,10 @@ export function SolverComparison() {
                   solver.id === 'image' ? 'Optional bounce from a 16-pixel margin outside the frame' : undefined
                 }
               />
+              <td className="novelty" data-novelty={solver.novelty}>
+                <span className="metric-label">Novelty</span>
+                {solver.novelty}
+              </td>
               <td className="strength">{solver.strength}</td>
               <td className="weakness">{solver.weakness}</td>
               <td className="references">

@@ -714,6 +714,20 @@
   .feature-key {
     margin-bottom: 9px;
   }
+  .novelty {
+    font-size: 12px;
+    color: var(--muted);
+    @media (min-width: 1381px) {
+      white-space: nowrap;
+    }
+    &[data-novelty='Adaptation'] {
+      color: #9bc9ff;
+    }
+    &[data-novelty='Potentially novel'] {
+      color: #d2adff;
+      font-weight: 600;
+    }
+  }
   .feature {
     text-align: center;
     font-size: 12px;
@@ -930,6 +944,15 @@
       white-space: normal;
       .metric-label {
         max-width: 6.5em;
+      }
+    }
+    tr:has(.novelty) .feature,
+    .novelty {
+      grid-column: span 4;
+      padding-bottom: 6px;
+      .metric-label {
+        min-height: 2lh;
+        font-weight: 400;
       }
     }
     .amount {
