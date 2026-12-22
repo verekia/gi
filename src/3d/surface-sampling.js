@@ -264,12 +264,12 @@ export function writeContacts(data, mesh, boxes, extent) {
 // the buffer face similar directions and use the same cluster light list.
 // Records contain xyz (16 bits each), a signed normal (9 bits per axis,
 // biased by 255) and a 20-bit index back into the original surface atlas.
-export function surfacePoints(atlas, mesh, extent, data, hidden) {
+export function surfacePoints(atlas, mesh, extent, data, hidden, halves = false) {
   if (atlas.width * atlas.height > 2 ** 20) throw RangeError('Surface cache exceeds 20-bit addressing')
   const capacity = atlas.islands.reduce((sum, r) => sum + r.w * r.h, 0)
   const records = new Uint32Array(capacity * 3)
   const coords = new Uint16Array(records.buffer)
-  const bins = new Uint32Array(7 * 4096)
+  const bins = new Uint32Array((halves ? 14 : 7) * 4096)
   const idx = new Uint16Array(capacity)
   let count = 0
   for (const island of atlas.islands) {
@@ -313,22 +313,32 @@ export function surfacePoints(atlas, mesh, extent, data, hidden) {
         }
         coords[count * 6 + 3] = normal & 65535
         records[count * 3 + 2] = (x + k + (y + j) * atlas.width) | ((normal >>> 16) << 20)
+        // Every other texel of a chart goes to the second half.
+        if (halves && (j + k) & 1) key += 7 * 4096
         idx[count] = key
         bins[key]++
         count++
       }
   }
-  // Counting sort by orientation and light cluster.
-  let offset = 0
+  // Counting sort by orientation and light cluster. The second half starts
+  // on a new workgroup, where a storage binding can start as well.
+  let offset = 0,
+    split = 0
   for (let j = 0; j < bins.length; j++) {
+    if (j === 7 * 4096) {
+      split = offset
+      offset = Math.ceil(offset / 64) * 64
+    }
     const n = bins[j]
     bins[j] = offset
     offset += n
   }
-  const out = new Uint32Array(count * 3)
+  const out = new Uint32Array(offset * 3)
   for (let j = 0; j < count; j++) {
     const target = bins[idx[j]]++ * 3
     for (let d = 0; d < 3; d++) out[target + d] = records[3 * j + d]
   }
-  return out
+  // Fill the gap with copies of a point. Lighting one twice is harmless.
+  for (let j = split; halves && split && j % 64; j++) out.copyWithin(3 * j, 3 * split - 3, 3 * split)
+  return halves ? { points: out, second: Math.ceil(split / 64) } : out
 }

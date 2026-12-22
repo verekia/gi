@@ -114,6 +114,15 @@ fn cluster(@builtin(global_invocation_id) id:vec3u) {
 `
 
 const gridTrace = `
+const lift=.32;
+// Light passes a point that is half a cell from the nearest wall. Closer
+// points block it gradually. Near a flat receiver the nearest wall is the
+// receiver itself, so compare the distance with the height above its plane.
+fn openSky(d:vec4f,rise:vec4f)->f32{
+  let h=.7*(rise+lift);
+  let open=smoothstep(min(vec4f(.15),.3*h),min(vec4f(.51),h),d);
+  return min(min(open.x,open.y),min(open.z,open.w));
+}
 // Sample every lamp against one static occupancy or distance field.
 // Procedural clearance stores signed distance [-1.5, +24.0] cells.
 // Specializing gridKind keeps occupancy and clearance pipelines lean.
@@ -128,26 +137,26 @@ fn gridShadow(density:texture_3d<f32>,filtering:sampler,delta:vec3f,n:vec3f,inde
   let size=sources.info.y/f32(resolution);
   let clearance=select(gridKind==2u,resolution==${clearanceSize}u,gridKind==0u);
   if(clearance){
-    let start=lamp+delta+n*(.32*size);
+    let start=lamp+delta+n*(lift*size);
     let origin=start*invExtent;
     let ray=(lamp-start)*invExtent;
+    let rise=dot(n,ray)*f32(resolution);
     if(clusteredOnly || !unclustered){
-      let t1=vec4f(
-        textureSampleLevel(density,filtering,origin+ray*.0625,0.).r,
-        textureSampleLevel(density,filtering,origin+ray*.1875,0.).r,
-        textureSampleLevel(density,filtering,origin+ray*.3125,0.).r,
-        textureSampleLevel(density,filtering,origin+ray*.4375,0.).r,
-      );
-      var minT=min(min(t1.x,t1.y),min(t1.z,t1.w));
-      if(minT<=${((0.15 + 1.5) / 6.375).toFixed(7)}){return 0.;}
-      let t2=vec4f(
-        textureSampleLevel(density,filtering,origin+ray*.5625,0.).r,
-        textureSampleLevel(density,filtering,origin+ray*.6875,0.).r,
-        textureSampleLevel(density,filtering,origin+ray*.8125,0.).r,
-        textureSampleLevel(density,filtering,origin+ray*.9375,0.).r,
-      );
-      minT=min(minT,min(min(t2.x,t2.y),min(t2.z,t2.w)));
-      return smoothstep(${((0.15 + 1.5) / 6.375).toFixed(7)},${((0.51 + 1.5) / 6.375).toFixed(7)},minT);
+      let early=vec4f(.0625,.1875,.3125,.4375);
+      let first=openSky(vec4f(
+        textureSampleLevel(density,filtering,origin+ray*early.x,0.).r,
+        textureSampleLevel(density,filtering,origin+ray*early.y,0.).r,
+        textureSampleLevel(density,filtering,origin+ray*early.z,0.).r,
+        textureSampleLevel(density,filtering,origin+ray*early.w,0.).r,
+      )*6.375-1.5,early*rise);
+      if(first<=0.){return 0.;}
+      let late=early+.5;
+      return min(first,openSky(vec4f(
+        textureSampleLevel(density,filtering,origin+ray*late.x,0.).r,
+        textureSampleLevel(density,filtering,origin+ray*late.y,0.).r,
+        textureSampleLevel(density,filtering,origin+ray*late.z,0.).r,
+        textureSampleLevel(density,filtering,origin+ray*late.w,0.).r,
+      )*6.375-1.5,late*rise));
     }
     let ray2=max(dot(ray,ray),1e-12);
     let invRay=inverseSqrt(ray2);
@@ -155,25 +164,26 @@ fn gridShadow(density:texture_3d<f32>,filtering:sampler,delta:vec3f,n:vec3f,inde
     if(L<=.5){return 1.;}
     let stepDir=ray*(invRay*(1./f32(${clearanceSize}u)));
     let maxT=L-.45;
-    var t=min(1.0,.03*L);
-    var minD=28.;
+    var t=min(1.,.03*L);
+    var seen=1.;
     for(var k=0u;k<48u;k++){
       if(t>=maxT){break;}
       let raw=textureSampleLevel(density,filtering,origin+stepDir*t,0.).r;
       let d=max(raw*6.375-1.5,raw*51.-22.5);
-      minD=min(minD,d);
-      if(minD<=.15){return 0.;}
+      let h=.7*(lift+t*rise/L);
+      seen=min(seen,smoothstep(min(.15,.3*h),min(.51,h),d));
+      if(seen<=0.){return 0.;}
       t+=max(d*.9,.25);
     }
-    return smoothstep(.15,.51,minD);
+    return seen;
   }
   // Sampled triangle coverage can extend almost a cell outside the
   // original surface. Clear that shell on imported meshes.
   // Unsigned mesh distances place a shell on both sides of the face.
   let shell=resolution==${modelClearanceSize}u;
-  let offset=select(.5,1.25,resolution==${modelShadowSize}u||shell);
+  let offset=select(.4,1.25,resolution==${modelShadowSize}u||shell);
   let start=lamp+delta+n*(offset*size);
-  let opaque=select(.43,.55,shell);
+  let opaque=select(.4,.55,shell);
   let origin=start*invExtent;
   let ray=(lamp-start)*invExtent;
   var occlusion=0.;
@@ -196,20 +206,22 @@ fn gridShadow(density:texture_3d<f32>,filtering:sampler,delta:vec3f,n:vec3f,inde
     }
   }else{
     for(var k=0;k<4;k++){
-      occlusion=max(occlusion,textureSampleLevel(density,filtering,origin+ray*((f32(k)+.5)/8.),0.).r);
+      occlusion=max(occlusion,textureSampleLevel(density,filtering,origin+ray*((f32(k)+.6)/8.),0.).r);
     }
     // The maximum cannot decrease. A fully blocked first half makes
     // the remaining four texture fetches irrelevant.
     if(occlusion>=opaque){return 0.;}
     for(var k=4;k<8;k++){
-      occlusion=max(occlusion,textureSampleLevel(density,filtering,origin+ray*((f32(k)+.5)/8.),0.).r);
+      occlusion=max(occlusion,textureSampleLevel(density,filtering,origin+ray*((f32(k)+.6)/8.),0.).r);
     }
   }
-  // Half coverage reconstructs the wall face. Stop .07 cell earlier
-  // to catch rays that graze the wall between samples.
+  // Half coverage reconstructs the wall face. Block light slightly
+  // before it to catch rays that graze the wall between samples.
   return 1.-smoothstep(select(0.,.18,shell),opaque,occlusion);
 }
 `
+// Citadel receivers move out of their own shadow by this many map texels.
+const cityBias = 0.7
 export const mappedVisibility =
   shadowProjection +
   gridTrace +
@@ -237,7 +249,7 @@ fn visible(delta:vec3f,n:vec3f,index:u32,contact:vec3f,unclustered:bool) -> f32 
   let major=max(max(abs(delta.x),abs(delta.y)),abs(delta.z));
   // Move the receiver toward the lit side by roughly one texel to
   // avoid self-shadowing on steep surfaces. Recompute the cube face.
-  let biasScale=select(select(select(1.65,1.15,sources.info.y>32. && sources.info.w==0.),.85,unclustered),1.15,cityAtlas);
+  let biasScale=select(select(select(1.65,${cityBias},sources.info.y>32. && sources.info.w==0.),.85,unclustered),${cityBias},cityAtlas);
   let d=delta+n*(biasScale*major/width+.003);
   let a=abs(d);
   let axis=select(select(2u,1u,a.y>=a.z),0u,a.x>=max(a.y,a.z));
@@ -303,7 +315,7 @@ fn visible(delta:vec3f,n:vec3f,index:u32,contact:vec3f,unclustered:bool) -> f32 
   }
   let invDims=1./dims;
   if(cityAtlas){
-    let step=spacing*.55;
+    let step=spacing*.4;
     let t0=clamp(uv+vec2f(-step,-step),lo,hi);
     let t1=clamp(uv+vec2f(step,-step),lo,hi);
     let t2=clamp(uv+vec2f(-step,step),lo,hi);
@@ -462,6 +474,7 @@ export const cachedLighting = (map = 5, vertices = 6) =>
 `
 
 export class SurfaceCache {
+  half = 0
   constructor(device, pipeline, scene, boxes, sources, resources, sunView = sources.sunView, fallback = {}) {
     const { mesh, extent } = scene
     this.pipeline = pipeline
@@ -499,7 +512,7 @@ export class SurfaceCache {
     const inputs = [{ binding: 0, resource: { buffer: this.charts } }]
     const hidden = hiddenTexels(scene, atlas)
     if (shared) {
-      const points = surfacePoints(atlas, mesh, extent, data, hidden)
+      const { points, second } = surfacePoints(atlas, mesh, extent, data, hidden, true)
       this.points = device.createBuffer({
         size: points.byteLength,
         usage: GPUBufferUsage.STORAGE,
@@ -507,7 +520,12 @@ export class SurfaceCache {
       })
       new Uint32Array(this.points.getMappedRange()).set(points)
       this.points.unmap()
-      inputs[0].resource.buffer = this.points
+      const offset = second * 64 * 12
+      this.halves = [
+        { buffer: this.points, offset: 0, size: offset },
+        { buffer: this.points, offset, size: points.byteLength - offset },
+      ].filter(half => half.size)
+      inputs.shift()
       inputs.push({ binding: 1, resource: this.view })
     } else {
       // The stencil test drops hidden texels before they are shaded.
@@ -529,29 +547,37 @@ export class SurfaceCache {
     if (shared || !sources.scene?.motion) inputs.push({ binding: 14, resource: sunView })
     this.charts.unmap()
     this.resources = [this.view, { buffer: this.charts }]
-    this.group = device.createBindGroup({
-      layout: pipeline.getBindGroupLayout(0),
-      entries: [
-        ...inputs,
-        ...Object.entries(fallback).map(([key, resource]) => ({ binding: +key, resource })),
-        { binding: 3, resource: { buffer: sources.lights } },
-        ...resources.map((resource, i) => ({ binding: i + 5, resource })),
-      ],
-    })
+    const entries = [
+      ...inputs,
+      ...Object.entries(fallback).map(([key, resource]) => ({ binding: +key, resource })),
+      { binding: 3, resource: { buffer: sources.lights } },
+      ...resources.map((resource, i) => ({ binding: i + 5, resource })),
+    ]
+    const group = entries => device.createBindGroup({ layout: pipeline.getBindGroupLayout(0), entries })
+    this.groups = this.halves?.map(resource => group([{ binding: 0, resource }, ...entries])) ?? [group(entries)]
   }
   encode(encoder, mesh, dt, timing) {
     const timestampWrites = timing?.pass('lamps')
+    // Light everything on manual edits, on the first frame and after pauses.
+    const smooth = this.ready && dt > 0 && dt < 100
+    this.ready = true
     if (this.points) {
+      // Moving lamps change a texel's light very little from one frame to
+      // the next. Light every other texel and keep the rest, so the display
+      // filter averages both halves. Shadow maps have sharper edges that
+      // would flicker, so the raster cache lights all texels.
+      this.half = smooth ? 1 - this.half : 0
       const pass = encoder.beginComputePass({ label: 'Light sorted surface points', timestampWrites })
       pass.setPipeline(this.pipeline)
-      pass.setBindGroup(0, this.group)
-      pass.dispatchWorkgroups(Math.ceil(this.points.size / 12 / 64))
+      for (const i of smooth ? [this.half] : [0, 1]) {
+        if (!this.groups[i]) continue
+        pass.setBindGroup(0, this.groups[i])
+        pass.dispatchWorkgroups(Math.ceil(this.halves[i].size / 12 / 64))
+      }
       pass.end()
       return
     }
     // History belongs to surfaces, so camera motion never smears it.
-    // Reset on manual edits, first frame, and long pauses.
-    const smooth = this.ready && dt > 0 && dt < 100
     const pass = encoder.beginRenderPass({
       label: 'Surface lighting',
       timestampWrites,
@@ -563,11 +589,10 @@ export class SurfaceCache {
     const t = smooth ? 1 - Math.exp(-dt / 40) : 1
     pass.setBlendConstant([t, t, t, t])
     pass.setPipeline(this.pipeline)
-    pass.setBindGroup(0, this.group)
+    pass.setBindGroup(0, this.groups[0])
     pass.setVertexBuffer(0, mesh)
     pass.draw(mesh.size / 36)
     pass.end()
-    this.ready = true
   }
   dispose() {
     this.texture.destroy()
@@ -895,6 +920,8 @@ export class Shadows {
       compute.end()
     }
     this.updateMotion?.()
+    // The sun and its shadow can move quickly over a whole scene.
+    if (this.environment) dt = 0
     // No active lights means no atlas work. Procedural scenes still need
     // to refresh the surface cache and the moving ferry's sun shadow.
     if (this.shared || !lights.length) {
@@ -985,7 +1012,7 @@ export class Shadows {
     }
     pass?.end()
     this.environment?.encode(encoder, mesh, undefined, timing)
-    this.cache?.encode(encoder, mesh, this.environment ? 0 : dt, timing)
+    this.cache?.encode(encoder, mesh, dt, timing)
   }
 
   dispose() {

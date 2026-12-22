@@ -676,6 +676,8 @@ function toggle(on) {
   if (algorithm.value === 'apv') on = false
   if (on && capture) leaveReference()
   running = on
+  // Animated lamps light half of the surface texels per frame. Finish both.
+  if (!on && renderer?.shadows?.cache) dirty = true
   previous = performance.now()
   lastCount = previous
   frames = 0
