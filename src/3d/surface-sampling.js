@@ -19,6 +19,49 @@ export function faceBounds(mesh) {
   return boxes
 }
 
+// A face enclosed by another closed box is behind that box from every
+// outside view. The box must also extend a little in front of the face.
+// Skip the moving suffix, both as a cover and as a covered face.
+const buriedCache = new WeakMap()
+export function buriedFaces({ mesh, extent, boxStarts = [], motion }) {
+  let buried = buriedCache.get(mesh)
+  if (buried) return buried
+  buried = new Uint8Array(mesh.length / 54)
+  buriedCache.set(mesh, buried)
+  const boxes = faceBounds(mesh)
+  const end = motion?.start ?? mesh.length
+  const size = 16
+  const bin = x => Math.max(0, Math.min(size - 1, Math.floor((x * size) / extent)))
+  const buckets = Array.from({ length: size ** 3 })
+  for (const j of boxStarts) {
+    // A box is six faces. Its first face holds the low corner and its
+    // second face the high corner.
+    if ((j + 36) * 9 > end) continue
+    const X = bin(boxes[j + 9]),
+      Y = bin(boxes[j + 10]),
+      Z = bin(boxes[j + 11])
+    for (let z = bin(boxes[j + 2]); z <= Z; z++)
+      for (let y = bin(boxes[j + 1]); y <= Y; y++)
+        for (let x = bin(boxes[j]); x <= X; x++) (buckets[x + size * (y + size * z)] ??= []).push(j)
+  }
+  const cover = extent / 1000
+  for (let j = 0; j * 9 < end; j += 6) {
+    const covers = buckets[bin(boxes[j]) + size * (bin(boxes[j + 1]) + size * bin(boxes[j + 2]))]
+    if (!covers) continue
+    search: for (const box of covers) {
+      if (j >= box && j < box + 36) continue
+      for (let k = 0; k < 3; k++) {
+        const front = mesh[j * 9 + 3 + k] * cover
+        if (boxes[j + k] + Math.min(0, front) < boxes[box + k]) continue search
+        if (boxes[j + 3 + k] + Math.max(0, front) > boxes[box + 9 + k]) continue search
+      }
+      buried[j / 6] = 1
+      break
+    }
+  }
+  return buried
+}
+
 function contains(mesh, face, x, y, z) {
   // Inside a convex face, all edge cross products have the same sign.
   // Accept either winding, as the mesh supplies explicit normals.
@@ -163,7 +206,7 @@ export function writeContacts(data, mesh, boxes, extent) {
 // the buffer face similar directions and use the same cluster light list.
 // Records contain xyz (16 bits each), a signed normal (9 bits per axis,
 // biased by 255) and a 20-bit index back into the original surface atlas.
-export function surfacePoints(atlas, mesh, extent, data) {
+export function surfacePoints(atlas, mesh, extent, data, buried) {
   if (atlas.width * atlas.height > 2 ** 20) throw RangeError('Surface cache exceeds 20-bit addressing')
   const capacity = atlas.islands.reduce((sum, r) => sum + r.w * r.h, 0)
   const records = new Uint32Array(capacity * 3)
@@ -173,6 +216,9 @@ export function surfacePoints(atlas, mesh, extent, data) {
   let count = 0
   for (const island of atlas.islands) {
     const { i, x, y, w, h } = island
+    // Rounding at a silhouette can show the rim of a buried face, never
+    // its interior. Keep two texels for the bilinear lookup.
+    const rim = buried?.[i / 54] ? 2 : w
     const nx = mesh[i + 3],
       ny = mesh[i + 4],
       nz = mesh[i + 5]
@@ -187,6 +233,7 @@ export function surfacePoints(atlas, mesh, extent, data) {
     // Match the tangent offset used by the raster cache at buried contacts.
     for (let j = 0; j < h; j++)
       for (let k = 0; k < w; k++) {
+        if (Math.min(j, h - 1 - j) >= rim && Math.min(k, w - 1 - k) >= rim) continue
         const u = (k + chartMargin) / (w - 1 + 2 * chartMargin),
           v = (j + chartMargin) / (h - 1 + 2 * chartMargin)
         const a = i,

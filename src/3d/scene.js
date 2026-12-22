@@ -106,7 +106,7 @@ export function buildScene(name, n, stream = false, blockerSize = 0, denseFill =
         }
   }
   function box(x, y, z, w, h, d, color = stone) {
-    if (extent > 32) boxStarts.push(model.vertices.length / 9)
+    boxStarts.push(model.vertices.length / 9)
     model.box(x, y, z, w, h, d, color)
     solid(x, y, z, w, h, d, color)
   }
@@ -237,7 +237,7 @@ export function buildScene(name, n, stream = false, blockerSize = 0, denseFill =
       columns: columns.pack(),
       ...(denseFill ? { cells } : {}),
       ...(blockerSize ? { blockers, blockerSize } : {}),
-      ...(outdoor || name === 'citadel' ? { boxStarts } : {}),
+      boxStarts,
     }
   const voxels = mesh()
   for (let z = 0; z < n; z++)

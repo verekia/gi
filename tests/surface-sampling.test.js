@@ -1,6 +1,8 @@
 import assert from 'node:assert/strict'
 import test from 'node:test'
-import { faceBounds, surfaceContacts } from '../src/3d/surface-sampling.js'
+import { buriedFaces, faceBounds, surfaceContacts, surfacePoints, writeCharts } from '../src/3d/surface-sampling.js'
+import { layout } from '../src/3d/mesh-ao.js'
+import { buildScene, mesh as builder } from '../src/3d/scene.js'
 
 // Two independently authored panels. One continues underneath the other.
 // Deliberately omit primitive, material and scene metadata.
@@ -58,4 +60,72 @@ test('a sloped neighbor retains its lighting direction and unit tangent projecti
 test('a small post, a gap and a broad surface leave the receiver alone', () => {
   for (const opts of [{ span: 0.5 }, { base: 0.1 }, { offset: 2 }]) assert.equal(analyze(joint(opts)).has(0), false)
   assert.equal(analyze(joint(), 0.1).has(0), false)
+})
+
+// Faces in box order: -Y, +Y, -X, +X, -Z, +Z.
+function stack(...boxes) {
+  const model = builder()
+  const boxStarts = boxes.map(box => {
+    const start = model.vertices.length / 9
+    model.box(...box, [1, 1, 1])
+    return start
+  })
+  return { mesh: new Float32Array(model.vertices), extent: 32, boxStarts }
+}
+
+test('Only a face enclosed by another box counts as buried', () => {
+  // A plinth on a slab, a post sunk into the slab, a block against its
+  // side, and a cap flush with its top.
+  const scene = stack(
+    [4, 4, 4, 20, 2, 20],
+    [8, 6, 8, 2, 3, 2],
+    [14, 5, 14, 2, 4, 2],
+    [24, 4, 8, 3, 2, 4],
+    [16, 5, 6, 2, 1, 2],
+  )
+  const buried = buriedFaces(scene)
+  assert.deepEqual([...buried.subarray(0, 6)], [0, 0, 0, 0, 0, 0])
+  assert.deepEqual([...buried.subarray(6, 12)], [1, 0, 0, 0, 0, 0])
+  // The slab covers the sunk floor, not the walls that rise out of it.
+  assert.deepEqual([...buried.subarray(12, 18)], [1, 0, 0, 0, 0, 0])
+  assert.deepEqual([...buried.subarray(18, 24)], [0, 0, 1, 0, 0, 0])
+  // A ceiling level with the slab's top can win the depth test.
+  assert.deepEqual([...buried.subarray(24, 30)], [1, 0, 1, 1, 1, 1])
+  assert.equal(buriedFaces(scene), buried)
+})
+
+test('A moving suffix neither covers a face nor counts as covered', () => {
+  const scene = stack([4, 4, 4, 20, 2, 20], [8, 6, 8, 2, 3, 2], [6, 5, 6, 8, 8, 8])
+  assert.equal(buriedFaces(scene)[6], 1)
+  const moving = { ...scene, mesh: scene.mesh.slice(), motion: { start: 36 * 9 } }
+  assert.ok(buriedFaces(moving).every(v => v === 0))
+  const hull = { ...scene, mesh: scene.mesh.slice(), motion: { start: 72 * 9 } }
+  assert.deepEqual([...buriedFaces(hull).subarray(6, 12)], [1, 0, 0, 0, 0, 0])
+})
+
+test('Surface points skip only the interior of buried faces', () => {
+  for (const name of ['room', 'citadel', 'harbor']) {
+    const scene = buildScene(name, 32, true)
+    const { mesh, extent } = scene
+    const atlas = layout(mesh, extent, 48)
+    const data = new Float32Array((mesh.length / 9) * 8)
+    writeCharts(data, atlas)
+    const buried = buriedFaces(scene)
+    const all = surfacePoints(atlas, mesh, extent, data)
+    const kept = new Set()
+    const points = surfacePoints(atlas, mesh, extent, data, buried)
+    for (let i = 0; i < points.length; i += 3) kept.add(points[i + 2] & 0xfffff)
+    assert.equal(kept.size, points.length / 3)
+    let skipped = 0
+    for (const { i, x, y, w, h } of atlas.islands)
+      for (let dy = 0; dy < h; dy++)
+        for (let dx = 0; dx < w; dx++) {
+          const rim = Math.min(dx, w - 1 - dx) < 2 || Math.min(dy, h - 1 - dy) < 2
+          const skip = buried[i / 54] && !rim
+          skipped += skip
+          assert.equal(kept.has((y + dy) * atlas.width + x + dx), !skip)
+        }
+    assert.ok(skipped > 0, name)
+    assert.equal(points.length, all.length - 3 * skipped)
+  }
 })

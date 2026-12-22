@@ -2,7 +2,14 @@ import { solarFlux, solarLighting, SunMap } from './sun.js'
 import { casterBounds, shadowFaces, upload, models, movingLights, driftBounds } from './models.js'
 import { coordinates, layout } from './mesh-ao.js'
 import { cityRange, lightTypes, maxLights } from './lights.js'
-import { cacheResolution, faceBounds, surfacePoints, writeCharts, writeContacts } from './surface-sampling.js'
+import {
+  buriedFaces,
+  cacheResolution,
+  faceBounds,
+  surfacePoints,
+  writeCharts,
+  writeContacts,
+} from './surface-sampling.js'
 import { buildClearanceField, buildMeshClearance, clearanceMotion } from './clearance.js'
 import { clearanceSize, modelShadowSize, modelClearanceSize } from './lamp-shadows.js'
 import { orbitRadius } from './citadel.js'
@@ -434,7 +441,8 @@ export const cachedLighting = (map = 5, vertices = 6) =>
 `
 
 class SurfaceCache {
-  constructor(device, pipeline, { mesh, extent }, boxes, sources, resources, sunView = sources.sunView, fallback = {}) {
+  constructor(device, pipeline, scene, boxes, sources, resources, sunView = sources.sunView, fallback = {}) {
+    const { mesh, extent } = scene
     this.pipeline = pipeline
     const shared = sources.direct.shared
     const atlas = layout(mesh, extent, cacheResolution)
@@ -465,7 +473,7 @@ class SurfaceCache {
     }
     const inputs = [{ binding: 0, resource: { buffer: this.charts } }]
     if (shared) {
-      const points = surfacePoints(atlas, mesh, extent, data)
+      const points = surfacePoints(atlas, mesh, extent, data, buriedFaces(scene))
       this.points = device.createBuffer({
         size: points.byteLength,
         usage: GPUBufferUsage.STORAGE,
@@ -654,8 +662,9 @@ function casters(device, { boxes, starts }, lamp, margin) {
     if (gap[0] ** 2 + gap[1] ** 2 + gap[2] ** 2 > cityRange ** 2) continue
     for (let k = 0; k < 3; k++) {
       const near = Math.max(gap[(k + 1) % 3], gap[(k + 2) % 3])
-      if (hi[k] >= near) lists[2 * k].push(j, j + 1, j + 2, j + 3, j + 4, j + 5)
-      if (-lo[k] >= near) lists[2 * k + 1].push(j, j + 1, j + 2, j + 3, j + 4, j + 5)
+      // A quad is ABC, ACD. Index its four corners, so each is shaded once.
+      if (hi[k] >= near) lists[2 * k].push(j, j + 1, j + 2, j, j + 2, j + 5)
+      if (-lo[k] >= near) lists[2 * k + 1].push(j, j + 1, j + 2, j, j + 2, j + 5)
     }
   }
   const sizes = lists.map(a => a.length)

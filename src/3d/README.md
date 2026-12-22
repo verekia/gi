@@ -607,6 +607,30 @@ We measured against `1f9e69e` using the Citadel settings above on Apple M3. The 
 
 Image sweep's Game difference is one clock increment. Treat it as a tie. In separate paired checks, two moving frames per mode matched pixel for pixel at 32³. Image sweep kept the same pixels with a 16-pixel margin at both 511 and 768 pixels. These tests measure GPU work after setup.
 
+### Shadow map indices and buried samples timing check
+
+Two changes reduce direct lighting work. Neither changes a shadow map or a lit texel that the camera can show.
+
+**Shadow map indices.** Citadel draws each lamp's casters from an index list. The mesh stores a quad as two triangles, ABC and ACD, in six vertices. The lists used all six. They now name the four corners, so each atlas pass runs the vertex shader about 1.18 million times instead of 1.77 million. The triangles and their depths are the same.
+
+**Buried samples.** A face enclosed by another box cannot be seen from outside it. The underside of a column standing on a terrace is one example. Such faces hold a quarter of the cache texels in each procedural scene. Rounding at a silhouette can still show the edge of one, which is why the earlier attempt darkened stair edges. Shared grid, Clearance shadows and Unshadowed now skip a buried face's samples except for a rim two texels wide. The rim covers the bilinear lookup at the edge. Citadel drops from 462,090 to 404,121 samples and the Cornell room from 202,498 to 170,060. A face that moves is never treated as buried and never hides another face. Timed in Bun for Citadel, [finding the buried faces](surface-sampling.js) takes 0.7 ms and preparing fewer samples saves 1.0 ms.
+
+Mesh maps and Ranked maps rasterize the cache, so they still light every texel. Discarding the same interior texels in that pass saved less than one timer step, so we left it out. Removing buried faces from the shadow maps lowered Citadel's Mesh maps edge score by up to 0.35, so the maps keep them.
+
+We measured against `f2ecbc7` with the [lamp table settings](#comparing-methods). Each number is the median of four run medians, in milliseconds or MiB. The runs alternated before and after and rotated the starting method.
+
+| Lamp method       | Lamps before | Lamps after | Frame before | Frame after | VRAM before | VRAM after |
+| ----------------- | -----------: | ----------: | -----------: | ----------: | ----------: | ---------: |
+| Mesh maps         |         4.52 |        4.23 |         4.98 |        4.65 |       54.06 |      54.06 |
+| Ranked maps       |         2.82 |        2.75 |         3.24 |        3.21 |       56.41 |      56.41 |
+| Shared grid       |         0.92 |        0.85 |         2.52 |        2.49 |       35.34 |      34.67 |
+| Clearance shadows |         0.85 |        0.85 |         2.49 |        2.42 |       32.49 |      31.83 |
+| Unshadowed        |         0.39 |        0.39 |         2.03 |        1.97 |       28.59 |      27.92 |
+
+The Mesh maps frame was faster in all four pairs. The other frame differences are one timer step or less, so treat them as ties. With Shared grid, the lamp pass took 0.92 ms before and 0.85 ms after in all four pairs. In the GI table, the frame median of each live method fell by about one step too. RAM and setup time did not change.
+
+A paired image check rendered four moving frames of each method combination from two or three cameras per scene at 384 × 288. It covered the five procedural scenes in Forward and the Citadel and Cornell room in Deferred. Surface Patches differs between two runs of the same code, so we left it out. Of the 928 remaining frames, 903 matched pixel for pixel. The other 25 used Surface links, Surface cache or Compact GI and differed by one level in at most 18 pixels. Rays that start inside a solid used to return light from buried faces. All 60 pairs of [shadow scores](shadow-scores.ts) stayed the same. In the GI fidelity and motion runs, only Surface links changed among the repeatable methods. Its stairs error fell from 7.11943 to 7.11937 and its lamp flicker from 1.40274 to 1.40272.
+
 ## Spherical harmonic probes
 
 Try `/room/?solver=sh&sky=0` for moving lamps or `/sponza/?solver=apv` for a fixed bake. Both work in the six scenes with static geometry. They use direct shadows and one diffuse bounce. Turn off **Diffuse bounce** to isolate the direct contribution.
@@ -709,7 +733,7 @@ The question behind this experiment is how much work can be shared between lamps
 
 The following setup describes procedural levels. [Textured levels](#textured-levels) build links from triangle hits instead and use the same gather and filter.
 
-1. At load time, [prepare surface samples](surface-sampling.js) and sort them by spatial cluster and face direction. In the Citadel this gives 462,090 samples at 12 bytes each. Nearby samples tend to see the same lamps.
+1. At load time, [prepare surface samples](surface-sampling.js) and sort them by spatial cluster and face direction. In the Citadel this gives 404,121 samples at 12 bytes each. The interior of a face enclosed by another box gets no sample. Nearby samples tend to see the same lamps.
 2. [Trace once](links.js) from each probe through a grid of triangle lists. Each hit stores a 20-bit address into the surface cache and four bits per color channel for reflectance. Back faces block the path. There is room for up to 1,048,576 cache texels. Game, Quality and Full trace 32, 64 and 128 rays per probe.
 3. When a lamp moves, [update direct lighting](shadows.js) on the surfaces, including those outside the camera view. Each probe follows its saved addresses to collect reflected light in six directions. Eight interleaved ray patterns give adjacent probes different views. A filter weights the center twice and each unobstructed axial neighbor once. Six short rays at setup determine which neighbors can exchange light.
 4. For multiple bounces each link also stores the nearest probe outside the hit and the dominant direction of the surface normal. Starting from zero each frame, each pass computes `B_next = T(D + B_previous / π)`, where D is current direct light and T gathers reflected light over the saved paths. Each pass replaces the previous estimate. This allows all four bounces to respond immediately when a lamp turns off.
@@ -739,7 +763,7 @@ For image comparisons we used Hybrid as a visual target. It has its own errors a
 | Shared grid            |      7.41 |      6.75 |
 | Mesh maps              |      4.94 |      4.31 |
 
-Four more views at 256 lamps gave mixed results. Shared grid came closer near the tower (9.76 vs 23.34 for Split) and columns (7.46 vs 13.16). Split came closer on the stairs (7.50 vs 9.22) and pedestal (5.46 vs 5.96). An attempt to skip apparently buried surface samples made stair edges darker, so the renderer still updates those samples.
+Four more views at 256 lamps gave mixed results. Shared grid came closer near the tower (9.76 vs 23.34 for Split) and columns (7.46 vs 13.16). Split came closer on the stairs (7.50 vs 9.22) and pedestal (5.46 vs 5.96). An attempt to skip apparently buried surface samples made stair edges darker. The renderer now [skips only their interior](#shadow-map-indices-and-buried-samples-timing-check) and keeps the edges.
 
 To isolate bounce quality, we held Mesh maps constant at 16³ probes and compared a single frame against 256 unfiltered rays per probe. At 32 rays, interleaving and filtering lowered RGB error from 2.96 to 2.08 in the room, 1.53 to 0.87 in the arcade and 2.62 to 2.34 in the Citadel.
 
