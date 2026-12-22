@@ -385,8 +385,8 @@ fn surfaceLight(p:vec3f,n:vec3f,contact:vec3f) -> vec3f {
       slab=clusters+2*(axis*slices+slice)+u32(n[axis]<0.);
     }
   }
-  // Visit all lamps in one loop. Threads run in groups on a GPU, and an
-  // outer loop over words would make each wait for the fullest of every word.
+  // Visit all lamps in one loop. This is faster in software. No GPU has
+  // timed it yet, and a single loop was slower for Analytic on an Apple M3.
   let end=(count+31)/32;
   var j=0u;
   var mask=select(0u,blocks[block].masks[0]&blocks[slab].masks[0],end>0u);

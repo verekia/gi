@@ -190,6 +190,8 @@ export const benchmarks = {
     ],
   },
   // Four CPU cores running SwiftShader, without a GPU.
+  // Analytic shadows comes from the same session, timed with the older Sweep RC.
+  // Its frame is scaled by the 1% that a short paired run measured.
   cloud: {
     name: 'Cloud',
     machine: 'Four CPU cores, no GPU',
@@ -211,7 +213,7 @@ export const benchmarks = {
       budget: { lamps: 332, lampRange: [305, 377], ms: 1794, range: [1653, 2142] },
       grid: { lamps: 107, lampRange: [107, 130], ms: 1286, range: [1256, 1511] },
       clearance: { lamps: 138, lampRange: [131, 167], ms: 1342, range: [1327, 1513] },
-      analytic: { lamps: 74, lampRange: [61, 77], ms: 5816, range: [5289, 5894] },
+      analytic: { lamps: 70, lampRange: [62, 75], ms: 7892, range: [6997, 8086] },
       off: { lamps: 58, lampRange: [56, 65], ms: 1312, range: [1210, 1324] },
     },
     fidelity: {
@@ -245,7 +247,7 @@ export const benchmarks = {
         budget: [85.36, 82.48],
         grid: [85.14, 79.62],
         clearance: [86.75, 83.49],
-        analytic: [92.39, 92.76],
+        analytic: [92.38, 92.75],
         off: [69.26, 46.84],
       },
       {
@@ -255,7 +257,7 @@ export const benchmarks = {
         budget: [78.85, 71.87],
         grid: [82.67, 76.4],
         clearance: [84.99, 81.68],
-        analytic: [90.72, 92.81],
+        analytic: [90.7, 92.8],
         off: [68.75, 45.14],
       },
       {
@@ -265,7 +267,7 @@ export const benchmarks = {
         budget: [77.82, 68.06],
         grid: [80.6, 75.08],
         clearance: [81.51, 78.1],
-        analytic: [89.05, 92.66],
+        analytic: [89.05, 92.65],
         off: [65.47, 43.04],
       },
       {
@@ -325,7 +327,7 @@ export const benchmarks = {
         budget: [95.5, 93.37],
         grid: [94.62, 88.17],
         clearance: [95.25, 79.26],
-        analytic: [95.64, 95.88],
+        analytic: [95.64, 95.84],
         off: [76.7, 28.45],
       },
       {

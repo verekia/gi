@@ -159,7 +159,7 @@ The next table shows the lamp methods with Sweep RC. **Lamps** covers the whole 
 | Ranked maps       |          423 |         332 |         −21% |         −12% | 54.7 → 48.0 |  82.2 → 84.2 |
 | Shared grid       |          263 |         107 |         −58% |         −20% | 33.2 → 26.9 |  77.3 → 78.5 |
 | Clearance shadows |          312 |         138 |         −55% |         −23% | 30.3 → 24.1 |  79.3 → 79.4 |
-| Analytic shadows  |           70 |          74 |          +2% |         −27% | 27.1 → 23.0 |  95.8 → 95.8 |
+| Analytic shadows  |           70 |          70 |           0% |          −1% | 27.1 → 22.0 |  95.8 → 95.8 |
 | Unshadowed        |          143 |          58 |         −58% |         −20% | 26.4 → 20.2 |  37.2 → 37.2 |
 
 Lamp flicker stayed at 1.40 to 1.41 for all methods except Surface Patches, which went from 1.47 to 1.49. Camera flicker fell from 9.92 to 9.18 for Image sweep, from 9.30 to 8.95 for Surface links and from 10.50 to 9.93 for Surface Patches. It moved by less than 0.1 for the others.
@@ -173,22 +173,22 @@ Baked APV has no update to speed up, so its frame time is a tie. Setup of Surfac
 - **Image sweep** now lights every wall and carries the reflection to the visible points with a second sweep. It used to guess the bounce from nearby pixels. The GI stage does more work for less than half of the bounce error. The Bounce margin option had no purpose left and is gone.
 - **Surface Patches** turned black where none of the four nearest half-resolution points matched a pixel's normal. It now uses the closest lit ones.
 - **Surface cache and Compact GI** share the cheaper direct light below. Their own bounce pass hardly changed.
-- **All cached lamp light** skips texels hidden inside another solid. Lamp loops visit all lamps of a point in a single loop, so a group of threads no longer waits for the fullest list at every step.
+- **All cached lamp light** skips texels hidden inside another solid. Each point visits all of its lamps in a single loop.
 - **Shared grid, Clearance shadows and Unshadowed** light every other texel per frame while lamps move. The two halves form a checkerboard, so the display filter averages them. A pause or an edit lights everything. In moving Citadel frames 99.9% of values stay within one level out of 255.
 - **Shared grid** starts rays closer to the surface and blocks light at a third of a filled cell. Edges get sharper and the light leak score falls from 18.2 to 17.8. Leaks depend on where the eight samples land. They fell in the arches and overhead views and rose from 11.6 to 20.8 on a patch of 165 pixels in the terraces view. Keeping the old sample positions avoids that but gives up half of the sharper edges and adds camera flicker.
 - **Clearance shadows** compares each distance with the height of the ray above its own surface, so contacts stay dark without shading flat floors.
 - **Mesh maps and Ranked maps** use a tighter filter and a smaller offset in the Citadel.
-- **Analytic shadows** stores a bit for each lamp that nothing blocks and packs its other entries in groups of four words. A depth pass first removes covered surfaces. Expect little from that depth pass on the M3, which already does this in hardware. The draw pass is 27% faster here.
 
 ### What did not help
 
+- Analytic shadows gained 27% per frame here from reading all of its lists in one loop. The M3 [ran a single loop about 1 ms slower](README.md#analytic-shadows), so we took it out again. Reading the lists in groups of four words and drawing depth first made no difference without it. Analytic shadows is unchanged.
 - Spacing Clearance samples by distance gained one point but added 36% to 64% to the lamp stage. More samples at even spacing made it worse.
 - A single comparison per Mesh maps lookup gave sharper edges and 60% more flicker.
 - Lighting half of the texels per frame tripled the flicker of Mesh maps and Ranked maps, whose edges are sharper than the texel spacing.
 - Rewriting the screen filter of Surface Patches around workgroup memory made it 65% slower here.
 - Tracing 24 final directions for Sweep RC and Image sweep instead of 96 lowered the Citadel error only by chance. In the Cornell room the bounce ended up 38% from a converged result, against 7.5% with 96. Sets of 44 to 72 directions landed 12% to 29% away.
 
-No GPU has timed this version yet. Run the `gi` and `lamps` commands on a Mac before drawing conclusions about frame rates. The single lamp loop and grouped lists target the way GPUs run threads, so their gain can be larger or smaller there.
+No GPU has timed this version yet. Run the `gi` and `lamps` commands on a Mac before drawing conclusions about frame rates. Start with Image sweep, which does more work than before, and with the cached lamp light. It also visits all lamps in one loop now, which may slow the M3 down as it did in Analytic shadows.
 
 ## Surface Patches in Citadel
 

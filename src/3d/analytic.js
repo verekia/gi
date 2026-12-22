@@ -14,9 +14,7 @@ const all = 65535
 // One buffer holds everything, because Surface Patches has a single
 // storage binding left. Records of eight words come first: a header, the
 // solid tree, cut planes and receivers. Then words: the cell lookup, runs
-// of receivers, list heads and the lists. Reading memory costs the draw
-// pass more than testing solids, so heads and lists come in groups of four
-// words that a pixel can load at once.
+// of receivers, list heads and the lists.
 const shapes = access => `
 struct Solid { lo:vec3f, skip:u32, hi:vec3f, leaf:u32 }
 @group(0) @binding(5) var<storage,${access}> shadowData:array<vec4u>;
@@ -60,11 +58,7 @@ fn pairLamps(@builtin(global_invocation_id) id:vec3u){
   let first=cell.skip&0xfffffu;
   let end=first+cell.leaf;
   if(id.y==0u){
-    for(var r=first;r<end;r++){
-      let head=2u*(r*${turns}u+work.group);
-      atomicStore(&heads[head],0u);
-      atomicStore(&heads[head+1u],0u);
-    }
+    for(var r=first;r<end;r++){atomicStore(&heads[r*${turns}u+work.group],0u);}
   }
   let i=work.group+work.groups*id.y;
   if(i>=work.lamps){return;}
@@ -94,11 +88,9 @@ fn pairLamps(@builtin(global_invocation_id) id:vec3u){
 `
 
 // List the solids that can shade a receiver from anywhere a lamp can be.
-// The two words of a head mark the lamps that nothing blocks and point to
-// the first entry for another lamp. Entries take up whole groups of four
-// words. Word one holds the next entry (20 bits), the lamp's place in its
-// group (5) and the number of solids (7). Word two marks open and dark
-// tiles. The rest are solids and their tiles.
+// A list entry holds the next entry (20 bits), the lamp's place in its
+// group (5) and a count of the words that follow (7). The first of those
+// words marks open and dark tiles. The rest are solids and their tiles.
 const listing =
   shapes('read_write') +
   workTypes +
@@ -238,17 +230,13 @@ fn listSolids(@builtin(global_invocation_id) id:vec3u){
     if(width>widest){found[size]=found[0];found[0]=solid;widest=width;}
     size++;
   }
-  let head=2u*(r*${turns}u+work.group);
-  let place=lamp/work.groups;
-  if(open==0u){
-    atomicOr(&heads[head],1u<<place);
-    return;
-  }
-  let length=(size+5u)/4u;
-  let to=atomicAdd(&tops[work.group],length)+1u;
-  if(4u*(to+length)>work.region){return;}
-  let at=work.group*work.region+4u*to;
-  lists[at]=atomicExchange(&heads[head+1u],to)|(place<<20u)|(size<<25u);
+  let words=select(0u,1u+size,open!=0u);
+  let to=atomicAdd(&tops[work.group],words+1u)+1u;
+  if(to+words>=work.region){return;}
+  let at=work.group*work.region+to;
+  let old=atomicExchange(&heads[r*${turns}u+work.group],to);
+  lists[at]=old|((lamp/work.groups)<<20u)|(words<<25u);
+  if(words==0u){return;}
   lists[at+1u]=open|(dark<<16u);
   for(var j=0u;j<size;j++){lists[at+2u+j]=found[j];}
 }
@@ -440,12 +428,14 @@ fn lampPower(i:u32,p:vec3f,n:vec3f)->vec3f {
 const listedLight = `
 struct Receiver { id:u32, tiles:u32, covers:u32 }
 const noReceiver=0xffffffffu;
-fn receiverAt(header:vec4u,lookup:u32,q:vec3f,n:vec3f,area:Area)->Receiver {
+fn receiverAt(q:vec3f,n:vec3f,area:Area)->Receiver {
   let a=abs(n);
   let axis=select(select(2u,1u,a.y>=a.z),0u,a.x>=max(a.y,a.z));
   let slanted=a[axis]<=.99999;
   let direction=2u*axis+u32(n[axis]<0.)+select(0u,6u,slanted);
+  let header=shadowData[0];
   let side=header.x;
+  let lookup=shadowData[1].x;
   let scale=f32(side)/sources.info.y;
   // Rounding at the edge of a face can reach a cell without that face.
   // Look a little further along each side.
@@ -461,10 +451,10 @@ fn receiverAt(header:vec4u,lookup:u32,q:vec3f,n:vec3f,area:Area)->Receiver {
     if(end>first+1u){
       var nearest=1e9;
       for(var r=first;r<end;r++){
-        let low=shadowData[2u*(header.z+r)];
-        var distance=abs(bitcast<f32>(low[axis])-q[axis]);
+        let s=solidAt(header.z+r);
+        var distance=abs(s.lo[axis]-q[axis]);
         if(slanted){
-          let e=cutPlane(low.w>>4u);
+          let e=cutPlane(s.skip>>4u);
           distance=abs(dot(e.xyz,q)-e.w)+4.*(1.-dot(e.xyz,n));
         }
         if(distance<nearest){nearest=distance;best=r;}
@@ -482,16 +472,16 @@ fn receiverAt(header:vec4u,lookup:u32,q:vec3f,n:vec3f,area:Area)->Receiver {
   }
   return Receiver(noReceiver,0u,0u);
 }
-// Samples that the solids of a list entry block.
-fn listedSamples(at:u32,entry:vec4u,tiles:u32,q:vec3f,l:vec3f,area:Area)->u32 {
-  if((entry.y&tiles)==0u){return 0u;}
-  let beam=beamTo(q,l,area);
-  let end=2u+(entry.x>>25u);
-  var words=entry;
+// Samples a list entry blocks. It starts with the open and dark tiles.
+fn listedSamples(at:u32,count:u32,tiles:u32,q:vec3f,i:u32,area:Area)->u32 {
+  if(count==0u){return 0u;}
+  let state=shadowWord(at);
+  if(((state>>16u)&tiles)==tiles){return ${all}u;}
+  if((state&tiles)==0u){return 0u;}
+  let beam=beamTo(q,sources.items[i].sphere.xyz,area);
   var blocked=0u;
-  for(var j=2u;j<end;j++){
-    if((j&3u)==0u){words=shadowData[at+(j>>2u)];}
-    let solid=words[j&3u];
+  for(var j=1u;j<count;j++){
+    let solid=shadowWord(at+j);
     if(((solid>>16u)&tiles)==0u){continue;}
     blocked|=blockedSamples(beam,solidAt(solid&65535u),area);
     if((area.samples&~blocked)==0u){break;}
@@ -502,9 +492,7 @@ fn directAt(whole:Area,n:vec3f)->vec3f {
   var area=whole;
   area.middle+=n*${lift};
   var q=centerOf(area.samples,area);
-  let header=shadowData[0];
-  let tables=shadowData[1];
-  let r=receiverAt(header,tables.x,q,n,area);
+  let r=receiverAt(q,n,area);
   if(r.id==noReceiver){return vec3f(0);}
   // Leave out samples inside solids that stick through this surface.
   var seen=area.samples;
@@ -518,37 +506,21 @@ fn directAt(whole:Area,n:vec3f)->vec3f {
     q=centerOf(seen,area);
   }
   let p=q-n*${lift};
+  let lists=shadowData[0].w;
+  let tables=shadowData[1];
   let groups=min(u32(sources.info.x),${turns}u);
   var sum=vec3f(0);
-  var chains:array<u32,${turns}>;
-  for(var g=0u;g<groups;g+=2u){
-    let pair=shadowData[(tables.y>>2u)+r.id*${turns / 2}u+(g>>1u)];
-    chains[g]=pair.y;
-    chains[g+1u]=pair.w;
-    // Nothing blocks these lamps. Unused groups can hold old marks.
-    var open=select(vec2u(pair.x,0u),pair.xz,g+1u<groups);
-    while(any(open!=vec2u(0))){
-      let odd=open.x==0u;
-      let i=countTrailingZeros(select(open.x,open.y,odd));
-      sum+=lampPower(g+u32(odd)+groups*i,p,n);
-      open=select(vec2u(open.x&(open.x-1u),open.y),vec2u(0u,open.y&(open.y-1u)),odd);
+  for(var g=0u;g<groups;g++){
+    var next=shadowWord(tables.y+r.id*${turns}u+g);
+    while(next!=0u){
+      let at=lists+g*tables.w+next;
+      let entry=shadowWord(at);
+      next=entry&0xfffffu;
+      let i=g+groups*((entry>>20u)&31u);
+      let light=lampPower(i,p,n);
+      if(all(light==vec3f(0))){continue;}
+      sum+=light*openShare(listedSamples(at+1u,entry>>25u,r.tiles,q,i,area),area);
     }
-  }
-  // Walk all chains in one loop. Pixels run in groups on a GPU, and a loop
-  // inside a loop would make each wait for the longest chain of every turn.
-  var g=0u;
-  var next=chains[0];
-  loop {
-    while(next==0u && g+1u<groups){g++;next=chains[g];}
-    if(next==0u){break;}
-    let at=((header.w+g*tables.w)>>2u)+next;
-    let entry=shadowData[at];
-    next=entry.x&0xfffffu;
-    if(((entry.y>>16u)&r.tiles)==r.tiles){continue;}
-    let i=g+groups*((entry.x>>20u)&31u);
-    let light=lampPower(i,p,n);
-    if(all(light==vec3f(0))){continue;}
-    sum+=light*openShare(listedSamples(at,entry,r.tiles,q,sources.items[i].sphere.xyz,area),area);
   }
   return sum;
 }
@@ -679,7 +651,7 @@ export class AnalyticShadows {
     // Storage bindings start at multiples of 64 words.
     const coverBase = runBase + runs.length
     const headBase = align(coverBase + covers.length, 64)
-    const listBase = align(headBase + 2 * turns * count, 64)
+    const listBase = align(headBase + turns * count, 64)
     const region = extent > 32 ? 2 ** 18 : 2 ** 15
     const words = new Uint32Array(headBase)
     const floats = new Float32Array(words.buffer)
@@ -719,7 +691,7 @@ export class AnalyticShadows {
     this.buffers = [data, this.lamps, this.work, this.next, this.tops, cellBuffer, pairs]
     this.bytes = this.buffers.reduce((sum, b) => sum + b.size, 0)
     const shapes = { buffer: data, size: 4 * align(lookupBase, 64) }
-    const heads = { buffer: data, offset: 4 * headBase, size: 8 * turns * count }
+    const heads = { buffer: data, offset: 4 * headBase, size: 4 * turns * count }
     const lists = { buffer: data, offset: 4 * listBase }
     this.groups = Array.from({ length: turns }, (_, g) => {
       const work = { buffer: this.work, offset: 256 * g, size: 48 }
