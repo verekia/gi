@@ -13,7 +13,7 @@ const cloud = process.env.CLOUD === '1'
 // BASELINE names another checkout of this repository to compare with.
 // REFERENCES names a folder that keeps path traced images between runs.
 const { BASELINE: baseline, REFERENCES: references } = process.env
-if (command === 'paired' && !existsSync(join(baseline ?? '', 'src/3d/render.js')))
+if (command === 'paired' && !(baseline && existsSync(join(baseline, 'src/3d/render.js'))))
   throw Error('Set BASELINE to another checkout of this repository')
 const cool = () =>
   !mac ||

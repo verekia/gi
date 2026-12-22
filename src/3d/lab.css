@@ -993,7 +993,8 @@
     .weakness {
       grid-column: span 6;
     }
-    .conditions {
+    .conditions,
+    .platform-note {
       margin: 0 8px 8px;
     }
     caption {
