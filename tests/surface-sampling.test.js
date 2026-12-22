@@ -4,6 +4,7 @@ import {
   buriedFaces,
   faceBounds,
   hiddenTexels,
+  hilbert,
   surfaceContacts,
   surfacePoints,
   writeCharts,
@@ -108,6 +109,14 @@ test('A moving suffix neither covers a face nor counts as covered', () => {
   assert.ok(buriedFaces(moving).every(v => v === 0))
   const hull = { ...scene, mesh: scene.mesh.slice(), motion: { start: 72 * 9 } }
   assert.deepEqual([...buriedFaces(hull).subarray(6, 12)], [1, 0, 0, 0, 0, 0])
+})
+
+test('The Hilbert curve visits every cell once, one step at a time', () => {
+  const path = []
+  for (let y = 0; y < 16; y++) for (let x = 0; x < 16; x++) path[hilbert(x, y, 4)] = [x, y]
+  assert.equal(path.filter(Boolean).length, 256)
+  for (let i = 1; i < 256; i++)
+    assert.equal(Math.abs(path[i][0] - path[i - 1][0]) + Math.abs(path[i][1] - path[i - 1][1]), 1)
 })
 
 test('Surface points skip only texels that no outside view can sample', () => {

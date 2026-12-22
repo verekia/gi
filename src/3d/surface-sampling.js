@@ -68,7 +68,15 @@ export const buriedFaces = scene => covers(scene).buried
 // of a buried face, and the part of any face that lies inside another box.
 // Stay one texel clear of an exposed area for the bilinear lookup, plus a
 // fixed distance for rounding at a silhouette.
+const hiddenCache = new WeakMap()
 export function hiddenTexels(scene, atlas, resolution = cacheResolution) {
+  if (!hiddenCache.has(scene.mesh)) hiddenCache.set(scene.mesh, new Map())
+  const saved = hiddenCache.get(scene.mesh)
+  const key = [resolution, atlas.width, atlas.height].join()
+  if (!saved.has(key)) saved.set(key, findHidden(scene, atlas, resolution))
+  return saved.get(key)
+}
+function findHidden(scene, atlas, resolution) {
   const { mesh, extent } = scene
   const { buried, boxes, buckets, bin, size, end } = covers(scene)
   const hidden = new Uint8Array(atlas.width * atlas.height)
@@ -260,8 +268,54 @@ export function writeContacts(data, mesh, boxes, extent) {
   return contacts.size
 }
 
+// Distance along a Hilbert curve that fills a square of 2^bits cells.
+// Points that are close on the curve are also close in the square.
+export function hilbert(x, y, bits) {
+  let distance = 0
+  for (let s = 1 << (bits - 1); s; s >>= 1) {
+    const right = Number((x & s) > 0),
+      top = Number((y & s) > 0)
+    distance += s * s * ((3 * right) ^ top)
+    x &= s - 1
+    y &= s - 1
+    if (top) continue
+    if (right) {
+      x = s - 1 - x
+      y = s - 1 - y
+    }
+    const swap = x
+    x = y
+    y = swap
+  }
+  return distance
+}
+
+let curve
+function hilbertTable() {
+  if (curve) return curve
+  curve = new Uint16Array(65536)
+  for (let y = 0; y < 256; y++) for (let x = 0; x < 256; x++) curve[x + 256 * y] = hilbert(x, y, 8)
+  return curve
+}
+
+// Indices in the order of their 24-bit keys. Two bucket passes take a third
+// of the time of a comparison sort.
+function sortedOrder(keys) {
+  let order = Uint32Array.from(keys, (_, i) => i)
+  for (const shift of [0, 12]) {
+    const ends = new Uint32Array(4097)
+    for (const key of keys) ends[((key >> shift) & 4095) + 1]++
+    for (let i = 1; i < 4097; i++) ends[i] += ends[i - 1]
+    const next = new Uint32Array(keys.length)
+    for (const i of order) next[ends[(keys[i] >> shift) & 4095]++] = i
+    order = next
+  }
+  return order
+}
+
 // Assign one work item to each texel in the surface cache. Neighbors in
-// the buffer face similar directions and use the same cluster light list.
+// the buffer face the same way, lie in the same slab and follow a curve
+// across it, so a workgroup reads few light lists and nearby shadow texels.
 // Records contain xyz (16 bits each), a signed normal (9 bits per axis,
 // biased by 255) and a 20-bit index back into the original surface atlas.
 export function surfacePoints(atlas, mesh, extent, data, hidden, halves = false) {
@@ -269,17 +323,21 @@ export function surfacePoints(atlas, mesh, extent, data, hidden, halves = false)
   const capacity = atlas.islands.reduce((sum, r) => sum + r.w * r.h, 0)
   const records = new Uint32Array(capacity * 3)
   const coords = new Uint16Array(records.buffer)
-  const bins = new Uint32Array((halves ? 14 : 7) * 4096)
-  const idx = new Uint16Array(capacity)
-  let count = 0
+  const keys = new Uint32Array(capacity)
+  const at = new Uint8Array(3)
+  const curve = hilbertTable()
+  let count = 0,
+    split = 0
   for (const island of atlas.islands) {
     const { i, x, y, w, h } = island
     const nx = mesh[i + 3],
       ny = mesh[i + 4],
       nz = mesh[i + 5]
-    let face = 6
+    let face = 6,
+      across = 0
     for (let axis = 0; axis < 3; axis++) {
       const component = mesh[i + 3 + axis]
+      if (Math.abs(component) > Math.abs(mesh[i + 3 + across])) across = axis
       if (Math.abs(component) === 1) face = axis * 2 + Number(component < 0)
     }
     const normal =
@@ -304,41 +362,32 @@ export function surfacePoints(atlas, mesh, extent, data, hidden, halves = false)
         const smooth = Math.max(0, Math.min(1, (1.5 - Math.abs(offset)) * 2))
         const scale = (smooth * smooth * (3 - 2 * smooth) * offset * extent) / cacheResolution
         const dot = data[da + 4] * nx + data[da + 5] * ny + data[da + 6] * nz
-        let key = face
         for (let d = 0; d < 3; d++) {
           const p =
             s * mesh[a + d] + t * mesh[b + d] + l * mesh[c + d] + scale * (data[da + 4 + d] - dot * mesh[i + 3 + d])
           coords[6 * count + d] = Math.max(0, Math.min(65535, Math.round((p * 65535) / extent)))
-          key = 16 * key + Math.max(0, Math.min(15, Math.floor((p * 16) / extent)))
+          at[d] = Math.max(0, Math.min(255, Math.floor((p * 256) / extent)))
         }
         coords[count * 6 + 3] = normal & 65535
         records[count * 3 + 2] = (x + k + (y + j) * atlas.width) | ((normal >>> 16) << 20)
         // Every other texel of a chart goes to the second half.
-        if (halves && (j + k) & 1) key += 7 * 4096
-        idx[count] = key
-        bins[key]++
-        count++
+        const half = halves ? (j + k) & 1 : 0
+        const slab = 16 * (8 * half + face) + (at[across] >> 4)
+        keys[count++] = (slab << 16) | curve[at[(across + 1) % 3] + 256 * at[(across + 2) % 3]]
+        if (!half) split++
       }
   }
-  // Counting sort by orientation and light cluster. The second half starts
-  // on a new workgroup, where a storage binding can start as well.
-  let offset = 0,
-    split = 0
-  for (let j = 0; j < bins.length; j++) {
-    if (j === 7 * 4096) {
-      split = offset
-      offset = Math.ceil(offset / 64) * 64
-    }
-    const n = bins[j]
-    bins[j] = offset
-    offset += n
-  }
-  const out = new Uint32Array(offset * 3)
+  // The second half starts on a new workgroup, where a storage binding can
+  // start as well.
+  const order = sortedOrder(keys.subarray(0, count))
+  const gap = halves ? -split & 63 : 0
+  const out = new Uint32Array((count + gap) * 3)
   for (let j = 0; j < count; j++) {
-    const target = bins[idx[j]]++ * 3
-    for (let d = 0; d < 3; d++) out[target + d] = records[3 * j + d]
+    const record = 3 * order[j],
+      target = 3 * (j < split ? j : j + gap)
+    for (let d = 0; d < 3; d++) out[target + d] = records[record + d]
   }
   // Fill the gap with copies of a point. Lighting one twice is harmless.
-  for (let j = split; halves && split && j % 64; j++) out.copyWithin(3 * j, 3 * split - 3, 3 * split)
+  for (let j = split; split && j < split + gap; j++) out.copyWithin(3 * j, 3 * split - 3, 3 * split)
   return halves ? { points: out, second: Math.ceil(split / 64) } : out
 }
