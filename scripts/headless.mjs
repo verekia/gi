@@ -4,6 +4,9 @@ import { execFileSync } from 'node:child_process'
 
 const [command = 'smoke', option, rotation = '0'] = process.argv.slice(2)
 const mac = process.platform === 'darwin'
+// CLOUD=1 runs on SwiftShader, for machines without a GPU. Its timings only
+// compare work between shaders on that CPU, so they never mix with GPU results.
+const cloud = process.env.CLOUD === '1'
 const cool = () =>
   !mac ||
   execFileSync(
@@ -14,12 +17,21 @@ const cool = () =>
 if (!cool()) throw Error('Mac thermal state is above nominal. Wait before measuring.')
 
 const { chromium } = await import(process.env.PLAYWRIGHT_CORE ?? 'playwright-core')
-const browser = await chromium.launch({
-  channel: 'chrome',
-  headless: true,
-  chromiumSandbox: true,
-  args: ['--enable-gpu'],
-})
+// The compositor needs the same Vulkan driver. Without it, copying a WebGPU
+// canvas returns transparent black instead of an error.
+const software = [
+  '--enable-unsafe-webgpu',
+  '--use-webgpu-adapter=swiftshader',
+  '--enable-features=Vulkan',
+  '--use-vulkan=swiftshader',
+  '--use-angle=swiftshader',
+  '--disable-vulkan-surface',
+]
+const browser = await chromium.launch(
+  cloud
+    ? { headless: true, args: software }
+    : { channel: 'chrome', headless: true, chromiumSandbox: true, args: ['--enable-gpu'] },
+)
 let interrupted = false
 const guard = setInterval(() => {
   if (!cool()) {
@@ -57,17 +69,40 @@ try {
     return { vendor, architecture, isFallbackAdapter, timestamps: adapter.features.has('timestamp-query') }
   })
   console.log({ chrome: browser.version(), ...gpu })
-  if (
+  if (cloud) {
+    if (gpu.architecture !== 'swiftshader') throw Error('Expected SwiftShader in cloud mode')
+  } else if (
     gpu.isFallbackAdapter !== false ||
     /swiftshader|llvmpipe/i.test(gpu.architecture) ||
     (mac && gpu.vendor !== 'apple' && !gpu.architecture.startsWith('metal'))
   )
     throw Error('Cannot verify a hardware GPU')
+  const readback = await page.evaluate(async () => {
+    const device = await (await navigator.gpu.requestAdapter()).requestDevice()
+    const canvas = document.createElement('canvas')
+    canvas.width = canvas.height = 4
+    const context = canvas.getContext('webgpu')
+    context.configure({ device, format: navigator.gpu.getPreferredCanvasFormat(), alphaMode: 'opaque' })
+    const encoder = device.createCommandEncoder()
+    const view = context.getCurrentTexture().createView()
+    encoder
+      .beginRenderPass({ colorAttachments: [{ view, loadOp: 'clear', storeOp: 'store', clearValue: [1, 0.5, 0, 1] }] })
+      .end()
+    device.queue.submit([encoder.finish()])
+    const copy = new OffscreenCanvas(4, 4).getContext('2d')
+    copy.drawImage(canvas, 0, 0)
+    device.destroy()
+    return Array.from(copy.getImageData(0, 0, 1, 1).data)
+  })
+  if (readback[0] !== 255 || Math.abs(readback[1] - 128) > 1 || readback[2] || readback[3] !== 255)
+    throw Error('Canvas readback is broken: ' + readback)
   if (['timing', 'gi', 'lamps', 'shadow-timing', 'profile', 'sustained'].includes(command) && !gpu.timestamps)
     throw Error('GPU timestamps unavailable')
   if (command === 'smoke') {
     await page.goto('http://127.0.0.1/tests/gpu.html')
-    await page.waitForFunction(() => /FAIL|Done/.test(document.querySelector('#log').textContent))
+    await page.waitForFunction(() => /FAIL|Done/.test(document.querySelector('#log').textContent), null, {
+      timeout: cloud ? 1200000 : 30000,
+    })
     const log = await page.locator('#log').textContent()
     if (!log.includes('PASS 3D GPU validation') || log.includes('FAIL')) throw Error(log.slice(-1000))
     console.log(log.match(/PASS /g).length, 'GPU checks passed')
