@@ -572,7 +572,17 @@ The parts are well known: shaft culling, shadow volumes and coverage masks. We h
 
 Against the [path-traced shadow edges](#direct-shadow-fidelity) it averages 98.0 over the 12 views, and Mesh maps 90.3. In the Citadel with 128 moving lamps, building the lists takes 0.39 ms and the full frame 3.24 ms. Mesh maps takes 3.11 ms and Shared grid 2.1 ms. Lighting data uses 27.1 MiB of GPU memory, 52.1 MiB with Mesh maps and 33.2 MiB with Shared grid.
 
-The same change stopped using `discard` for lamps that are off. It kept the GPU from rejecting hidden surfaces before shading them. Frames before and after, in milliseconds: Mesh maps 3.24 → 3.11, Ranked maps 2.42 → 2.33, Shared grid 2.2 → 2.1, Clearance shadows 2.2 → 2.13, Unshadowed 1.7 → 1.57. The timer steps by about 0.066 ms. The GI table predates this change.
+Those times are for the distant view. The cost grows with the number of pixels the level covers, so close views are slower. Median frames in the three Citadel fidelity views, in milliseconds, at 1280 × 720:
+
+| View     | Analytic shadows | Mesh maps | Shared grid |
+| -------- | ---------------: | --------: | ----------: |
+| Stairs   |             4.52 |      3.21 |        2.20 |
+| Terraces |             4.10 |      3.15 |        2.16 |
+| Arches   |             4.03 |      3.15 |        2.10 |
+
+A pixel in these views tests about three solids, and few of those tests land on a shadow edge. We tried to use that and kept none of it. Lists with 8 × 8 tiles cost 0.2 ms more to build and made frames slower both far away and up close. A single loop over all lamps added about 1 ms. Skipping more tests for lamps level with a pixel, and storing less per lamp, gave no gain.
+
+The same change stopped using `discard` for lamps that are off. It kept the GPU from rejecting hidden surfaces before shading them. Frames before and after, in milliseconds: Mesh maps 3.24 → 3.11, Ranked maps 2.42 → 2.33, Shared grid 2.2 → 2.1, Clearance shadows 2.2 → 2.13, Unshadowed 1.7 → 1.57. The timer steps by about 0.066 ms.
 
 **Limits.** Moving geometry and imported models have no solids. Setup sorts the faces on the CPU, which adds about 60 ms in the Citadel. Shadows are hard because the lamps are points.
 

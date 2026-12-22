@@ -93,24 +93,24 @@ export const giMethods = [
 // Citadel, Game, shared grid, 128 lamps. Each row uses the same direct pass.
 // Ranges cover four run medians, rotating the starting solver each time.
 export const citadelBenchmarks = {
-  sweep: { gi: 0.98, giRange: [0.92, 1.05], ms: 2.23, range: [2.16, 2.29], ram: 12.78, vram: 33.17 },
-  cones: { gi: 0.26, giRange: [0.26, 0.26], ms: 1.51, range: [1.51, 1.57], ram: 12.78, vram: 28.95 },
-  sh: { gi: 0.16, giRange: [0.13, 0.2], ms: 1.38, range: [1.38, 1.38], ram: 12.78, vram: 26.69 },
+  sweep: { gi: 0.92, giRange: [0.92, 0.98], ms: 2.06, range: [2.03, 2.1], ram: 12.78, vram: 33.17 },
+  cones: { gi: 0.26, giRange: [0.2, 0.26], ms: 1.38, range: [1.38, 1.38], ram: 12.78, vram: 28.95 },
+  sh: { gi: 0.13, giRange: [0.13, 0.2], ms: 1.25, range: [1.25, 1.31], ram: 12.78, vram: 26.69 },
   apv: {
     gi: null,
     giRange: undefined,
-    ms: 0.52,
-    range: [0.52, 0.52],
+    ms: 0.46,
+    range: [0.46, 0.46],
     ram: 12.78,
     vram: 23.37,
-    firstFrame: 1.47,
+    firstFrame: 1.41,
     download: 159276,
   },
-  links: { gi: 0.13, giRange: [0.13, 0.13], ms: 1.38, range: [1.38, 1.51], ram: 12.78, vram: 29.3 },
-  image: { gi: 0.79, giRange: [0.79, 0.98], ms: 1.97, range: [1.97, 2.23], ram: 6.8, vram: 24.45 },
-  surface: { gi: 0.13, giRange: [0.13, 0.13], ms: 1.31, range: [1.31, 1.38], ram: 12.78, vram: 28.45 },
-  compact: { gi: 0.13, giRange: [0.13, 0.13], ms: 1.31, range: [1.31, 1.38], ram: 12.78, vram: 28.45 },
-  patches: { gi: 0.39, giRange: [0.39, 0.39], ms: 1.7, range: [1.7, 1.7], ram: 12.78, vram: 33.28 },
+  links: { gi: 0.13, giRange: [0.13, 0.2], ms: 1.25, range: [1.25, 1.25], ram: 12.78, vram: 29.3 },
+  image: { gi: 0.79, giRange: [0.79, 0.79], ms: 1.84, range: [1.77, 1.84], ram: 6.8, vram: 24.45 },
+  surface: { gi: 0.13, giRange: [0.13, 0.13], ms: 1.25, range: [1.25, 1.25], ram: 12.78, vram: 28.45 },
+  compact: { gi: 0.13, giRange: [0.13, 0.13], ms: 1.25, range: [1.18, 1.25], ram: 12.78, vram: 28.45 },
+  patches: { gi: 0.39, giRange: [0.39, 0.39], ms: 1.57, range: [1.57, 1.57], ram: 12.78, vram: 33.28 },
 } as const
 
 // Sweep RC for timing. Direct-only RGB SSIM with bounce disabled.
@@ -161,7 +161,7 @@ export const lampBenchmarks = [
     name: lampNames.analytic,
     novelty: 'Potentially novel',
     description:
-      'Tests each pixel against the exact boxes and cones of a procedural level. The tests run while drawing, so compare full frames.',
+      'Tests each pixel against the exact boxes and cones of a procedural level. Most of the cost is in drawing: full frames take about as long as Mesh maps from afar and a third longer up close.',
     lamps: 0.39,
     lampRange: [0.39, 0.46],
     ms: 3.24,
