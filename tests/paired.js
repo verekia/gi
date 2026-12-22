@@ -1,9 +1,9 @@
 import { median, medianInterval } from './statistics.js'
 
-// Compare two source trees, or measure one, a frame at a time. Submitting a
-// frame and waiting for it keeps passes from overlapping, so a stage never
-// absorbs work queued by its neighbors. This suits a software adapter, where
-// every pass shares the same CPU cores.
+// Compare two source trees in one page. pairedTiming submits a frame and waits
+// for it, so passes never overlap. This suits a software adapter, where every
+// pass shares the same CPU cores. blockTiming queues frames back to back, which
+// keeps a GPU at full speed.
 export async function loadTree(root = '') {
   const load = file => import(root + file)
   const names = ['render', 'volume', 'lights', 'lighting', 'frame-timing', 'lamps', 'apv', 'routes']
@@ -41,7 +41,6 @@ export async function openMethod(session, method) {
     if (!response.ok) throw Error('Missing APV file')
     const raw = await new Response(response.body.pipeThrough(new DecompressionStream('gzip'))).arrayBuffer()
     preset = tree.decodeAPV(raw, tree.lampKey(name, lights))
-    session.downloadBytes = Number(response.headers.get('content-length')) || undefined
   }
   renderer.shadows?.dispose()
   renderer.shadows = null
@@ -60,6 +59,115 @@ export function moveRoomLamps(lights, origins, time) {
   })
 }
 
+const stages = ['gi', 'lampTotal', 'draw', 'frame']
+const cityShot = [0.32, 0.55, 158, [48, 17, 48]]
+
+function encodeFrame(session, volume, method, encoder, { time, shot, light, draw, dt }, timing) {
+  const { tree, renderer, canvas, lights, origins, name } = session
+  const city = name === 'citadel'
+  const view = tree.camera(shot[0] + time * 0.15, shot[1], shot[2], canvas.width / canvas.height, shot[3])
+  if (!volume.baked) (city ? tree.moveLanterns : moveRoomLamps)(lights, origins, time)
+  if (light) tree.encodeLighting(renderer, encoder, volume, lights, view, true, dt, timing)
+  const image = method.solver === 'image' ? { bounce: true, contacts: false, limit: 512 } : null
+  if (draw) renderer.encode(encoder, view, lights, [32, city ? 0.44 : 1, 0, 0.34], false, true, 0, image, timing)
+}
+
+async function timingDevice() {
+  const adapter = await navigator.gpu.requestAdapter({ powerPreference: 'high-performance' })
+  if (!adapter?.features.has('timestamp-query')) throw Error('GPU timestamps unavailable')
+  return adapter.requestDevice({ requiredFeatures: ['timestamp-query'] })
+}
+
+function summarize(session, root, { level, volume, setupMs }) {
+  const { tree, renderer, emit } = session
+  return { root, setupMs, ...tree.lightingMemory(level, volume, renderer, emit) }
+}
+
+// Measure short blocks of frames, alternating between the trees. Each block
+// gives one median per stage. Report the median of the ratios between
+// neighboring blocks, so a change in clock speed affects both sides.
+export async function blockTiming(
+  roots,
+  methods,
+  { blocks = 12, frames = 12, warmup = 4, width = 1280, name = 'citadel', shot = cityShot } = {},
+) {
+  const device = await timingDevice()
+  const trees = await Promise.all(roots.map(loadTree))
+  const { FrameTiming, queriesPerFrame } = trees[0]
+  const count = frames * queriesPerFrame
+  const querySet = device.createQuerySet({ type: 'timestamp', count })
+  const resolve = device.createBuffer({
+    size: 8 * count,
+    usage: GPUBufferUsage.QUERY_RESOLVE | GPUBufferUsage.COPY_SRC,
+  })
+  const copy = device.createBuffer({ size: 8 * count, usage: GPUBufferUsage.COPY_DST | GPUBufferUsage.MAP_READ })
+  const sessions = []
+  try {
+    for (const tree of trees) sessions.push(await openSession(tree, device, methods, { name, width }))
+    const block = async (session, volume, method, initial) => {
+      const timings = []
+      for (let i = -warmup; i < frames; i++) {
+        const encoder = device.createCommandEncoder()
+        const timing = i < 0 ? undefined : new FrameTiming(querySet, i)
+        if (timing) timings.push(timing)
+        const first = initial && i === -warmup
+        const light = first || !volume.baked
+        const dt = first || volume.baked ? 0 : 1000 / 60
+        encodeFrame(session, volume, method, encoder, { time: i / 30, shot, light, draw: true, dt }, timing)
+        if (i === frames - 1) {
+          encoder.resolveQuerySet(querySet, 0, count, resolve, 0)
+          encoder.copyBufferToBuffer(resolve, 0, copy, 0, 8 * count)
+        }
+        device.queue.submit([encoder.finish()])
+      }
+      await copy.mapAsync(GPUMapMode.READ)
+      const stamps = new BigUint64Array(copy.getMappedRange())
+      const rows = timings.map(timing => timing.read(stamps))
+      copy.unmap()
+      return Object.fromEntries(
+        stages.map(key => {
+          const values = rows.map(row => row[key]).filter(ms => ms !== null)
+          return [key, values.length ? median(values) : null]
+        }),
+      )
+    }
+    const results = []
+    for (const method of methods) {
+      const opened = []
+      for (const session of sessions) opened.push(await openMethod(session, method))
+      const rows = sessions.map(() => [])
+      // The first round compiles, fills caches and is not counted.
+      for (let i = -1; i < blocks; i++) {
+        const order = [...sessions.keys()]
+        if (i & 1) order.reverse()
+        for (const s of order) {
+          const row = await block(sessions[s], opened[s].volume, method, i < 0)
+          if (i >= 0) rows[s].push(row)
+        }
+      }
+      const cached = key => rows.some(list => list[0][key] === null)
+      results.push({
+        ...method,
+        trees: sessions.map((session, s) => ({
+          ...summarize(session, roots[s], opened[s]),
+          ...Object.fromEntries(stages.map(key => [key, cached(key) ? null : median(rows[s].map(row => row[key]))])),
+        })),
+        ratio: Object.fromEntries(
+          stages.map(key => [
+            key,
+            cached(key) ? null : medianInterval(rows[0].map((row, i) => row[key] / rows[1][i][key])),
+          ]),
+        ),
+      })
+      for (const { volume } of opened) volume.dispose()
+    }
+    return results
+  } finally {
+    for (const { canvas } of sessions) canvas.remove()
+    device.destroy()
+  }
+}
+
 // roots: ['', '/base'] compares the working tree with a baseline checkout.
 // Each step renders the same frame with every tree, alternating which goes
 // first. Report the median of the per-frame ratios, so slow drift cancels.
@@ -68,18 +176,9 @@ export function moveRoomLamps(lights, origins, time) {
 export async function pairedTiming(
   roots = [''],
   methods = [{ solver: 'sweep' }],
-  {
-    samples = 24,
-    warmup = 2,
-    drawEvery = 6,
-    width = 1280,
-    name = 'citadel',
-    shot = [0.32, 0.55, 158, [48, 17, 48]],
-  } = {},
+  { samples = 24, warmup = 2, drawEvery = 6, width = 1280, name = 'citadel', shot = cityShot } = {},
 ) {
-  const adapter = await navigator.gpu.requestAdapter({ powerPreference: 'high-performance' })
-  if (!adapter?.features.has('timestamp-query')) throw Error('GPU timestamps unavailable')
-  const device = await adapter.requestDevice({ requiredFeatures: ['timestamp-query'] })
+  const device = await timingDevice()
   const trees = await Promise.all(roots.map(loadTree))
   const { FrameTiming, queriesPerFrame } = trees[0]
   const size = 8 * queriesPerFrame
@@ -90,17 +189,11 @@ export async function pairedTiming(
   try {
     for (const tree of trees) sessions.push(await openSession(tree, device, methods, { name, width }))
     const frame = async (session, volume, method, i, initial, draw) => {
-      const { tree, renderer, canvas, lights, origins } = session
-      const time = i / 30
-      const view = tree.camera(shot[0] + time * 0.15, shot[1], shot[2], canvas.width / canvas.height, shot[3])
-      if (!volume.baked) (name === 'citadel' ? tree.moveLanterns : moveRoomLamps)(lights, origins, time)
       const encoder = device.createCommandEncoder()
       const timing = new FrameTiming(querySet, 0)
-      if (initial || !volume.baked)
-        tree.encodeLighting(renderer, encoder, volume, lights, view, true, volume.baked ? 0 : 1000 / 60, timing)
-      const image = method.solver === 'image' ? { bounce: true, contacts: false, limit: 512 } : null
-      const settings = [32, name === 'citadel' ? 0.44 : 1, 0, 0.34]
-      if (draw) renderer.encode(encoder, view, lights, settings, false, true, 0, image, timing)
+      const light = initial || !volume.baked
+      const dt = volume.baked ? 0 : 1000 / 60
+      encodeFrame(session, volume, method, encoder, { time: i / 30, shot, light, draw, dt }, timing)
       if (!timing.stages.length) throw Error('This frame has no work to time')
       encoder.resolveQuerySet(querySet, 0, queriesPerFrame, resolve, 0)
       encoder.copyBufferToBuffer(resolve, 0, copy, 0, size)
@@ -129,7 +222,6 @@ export async function pairedTiming(
           if (i >= 0) frames[s].push(row)
         }
       }
-      const stages = ['gi', 'lampTotal', 'draw', 'frame']
       const usable = (row, key) => row[key] !== null && (key !== 'frame' || row.drawn)
       const stage = (s, key) => {
         const values = frames[s].filter(row => usable(row, key)).map(row => row[key])
@@ -138,11 +230,9 @@ export async function pairedTiming(
       rows.push({
         ...method,
         trees: sessions.map((session, s) => ({
-          root: roots[s],
+          ...summarize(session, roots[s], opened[s]),
           ...Object.fromEntries(stages.map(key => [key, stage(s, key)])),
           first: first[s].frame,
-          setupMs: opened[s].setupMs,
-          ...session.tree.lightingMemory(opened[s].level, opened[s].volume, session.renderer, session.emit),
         })),
         // Ratio of the first tree to the second, frame by frame.
         ratio:

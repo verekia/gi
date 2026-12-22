@@ -77,6 +77,13 @@ node scripts/headless.mjs shadows wells
 node scripts/headless.mjs shadow-timing arcade/pillar 2
 ```
 
+To time the current code against another checkout, set `BASELINE` to its folder. `SCENE` picks `room`, `arcade` or `wells` instead of the Citadel. An optional last number sets the number of blocks.
+
+```sh
+git worktree add /tmp/before <commit>
+BASELINE=/tmp/before node scripts/headless.mjs paired sweep,cones,sweep/mesh,sweep/analytic
+```
+
 See the [performance audit](src/3d/performance.md) for renderer timings and profiling instructions. See the [research notes](src/3d/README.md#faster-relighting-and-better-ray-coverage) for the paired measurements and experimental tradeoffs.
 
 ### Machines without a GPU
@@ -90,7 +97,7 @@ git worktree add /tmp/before <commit>
 CLOUD=1 BASELINE=/tmp/before node scripts/headless.mjs paired sweep,cones,sweep/mesh,sweep/analytic
 ```
 
-- `paired` times the current code against another checkout. It renders the same frame with both, one after the other, and reports the ratio with an interval of about 95%. An optional last number sets the frame count.
+- `paired` renders the same frame with both checkouts, one after the other, and reports the ratio with an interval of about 95%. An optional last number sets the frame count.
 - `REFERENCES` keeps path-traced images in a folder, so later runs with the same scene and camera skip the slowest step.
 - `lighting` and `shadows` accept a number of samples per pixel after the view.
 

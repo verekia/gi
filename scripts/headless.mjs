@@ -12,6 +12,7 @@ const mac = process.platform === 'darwin'
 const cloud = process.env.CLOUD === '1'
 // BASELINE names another checkout of this repository to compare with.
 // REFERENCES names a folder that keeps path traced images between runs.
+// SCENE picks room, arcade or wells for a paired run on a GPU.
 const { BASELINE: baseline, REFERENCES: references } = process.env
 if (command === 'paired' && !(baseline && existsSync(join(baseline, 'src/3d/render.js'))))
   throw Error('Set BASELINE to another checkout of this repository')
@@ -35,11 +36,13 @@ const software = [
   '--use-angle=swiftshader',
   '--disable-vulkan-surface',
 ]
+// Chrome rounds GPU timestamps to 0.066 ms, longer than some whole GI stages.
+const hardware = ['--enable-gpu', '--disable-dawn-features=timestamp_quantization']
 const launch = () =>
   chromium.launch(
     cloud
       ? { headless: true, args: software }
-      : { channel: 'chrome', headless: true, chromiumSandbox: true, args: ['--enable-gpu'] },
+      : { channel: 'chrome', headless: true, chromiumSandbox: true, args: hardware },
   )
 const browser = await launch()
 const extra = []
@@ -155,7 +158,7 @@ try {
     console.log(passed, 'GPU checks passed')
   } else {
     const result = await page.evaluate(
-      async ({ job, arg, offset, referencePauseMs, keep }) => {
+      async ({ job, arg, offset, referencePauseMs, keep, software, scene }) => {
         globalThis.referencePauseMs = referencePauseMs
         if (keep)
           globalThis.referenceStore = {
@@ -167,12 +170,15 @@ try {
           }
         const samples = Number(offset) || undefined
         if (job === 'paired') {
-          const { pairedTiming } = await import('./paired.js')
+          const { blockTiming, pairedTiming } = await import('./paired.js')
           const methods = (arg ?? 'sweep').split(',').map(id => {
             const [solver, visibility] = id.split('/')
             return { solver, ...(visibility && { visibility, budget: 64 }) }
           })
-          return pairedTiming(['', '/base'], methods, { samples: samples ?? 12, drawEvery: 3 })
+          const roots = ['', '/base']
+          if (software) return pairedTiming(roots, methods, { samples: samples ?? 12, drawEvery: 3 })
+          const shot = scene === 'citadel' ? undefined : [0.35, 0.52, 49]
+          return blockTiming(roots, methods, { blocks: samples, name: scene, shot })
         }
         if (['imported', 'imported-shadows'].includes(job) && ['sponza', 'bistro'].includes(arg)) {
           const tests = await import('./imported.js')
@@ -242,6 +248,8 @@ try {
         offset: rotation,
         referencePauseMs: Number(process.env.REFERENCE_PAUSE_MS ?? 0),
         keep: !!references,
+        software: cloud,
+        scene: process.env.SCENE ?? 'citadel',
       },
     )
     console.log(JSON.stringify(result))
