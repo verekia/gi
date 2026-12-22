@@ -436,11 +436,12 @@ export function SolverComparison() {
           <span data-cost="high">High</span>
         </span>
       </div>
-      <p className="platform-note">
-        {cloud
-          ? 'Measured without a GPU: four CPU cores do all of the drawing. Compare methods with each other. These times don’t predict a real GPU.'
-          : 'Measured before the latest optimizations. Cloud has numbers for the current code.'}
-      </p>
+      {cloud && (
+        <p className="platform-note">
+          Measured without a GPU, on slightly older code. Four CPU cores do all of the drawing. Compare methods with
+          each other. These times don’t predict a real GPU.
+        </p>
+      )}
       <h3 id="gi-comparison">Global illumination</h3>
       <p className="feature-key">
         <strong>Fidelity</strong> compares three still Citadel views with path tracing. Higher is closer. Treat a
@@ -557,8 +558,7 @@ export function SolverComparison() {
         <p>
           A green check means supported, a red X means unsupported and a gray slash means the column does not apply.
           Offscreen bounce means a surface can reflect light even when the camera cannot see it. Baked APV stores bounce
-          for fixed lamps.{' '}
-          {!cloud && 'The Mac numbers for Image sweep use its older bounce, which came only from surfaces on screen.'}
+          for fixed lamps.
         </p>
         <p>
           GI time includes building the light field or rasterizing Image sweep receivers. Lamp time includes any
@@ -584,7 +584,7 @@ export function SolverComparison() {
         <p>
           {cloud
             ? 'Headless Chrome 159 with the SwiftShader software renderer on a four-core cloud machine. Each run measured 12 lighting updates and four drawn frames after two warmups. Image sweep, Surface Patches and Baked APV measured four of each. We waited for each frame before starting the next. We rotated the order across three runs and show the median of the run medians.'
-            : 'Headless Chrome 159 on Apple M3. Each run measured 13 GPU frames after six warmups, from the first GPU pass through tone mapping. We rotated the order across four runs per table and show the median of the run medians.'}{' '}
+            : 'Headless Chrome 159 on Apple M3. Each run measured 13 GPU frames after six warmups, from the first GPU pass through tone mapping. We rotated the order across four runs for GI and six for lamps, and show the median of the run medians.'}{' '}
           Hover over or tap a timing for its range and full frame time. The camera moved in every test. Lamps moved in
           every test except APV. CPU setup and display time are excluded.
         </p>

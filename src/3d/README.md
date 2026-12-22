@@ -225,7 +225,7 @@ The **Bloom** selector offers Off, Fast and Smooth. Fast combines four downsampl
 
 In separate four-second 1920 × 1080 Chrome runs on the M3 with 256 animated lights, camera motion, 32³ Sweep Quality, SSAO and bounce, both Fast and Smooth averaged 59.8 completed frames/s. The 95th percentile from submission to completion was 14.4 ms with Fast and 14.9 ms with Smooth. These are measurements of the whole frame and include timing variation.
 
-**Active cells.** A surface blends the eight cells in front of it, so most of the grid is never shown. [We list the cells](active-cells.js) that a surface can read, and Sweep RC, Voxel cones, Live SH probes, Baked APV and Surface links gather light for those alone. The bounce pass covers only solid cells next to open air. Light still travels through the whole grid.
+**Active cells.** A surface blends the eight cells in front of it, so most of the grid is never shown. [We list the cells](active-cells.js) that a surface or the walking character can read, and Sweep RC, Voxel cones, Live SH probes, Baked APV and Surface links gather light for those alone. The bounce pass covers only solid cells next to open air. Light still travels through the whole grid.
 
 ## Choosing a game budget
 
@@ -359,15 +359,15 @@ The GI table reports **still-image fidelity** for three Citadel views. We keep t
 
 | Method          | Stairs | Terraces | Arches | Fidelity |
 | --------------- | -----: | -------: | -----: | -------: |
-| Sweep RC        |  87.68 |    86.76 |  83.53 |       86 |
-| Voxel cones     |  87.47 |    86.16 |  82.92 |       86 |
-| Live SH probes  |  88.25 |    87.57 |  83.52 |       86 |
-| Baked APV       |  88.31 |    87.79 |  83.78 |       87 |
-| Surface links   |  88.15 |    87.41 |  84.24 |       87 |
-| Image sweep     |  85.44 |    85.63 |  81.53 |       84 |
-| Surface cache   |  88.19 |    87.56 |  84.80 |       87 |
-| Compact GI      |  88.25 |    87.72 |  85.36 |       87 |
-| Surface Patches |  86.17 |    84.85 |  80.88 |       84 |
+| Sweep RC        |  88.30 |    86.06 |  83.86 |       86 |
+| Voxel cones     |  88.10 |    85.49 |  83.35 |       86 |
+| Live SH probes  |  88.85 |    86.87 |  83.69 |       86 |
+| Baked APV       |  88.90 |    87.02 |  83.90 |       87 |
+| Surface links   |  89.03 |    86.68 |  84.43 |       87 |
+| Image sweep     |  88.26 |    86.11 |  83.66 |       86 |
+| Surface cache   |  88.74 |    86.76 |  85.10 |       87 |
+| Compact GI      |  88.78 |    87.02 |  85.66 |       87 |
+| Surface Patches |  88.36 |    86.14 |  83.84 |       86 |
 
 Each entry is 100 times the [structural similarity index](https://ece.uwaterloo.ca/~z70wang/publications/ssim.pdf) averaged over the three displayed RGB channels. [The implementation](../../tests/ssim.js) uses all complete 11 × 11 Gaussian windows with σ = 1.5, K1 = 0.01 and K2 = 0.03 after tone mapping. We average the three views equally and round to the nearest point. Identical images score 100. The score describes similarity, so 80 points does not mean that 80% of the light is physically correct.
 
@@ -382,7 +382,7 @@ console.table(await fidelityView('stairs'))
 
 ### Light leaks, bounce error and flicker
 
-Open **Methods → Light leaks, bounce error and flicker**. With Shared grid held fixed, every method scored 18.30 on the direct light leak test. The table compares bounce error and flicker separately. Surface Patches measured 16.93 for bounce error, 1.52 for lamp flicker and 8.62 for camera flicker. The eight-frame motion tests include initial convergence.
+Open **Methods → Light leaks, bounce error and flicker**. With Shared grid held fixed, every method scored 17.8 on the direct light leak test. The table compares bounce error and flicker separately. Surface Patches measured 12.9 for bounce error, 1.50 for lamp flicker and 8.00 for camera flicker. The eight-frame motion tests include initial convergence.
 
 **Historical comparison.** The first four metrics are errors in displayed RGB levels out of 255. Lower is better within a column. The last column uses the higher-is-better fidelity test above. These are paired results before and after the range, shadow and reconstruction changes, with [009bcf3](https://github.com/verekia/gi/commit/009bcf3) as the baseline.
 
@@ -502,7 +502,7 @@ console.table(await benchmarkHybrid(128, 13, 1280, 48, methods))
 
 ## Comparing methods
 
-Open **Methods** to change either GI or direct lamp lighting independently. Switch between **Mac** and **Cloud** to see the numbers from an Apple M3 or from a cloud machine without a GPU. Each has its own [set of results](benchmarks.ts). The Mac numbers predate the [cloud optimization pass](performance.md#cloud-measurements), and so do the tables on this page unless they say otherwise. The [GI table](SolverComparison.tsx) fixes lamp shadows at Shared grid (192³). The lamp table fixes GI at Sweep RC for timing. Each table benchmarks its own frames, so the same combination can have slightly different medians. Ranked maps uses a budget of 64 lamps sorted by power. Clicking a row keeps your current settings for the other controls.
+Open **Methods** to change either GI or direct lamp lighting independently. Switch between **Mac** and **Cloud** to see the numbers from an Apple M3 or from a cloud machine without a GPU. Each has its own [set of results](benchmarks.ts). The Mac numbers cover the current code. The Cloud numbers predate a few [changes made on the M3](performance.md#what-the-gpu-changed), and older tables on this page name their baseline. The [GI table](SolverComparison.tsx) fixes lamp shadows at Shared grid (192³). The lamp table fixes GI at Sweep RC for timing. Each table benchmarks its own frames, so the same combination can have slightly different medians. Ranked maps uses a budget of 64 lamps sorted by power. Clicking a row keeps your current settings for the other controls.
 
 The performance test uses the Citadel with 128 lamps, 1280 × 720, Game, 32³, one bounce, Smooth bloom, AO off and sunlight off. Image sweep uses a 512 × 288 bounce image. Surface cache refreshes every frame. With Shared grid and Clearance shadows, each frame lights every other texel of the direct cache. The camera moves in every test. Lamps move except with Baked APV, where lighting is reused after the first frame.
 
@@ -513,20 +513,20 @@ The performance test uses the Citadel with 128 lamps, 1280 × 720, Game, 32³, o
 
 [Frame timing](frame-timing.js) merges overlapping intervals within a stage. Each update median skips cache hits and keeps measured zeros. A null result means there was no pass in that category. The benchmark reports first-frame costs separately. The comparison tables use the full timestamp envelope even when GPU passes finish out of submission order.
 
-We use WebGPU pass timestamps in headless Chrome 159 on Apple M3 with the Metal adapter. Categories can overlap each other and drawing, so adding them does not give the frame time. Each column reports its own median across four run medians. Each run uses six warmup frames and 13 timed frames. Hover over, focus or tap a GI or lamp timing to see the full frame time and ranges for both measurements. Allow for timestamp precision (about 0.066 ms here) and changes in GPU load. Older tables used different lamp settings and timing conditions.
+We use WebGPU pass timestamps in headless Chrome 159 on Apple M3 with the Metal adapter. Categories can overlap each other and drawing, so adding them does not give the frame time. Each column reports its own median across the run medians, four for GI and six for lamps. Each run uses six warmup frames and 13 timed frames. Hover over, focus or tap a GI or lamp timing to see the full frame time and ranges for both measurements. Allow for changes in GPU load. The benchmark turns off Chrome’s timestamp rounding. Older tables used different lamp settings and timing conditions, and steps of about 0.066 ms.
 
 #### Direct shadow fidelity
 
 The lamp table compares each method with path-traced direct light. The cameras and lamps stay fixed. Bounce, sunlight, ambient lighting, bloom, fog and extra AO are off. Each of the 12 views contributes equally. You can pick one scene or camera to see its scores. The picker leaves GI scores and GPU timings on the original Citadel workload.
 
-**Shadow edges** scores small patches around the reference shadow boundaries. **Whole view** includes all complete patches. On the Stone arcade pillar, Mesh maps and Shared grid score 96.8 and 92.0 across the image. Around the shadows they score 88.9 and 59.3. The smooth floor takes up enough of the frame to dilute the error along the outline.
+**Shadow edges** scores small patches around the reference shadow boundaries. **Whole view** includes all complete patches. On the Stone arcade pillar, Mesh maps and Shared grid score 96.8 and 93.8 across the image. Around the shadows they score 88.9 and 78.9. The smooth floor takes up enough of the frame to dilute the error along the outline.
 
 | Shadow edges / 100 | Lantern citadel | Stone arcade | Light wells | Cornell room | All 12 views |
 | ------------------ | --------------: | -----------: | ----------: | -----------: | -----------: |
-| Mesh maps          |            80.6 |         89.2 |        95.7 |         95.6 |         90.3 |
-| Ranked maps        |            75.7 |         81.5 |        93.3 |         85.5 |         84.0 |
-| Shared grid        |            78.3 |         75.2 |        83.4 |         78.6 |         78.9 |
-| Clearance shadows  |            84.2 |         76.9 |        80.6 |         80.4 |         80.5 |
+| Mesh maps          |            83.7 |         89.2 |        95.7 |         95.6 |         91.1 |
+| Ranked maps        |            78.0 |         84.1 |        94.2 |         87.9 |         86.0 |
+| Shared grid        |            79.9 |         77.0 |        83.4 |         81.0 |         80.3 |
+| Clearance shadows  |            84.2 |         77.1 |        80.6 |         80.4 |         80.6 |
 | Analytic shadows   |            97.7 |         98.3 |        97.0 |         98.9 |         98.0 |
 | Unshadowed         |            45.2 |         39.2 |        27.9 |         34.4 |         36.7 |
 
@@ -572,15 +572,15 @@ A procedural level is a union of convex shapes, so a shadow test can use the sha
 
 The parts are well known: shaft culling, shadow volumes and coverage masks. We haven't found prior work that combines them this way for many moving lamps, so the table calls it potentially novel.
 
-Against the [path-traced shadow edges](#direct-shadow-fidelity) it averages 98.0 over the 12 views, and Mesh maps 90.3. In the Citadel with 128 moving lamps, building the lists takes 0.39 ms and the full frame 3.24 ms. Mesh maps takes 3.11 ms and Shared grid 2.1 ms. Lighting data uses 27.1 MiB of GPU memory, 52.1 MiB with Mesh maps and 33.2 MiB with Shared grid.
+Against the [path-traced shadow edges](#direct-shadow-fidelity) it averages 98.0 over the 12 views, and Mesh maps 91.1. In the Citadel with 128 moving lamps, building the lists takes 0.42 ms and the full frame 2.82 ms. Mesh maps takes 3.01 ms and Shared grid 1.33 ms. Lighting data uses 22.3 MiB of GPU memory, 47.8 MiB with Mesh maps and 27.2 MiB with Shared grid.
 
 Those times are for the distant view. The cost grows with the number of pixels the level covers, so close views are slower. Median frames in the three Citadel fidelity views, in milliseconds, at 1280 × 720:
 
 | View     | Analytic shadows | Mesh maps | Shared grid |
 | -------- | ---------------: | --------: | ----------: |
-| Stairs   |             4.52 |      3.21 |        2.20 |
-| Terraces |             4.10 |      3.15 |        2.16 |
-| Arches   |             4.03 |      3.15 |        2.10 |
+| Stairs   |             4.00 |      2.85 |        1.36 |
+| Terraces |             3.64 |      2.85 |        1.35 |
+| Arches   |             4.01 |      3.14 |        1.34 |
 
 A pixel in these views tests about three solids, and few of those tests land on a shadow edge. We tried to use that and kept none of it. Lists with 8 × 8 tiles cost 0.2 ms more to build and made frames slower both far away and up close. A single loop over all lamps added about 1 ms. Skipping more tests for lamps level with a pixel, and storing less per lamp, gave no gain.
 
@@ -916,7 +916,7 @@ In paired close-up runs, generalizing the filter added about 0.46 ms at 128 lamp
 
 The selected lamp shadow method controls direct visibility. The incident lighting used to estimate bounce can still blur across thin barriers. Horizon can lose detail at silhouettes, behind objects and at screen edges. The volume solvers support a second world-space solve and camera-independent reuse. The Voxels debug draw is available only for those solvers.
 
-Earlier versions estimated bounce from nearby pixels and offered a 16-pixel margin around the frame. Walls outside the view or behind other geometry never reflected light. In [three Citadel views](performance.md#cloud-measurements) the sweep over all walls cuts the bounce error from 39.9 to 16.2, close to Sweep RC. The margin option is gone, and `?margin=on` has no effect. The new bounce costs more GPU time.
+Earlier versions estimated bounce from nearby pixels and offered a 16-pixel margin around the frame. Walls outside the view or behind other geometry never reflected light. In [three Citadel views](performance.md#latest-pass-on-an-apple-m3) the sweep over all walls cuts the bounce error from 40.0 to 16.1, close to Sweep RC. The margin option is gone, and `?margin=on` has no effect. The new bounce adds 28% to the GI time in the Citadel and 40% to 55% in the smaller scenes.
 
 With P light-image pixels, N slices, D directions and W solid cells, persistent solver storage is O(P + N² + D + W) for the demo's bounded column lists, plus one byte per partially covered cell in imported scenes. The estimate excludes shared display targets, mesh and lamp uniforms, and assumes four bytes per depth sample. Actual allocation can vary with driver padding. Work still includes D × N³ world steps for each sweep and up to D × P receiver evaluations. The current workgroup layout caps N at 32.
 

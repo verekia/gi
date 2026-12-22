@@ -1,6 +1,6 @@
 # WebGPU performance audit
 
-Most of this page covers an Apple M3. The latest pass over the lighting methods ran [in the cloud without a GPU](#cloud-measurements).
+This page covers an Apple M3, apart from the [cloud measurements](#cloud-measurements). Start with the [latest pass](#latest-pass-on-an-apple-m3). The sections before it are older.
 
 ## Where frame time went
 
@@ -117,9 +117,67 @@ The profile uses 4× MSAA, SSAO, smooth bloom and visible lamp markers for contr
 
 `setup` includes scene construction and binding after asset loading and pipeline preparation. Later cases can reuse model data. `firstCPU` and `cpu` measure encoding through queue submission. `firstGPU` and `frame` report GPU time. The final canvas hash is captured outside the timed work. Compare hashes with the same browser, adapter, frame count and test harness on both revisions.
 
+## Latest pass on an Apple M3
+
+The latest pass over every GI and lamp shadow method started [in the cloud](#cloud-measurements), where no GPU was available. We then reviewed, timed and tuned the result on an M3. **Compare methods → Mac** shows the current numbers.
+
+```sh
+git worktree add /tmp/before d189d2c
+BASELINE=/tmp/before node scripts/headless.mjs paired sweep,cones,sh,apv,links,image,surface,compact,patches
+BASELINE=/tmp/before node scripts/headless.mjs paired sweep/mesh,sweep/budget,sweep/grid,sweep/clearance,sweep/analytic,sweep/off
+SCENE=room BASELINE=/tmp/before node scripts/headless.mjs paired sweep/grid,image/grid
+```
+
+On a GPU, `paired` alternates [blocks of 12 frames](../../tests/paired.js) between the old and new code in one page. The median ratio between neighboring blocks cancels clock changes. The same code against itself stays within about 2%. The runner also turns off Chrome’s timestamp rounding. Its steps of 0.066 ms are longer than half of a Surface links update.
+
+Citadel, 128 moving lamps, Game, 32³, 1280 × 720, in milliseconds against `d189d2c`. The frame also gains from cheaper Shared grid shadows. Bounce error is the mean difference from the path tracer out of 255.
+
+| GI method       | GI before | GI after | GI change | Frame change |  VRAM (MiB) | Bounce error |
+| --------------- | --------: | -------: | --------: | -----------: | ----------: | -----------: |
+| Sweep RC        |      0.96 |     0.46 |      −52% |         −38% | 33.2 → 27.2 |  16.2 → 16.2 |
+| Voxel cones     |      0.27 |     0.18 |      −31% |         −28% | 29.0 → 25.9 |  17.6 → 17.6 |
+| Live SH probes  |      0.16 |     0.10 |      −38% |         −30% | 26.7 → 23.4 |  15.4 → 15.3 |
+| Baked APV       |    Cached |   Cached |         — |          −3% | 23.4 → 22.2 |  16.1 → 16.1 |
+| Surface links   |      0.16 |     0.09 |      −41% |         −29% | 29.3 → 25.4 |  13.1 → 12.9 |
+| Image sweep     |      0.80 |     1.02 |      +28% |          −3% | 24.4 → 20.3 |  40.0 → 16.1 |
+| Surface cache   |      0.13 |     0.13 |       +4% |         −24% | 28.4 → 26.8 |  12.3 → 12.4 |
+| Compact GI      |      0.13 |     0.13 |       +3% |         −25% | 28.4 → 26.8 |  11.5 → 11.6 |
+| Surface Patches |      0.41 |     0.42 |       +4% |         −15% | 33.3 → 32.1 |  13.8 → 12.9 |
+
+The lamp methods run with Sweep RC, so their frames also gain from its faster GI. Shadow edges averages [12 views](README.md#direct-shadow-fidelity).
+
+| Lamp method       | Lamps before | Lamps after | Lamps change | Frame change |  VRAM (MiB) | Shadow edges |
+| ----------------- | -----------: | ----------: | -----------: | -----------: | ----------: | -----------: |
+| Mesh maps         |         3.05 |        2.56 |         −16% |         −16% | 52.1 → 47.8 |  90.3 → 91.1 |
+| Ranked maps       |         1.86 |        1.41 |         −24% |         −36% | 54.7 → 48.4 |  84.0 → 86.0 |
+| Shared grid       |         0.84 |        0.54 |         −35% |         −40% | 33.2 → 27.2 |  78.9 → 80.3 |
+| Clearance shadows |         0.83 |        0.55 |         −34% |         −40% | 30.3 → 24.3 |  80.5 → 80.6 |
+| Analytic shadows  |         0.43 |        0.43 |           0% |         −18% | 27.1 → 22.3 |  98.0 → 98.0 |
+| Unshadowed        |         0.32 |        0.20 |         −40% |         −41% | 26.4 → 20.4 |  36.7 → 36.7 |
+
+In the Cornell room, Stone arcade and Light wells, frames with Sweep RC and Shared grid take 34% to 46% less time. **Image sweep is slower there.** Its frames take about 27% longer because those scenes have few lamps, so cheaper shadows cannot pay for the new bounce. Sponza, Bistro and Alpine river stay within 8% of the old frame times.
+
+### What the GPU changed
+
+- **Lamp loops.** The cloud version visited all lamps of a cached point in one loop. That was faster in software and 3% to 13% slower here, so each point goes through its lists in nested loops again.
+- **Order of cached points.** We sort them by facing, then along a Hilbert curve across each slab. Neighbors on the GPU read the same lamp lists and nearby shadow texels. This takes 9% off the lamp time of Shared grid and Clearance shadows.
+- **Method switches.** Listing cells and hidden texels again on each switch added a tenth of a second in textured scenes and half as much in the Citadel. Both lists now stay with the model. A switch in Alpine river takes about 6 ms again.
+
+A review of the cloud version also found three mistakes, now fixed:
+
+- **The walking character lost bounce light.** Solvers skipped the air around the upper body, which turned up to 72 levels darker, and more so in a jump. They now cover [everywhere a character can stand or jump](active-cells.js). This costs 0.02 ms in the Citadel.
+- **Image sweep kept the sun map of the previous scene.** Changing the lamp shadows with the sun on stopped the lab. Raising the sun could leave out its bounce.
+- **Image sweep darkened thin posts and edges** where no lit pixel nearby shared their surface. The search now goes one step further and always finds some light. This more than halves the number of pixels that are more than 20 levels too dark.
+
+### What did not help here
+
+- Refreshing cached light in tiles of 2 × 2 to 8 × 8 texels is up to 17% faster than a checkerboard and doubles the flicker.
+- Shared grid leaks more on one patch of 165 pixels in the terraces view (11.8 → 21.0), which costs every GI method 0.7 points of fidelity there. The other views gain. We tried 8 to 12 samples in other positions. The total leak moved between 10.1 and 21.0, against 17.8 now, and every setting that leaked less also darkened open areas and lowered the image score.
+- Baking the APV probes again with today’s shadow maps raised the bounce error from 16.1 to 16.4. Exact Analytic shadows raised it to 17.6, because each probe face takes only one light sample. The files keep their original light.
+
 ## Cloud measurements
 
-This pass over every GI and lamp shadow method ran in a cloud container with four CPU cores and no GPU. Chrome falls back to SwiftShader there, which runs WebGPU shaders on the CPU. **Compare methods → Cloud** shows the current numbers. The Mac numbers and the other tables on this page are older.
+This pass over every GI and lamp shadow method ran in a cloud container with four CPU cores and no GPU. Chrome falls back to SwiftShader there, which runs WebGPU shaders on the CPU. **Compare methods → Cloud** shows these numbers. They predate the [changes we made on the M3](#what-the-gpu-changed).
 
 **What software timings can tell us.** Every pass shares the same four cores, so a stage time reflects how much work the shaders do. It says nothing about texture caches, fixed-function hardware or parallel passes on a GPU. Two differences matter here. SwiftShader runs a branch even when every pixel in the group skips it, so early exits save less. Overlapping geometry also costs more than on a tiled GPU like the M3, which rejects hidden pixels before shading.
 
@@ -169,11 +227,11 @@ Baked APV has no update to speed up, so its frame time is a tie. Setup of Surfac
 ### What changed
 
 - **Sweep RC, Voxel cones, Live SH and Surface links** gather light only for [the cells that a surface can read](README.md#volume-transport). The picture stays the same. Surface links also lets cells inside a wall borrow light from their open neighbors, which brings its bounce slightly closer to the reference.
-- **Baked APV** drops probes that no surface reads. Downloads shrink by 31% across the seven scenes and the picture stays the same.
+- **Baked APV** drops probes that no surface reads. Downloads shrink by 27% across the seven scenes and the picture stays the same.
 - **Image sweep** now lights every wall and carries the reflection to the visible points with a second sweep. It used to guess the bounce from nearby pixels. The GI stage does more work for less than half of the bounce error. The Bounce margin option had no purpose left and is gone.
 - **Surface Patches** turned black where none of the four nearest half-resolution points matched a pixel's normal. It now uses the closest lit ones.
 - **Surface cache and Compact GI** share the cheaper direct light below. Their own bounce pass hardly changed.
-- **All cached lamp light** skips texels hidden inside another solid. Each point visits all of its lamps in a single loop.
+- **All cached lamp light** skips texels hidden inside another solid.
 - **Shared grid, Clearance shadows and Unshadowed** light every other texel per frame while lamps move. The two halves form a checkerboard, so the display filter averages them. A pause or an edit lights everything. In moving Citadel frames 99.9% of values stay within one level out of 255.
 - **Shared grid** starts rays closer to the surface and blocks light at a third of a filled cell. Edges get sharper and the light leak score falls from 18.2 to 17.8. Leaks depend on where the eight samples land. They fell in the arches and overhead views and rose from 11.6 to 20.8 on a patch of 165 pixels in the terraces view. Keeping the old sample positions avoids that but gives up half of the sharper edges and adds camera flicker.
 - **Clearance shadows** compares each distance with the height of the ray above its own surface, so contacts stay dark without shading flat floors.
@@ -188,7 +246,7 @@ Baked APV has no update to speed up, so its frame time is a tie. Setup of Surfac
 - Rewriting the screen filter of Surface Patches around workgroup memory made it 65% slower here.
 - Tracing 24 final directions for Sweep RC and Image sweep instead of 96 lowered the Citadel error only by chance. In the Cornell room the bounce ended up 38% from a converged result, against 7.5% with 96. Sets of 44 to 72 directions landed 12% to 29% away.
 
-No GPU has timed this version yet. Run the `gi` and `lamps` commands on a Mac before drawing conclusions about frame rates. Start with Image sweep, which does more work than before, and with the cached lamp light. It also visits all lamps in one loop now, which may slow the M3 down as it did in Analytic shadows.
+The M3 confirmed most of these gains, though it ranks some methods differently. Surface cache, Compact GI and Surface Patches spend 3% to 4% more on GI there, and Image sweep 28% more instead of 70%.
 
 ## Surface Patches in Citadel
 
