@@ -67,9 +67,8 @@ fn accumulate(result:vec4f,c:vec4f,slope:f32)->vec4f{
 
 fn traceCone(id:vec3u,n:u32,invN:f32,origin:vec3f,direction:Direction,aligned:bool)->vec3f{
   let ray=direction.world.xyz;
-  let step=ray/max(max(abs(ray.x),abs(ray.y)),abs(ray.z));
-  let slope=length(step);
-  let delta=step*invN;
+  let slope=direction.local.z;
+  let delta=ray*direction.local.w;
   var result=vec4f(0,0,0,1);
   if(!aligned){
     // Cap the footprint at four voxels so distant taps cannot
@@ -87,7 +86,7 @@ fn traceCone(id:vec3u,n:u32,invN:f32,origin:vec3f,direction:Direction,aligned:bo
       // of its coarse footprint instead of darkening the first tap.
       let fade=select(1.,1.-smoothstep(.75,1.75,t),limited);
       result=accumulate(result,vec4f(c.rgb*fade,c.a),slope);
-      distance+=select(1.5*exp2(f32(level)),4.,level==2);
+      distance+=select(select(1.5,3.,k==1u),4.,k>=2u);
     }
     return result.rgb;
   }
@@ -139,6 +138,7 @@ fn integrateAlignedPublish(@builtin(global_invocation_id) id:vec3u){
 }
 
 fn gatherCones(id:vec3u,aligned:bool)->Irradiance{
+  let count=arrayLength(&dirs);
   let n=textureDimensions(pyramid).x;
   let invN=1./f32(n);
   let origin=(vec3f(id)+.5)*invN;
@@ -147,9 +147,10 @@ fn gatherCones(id:vec3u,aligned:bool)->Irradiance{
   var sum=Irradiance();
   if(diffuse && cells[i].a!=1.){return sum;}
   var phi=vec3f(0);
-  for(var j=0u;j<arrayLength(&dirs);j++){
-    let ray=dirs[j].world;
-    let light=traceCone(id,n,invN,origin,dirs[j],aligned);
+  for(var j=0u;j<count;j++){
+    let d=dirs[j];
+    let ray=d.world;
+    let light=traceCone(id,n,invN,origin,d,aligned);
     let rgb=light*ray.w;
     phi+=rgb;
     if(!diffuse){
@@ -210,7 +211,11 @@ export function scheduleCones(volume, kernels, order, reflected, alloc) {
   const tables = new Map()
   function schedule(source, k, diffuse, publish) {
     if (!tables.has(k)) {
-      const rows = coneDirections(k)
+      const rows = coneDirections(k).map(row => {
+        const [, , , , wx, wy, wz] = row
+        const slope = 1 / Math.max(Math.abs(wx), Math.abs(wy), Math.abs(wz))
+        return [row[0], row[1], slope, slope / n, wx, wy, wz, row[7]]
+      })
       const table = alloc('Cone directions', rows.length * 32, GPUBufferUsage.STORAGE | GPUBufferUsage.COPY_DST)
       device.queue.writeBuffer(table, 0, new Float32Array(rows.flat()))
       tables.set(k, table)

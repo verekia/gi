@@ -144,33 +144,41 @@ fn projectSH(@builtin(global_invocation_id) id:vec3u){
   let offset=u32(probes[i].w)*cfg.rays;
   // L0 + L1 reconstruction convolved with the clamped cosine. The
   // equal-area ray weight 4*pi/N gives pi/N * (1 + 2 dot(w,normal)).
+  let scale=.25*rays[offset].w;
   let slots=cfg.rays/cfg.pair;
   for(var s=0u;s<slots;s++){
     let word=paths[s*cfg.count+i];
+    if(word==0u){continue;}
     if(cfg.pair==2){
       let j=s*2u;
-      let light0=radiance[word&65535u].rgb;
-      let ray0=rays[offset+j];
-      let basis0=vec4f(1.,2.*ray0.xyz)*(.25*ray0.w);
-      c.r+=light0.r*basis0;
-      c.g+=light0.g*basis0;
-      c.b+=light0.b*basis0;
-      let light1=radiance[word>>16u].rgb;
-      let ray1=rays[offset+j+1u];
-      let basis1=vec4f(1.,2.*ray1.xyz)*(.25*ray1.w);
-      c.r+=light1.r*basis1;
-      c.g+=light1.g*basis1;
-      c.b+=light1.b*basis1;
+      let f0=word&65535u;
+      if(f0!=0u){
+        let light0=radiance[f0].rgb;
+        let ray0=rays[offset+j].xyz;
+        let basis0=vec4f(1.,2.*ray0);
+        c.r+=light0.r*basis0;
+        c.g+=light0.g*basis0;
+        c.b+=light0.b*basis0;
+      }
+      let f1=word>>16u;
+      if(f1!=0u){
+        let light1=radiance[f1].rgb;
+        let ray1=rays[offset+j+1u].xyz;
+        let basis1=vec4f(1.,2.*ray1);
+        c.r+=light1.r*basis1;
+        c.g+=light1.g*basis1;
+        c.b+=light1.b*basis1;
+      }
     }else{
       let light=radiance[word].rgb;
-      let ray=rays[offset+s];
-      let basis=vec4f(1.,2.*ray.xyz)*(.25*ray.w);
+      let ray=rays[offset+s].xyz;
+      let basis=vec4f(1.,2.*ray);
       c.r+=light.r*basis;
       c.g+=light.g*basis;
       c.b+=light.b*basis;
     }
   }
-  coefficients[i+1]=c;
+  coefficients[i+1]=SH(c.r*scale,c.g*scale,c.b*scale);
 }
 
 @compute @workgroup_size(4,4,4)

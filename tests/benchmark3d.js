@@ -478,7 +478,11 @@ export function lightingMemory(scene, volume, renderer, emit) {
     vram += blocks.size + texture.width * texture.height * texture.depthOrArrayLayers * (shared ? 1 : 4)
     for (const list of lists) if (list) vram += list.buffer.size
     if (cache) {
-      vram += cache.texture.width * cache.texture.height * 8 + cache.charts.size + (cache.points?.size ?? 0)
+      vram +=
+        cache.texture.width * cache.texture.height * 8 +
+        cache.charts.size +
+        (cache.points?.size ?? 0) +
+        (cache.buried?.size ?? 0)
     }
   }
   return { ramMiB: ram / 2 ** 20, vramMiB: vram / 2 ** 20 }

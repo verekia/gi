@@ -28,16 +28,21 @@ alias SH = mat3x4f;
 // until eviction. Its first three words form independent dispatch/free
 // lists, so moving a key never requires moving its temporal history.
 struct Slot { key:atomic<u32>, winner:atomic<u32>, last:atomic<u32>, physical:u32 }
-struct Packed { r:vec2u, g:vec2u, b:vec2u }
+struct Packed { r0:u32, r1:u32, g0:u32, g1:u32, b0:u32, b1:u32 }
 struct Row {
- id:u32, free:u32, winner:u32, samples:u32,
- mean:Packed, filtered:Packed, variance:f32, code:u32,
+ id:u32, free:u32, winner:u32, state:u32,
+ mean:Packed, filtered:Packed, variance:f32,
 }
 struct Work { count:atomic<u32>, dropped:atomic<u32>, used:atomic<u32>, pad:u32, rows:array<Row> }
-fn compress(c:vec4f)->vec2u {return vec2u(pack2x16float(c.xy),pack2x16float(c.zw));}
-fn expand(c:vec2u)->vec4f {return vec4f(unpack2x16float(c.x),unpack2x16float(c.y));}
-fn packSH(c:SH)->Packed {return Packed(compress(c[0]),compress(c[1]),compress(c[2]));}
-fn unpackSH(c:Packed)->SH {return SH(expand(c.r),expand(c.g),expand(c.b));}
+fn packSH(c:SH)->Packed {
+ return Packed(pack2x16float(c[0].xy),pack2x16float(c[0].zw),pack2x16float(c[1].xy),pack2x16float(c[1].zw),pack2x16float(c[2].xy),pack2x16float(c[2].zw));
+}
+fn unpackSH(c:Packed)->SH {
+ return SH(vec4f(unpack2x16float(c.r0),unpack2x16float(c.r1)),vec4f(unpack2x16float(c.g0),unpack2x16float(c.g1)),vec4f(unpack2x16float(c.b0),unpack2x16float(c.b1)));
+}
+fn rowSamples(state:u32)->u32 {return state&65535u;}
+fn rowCode(state:u32)->u32 {return state>>16u;}
+fn packState(samples:u32,code:u32)->u32 {return min(samples,65535u)|(code<<16u);}
 @group(0) @binding(0) var<uniform> params:Params;
 @group(0) @binding(11) var<storage,read_write> slots:array<Slot>;
 @group(0) @binding(12) var<storage,read_write> work:Work;
@@ -126,8 +131,8 @@ fn locate(key:u32,create:bool)->u32{
  }
  return missing;
 }
-fn submit(o:Origin,index:u32,priority:u32)->u32{
- let i=locate(keyFor(o),true);
+fn submit(key:u32,index:u32,priority:u32)->u32{
+ let i=locate(key,true);
  if(i==missing){atomicAdd(&work.dropped,1u);return i;}
  let old=atomicMax(&slots[i].winner,priority|index);
  if(old==0u){
@@ -217,19 +222,55 @@ fn receiver(p:vec2i,size:vec2i)->Origin {
 }
 `
 }
+var<workgroup> wKey:array<atomic<u32>,128>;
+var<workgroup> wBest:array<atomic<u32>,128>;
+var<workgroup> wSlot:array<u32,128>;
 @compute @workgroup_size(8,8)
 fn allocate(@builtin(global_invocation_id) tid:vec3u){
  let q=tid.xy;
- if(any(q>=params.halfSize)){return;}
- let index=q.x+params.halfSize.x*q.y;
- let size=vec2i(textureDimensions(terrain));
- let p=${layout === 'forward' ? 'vec2i(q)' : 'min(2*vec2i(q)+1,size-1)'};
- let o=receiver(p,size);
- if(o.code==missing){receivers[index]=vec2u(0,missing);return;}
- // Elect a fresh ray origin independently of workgroup scheduling.
- let priority=0x80000000u|(hash(index^hash(params.frame))&0x7fe00000u);
- let id=submit(o,index,priority);
- receivers[index]=vec2u(bitcast<u32>(dot(o.p-camera.eye.xyz,camera.forward.xyz)),select(o.code|(id<<16),missing,id==missing));
+ let inBounds=all(q<params.halfSize);
+ var index=0u;
+ var o=Origin(vec3f(0),missing);
+ var key=0u;
+ var priority=0u;
+ var cand=0u;
+ var bucket=missing;
+ if(inBounds){
+   index=q.x+params.halfSize.x*q.y;
+   let size=vec2i(textureDimensions(terrain));
+   let p=${layout === 'forward' ? 'vec2i(q)' : 'min(2*vec2i(q)+1,size-1)'};
+   o=receiver(p,size);
+   if(o.code!=missing){
+     key=keyFor(o);
+     // Elect a fresh ray origin independently of workgroup scheduling.
+     priority=0x80000000u|(hash(index^hash(params.frame))&0x7fe00000u);
+     cand=priority|index;
+     // Deduplicate keys within the 8x8 tile so only one thread per unique
+     // patch touches global slot atomics.
+     let start=hash(key)&127u;
+     for(var j=0u;j<128u;j++){
+       let s=(start+j)&127u;
+       var cur=atomicLoad(&wKey[s]);
+       while(cur==0u){
+         let claim=atomicCompareExchangeWeak(&wKey[s],0u,key);
+         if(claim.exchanged){cur=key;break;}
+         cur=claim.old_value;
+       }
+       if(cur==key){bucket=s;break;}
+     }
+     if(bucket!=missing){atomicMax(&wBest[bucket],cand);}
+   }
+ }
+ workgroupBarrier();
+ if(bucket!=missing && atomicLoad(&wBest[bucket])==cand){
+   wSlot[bucket]=submit(key,index,priority);
+ }
+ workgroupBarrier();
+ if(inBounds){
+   if(o.code==missing){receivers[index]=vec2u(0,missing);return;}
+   let id=wSlot[bucket];
+   receivers[index]=vec2u(bitcast<u32>(dot(o.p-camera.eye.xyz,camera.forward.xyz)),select(o.code|(id<<16),missing,id==missing));
+ }
 }
 @compute @workgroup_size(64)
 fn seedBounce(@builtin(global_invocation_id) tid:vec3u){
@@ -238,35 +279,59 @@ fn seedBounce(@builtin(global_invocation_id) tid:vec3u){
  if(o.code==missing){return;}
 
  // Any primary candidate takes priority over an offscreen seed.
- submit(o,tid.x,0x40000000u);
+ submit(keyFor(o),tid.x,0x40000000u);
 }
 // Borrow irradiance from adjacent cells at the same cascade and normal
 // bin. Never feed spatially filtered values back into the temporal mean.
 fn denoise(key:u32,id:u32)->Packed {
  let c=work.rows[id].mean;
  if(params.filtered==0u){return c;}
- let n=normal(work.rows[id].code);
+ let state=work.rows[id].state;
+ let samples=rowSamples(state);
+ let n=normal(rowCode(state));
  let centerSH=unpackSH(c);
  let centerRgb=vec4f(1,n)*centerSH;
  var value=centerSH;
  var sum=1.;
  let variance=work.rows[id].variance;
- let confidence=min(1.,4./f32(work.rows[id].samples));
- for(var axis=0u;axis<3u;axis++){
-   if(abs(n[axis])>.4){continue;}
-   let step=1u<<(axis*8u);
-   let coord=((key-1u)/step)&255u;
-   for(var side=0u;side<2u;side++){
-     if(coord==select(0u,255u,side==1u)){continue;}
-     let j=locate(select(key-step,key+step,side==1u),false);
+ let confidence=min(1.,4./f32(samples));
+ let baseWeight=.08+.38*confidence;
+ let invSamples=1./f32(samples);
+ let an=abs(n);
+ let dom=select(select(2u,1u,an.y>=an.z),0u,an.x>=max(an.y,an.z));
+ let u=(dom+1u)%3u;
+ let v=(dom+2u)%3u;
+ let useU=an[u]<=.4;
+ let useV=an[v]<=.4;
+ let stepU=i32(1u<<(u*8u));
+ let stepV=i32(1u<<(v*8u));
+ let base=key-1u;
+ let cu=i32((base>>(u*8u))&255u);
+ let cv=i32((base>>(v*8u))&255u);
+ let duLo=select(0,-1,useU);
+ let duHi=select(0,1,useU);
+ let dvLo=select(0,-1,useV);
+ let dvHi=select(0,1,useV);
+ for(var dv=dvLo;dv<=dvHi;dv++){
+   let nv=cv+dv;
+   if(nv<0 || nv>255){continue;}
+   for(var du=duLo;du<=duHi;du++){
+     if(du==0 && dv==0){continue;}
+     let nu=cu+du;
+     if(nu<0 || nu>255){continue;}
+     let nk=u32(i32(key)+du*stepU+dv*stepV);
+     let j=locate(nk,false);
      if(j==missing || atomicLoad(&slots[j].last)!=params.traced){continue;}
      let other=slots[j].physical;
-     let align=dot(n,normal(work.rows[other].code));
+     let otherState=work.rows[other].state;
+     let align=dot(n,normal(rowCode(otherState)));
      if(align<.96){continue;}
      let b=unpackSH(work.rows[other].mean);
      let delta=centerRgb-vec4f(1,n)*b;
+     let rel=clamp(sqrt(f32(rowSamples(otherState))*invSamples),.5,1.8);
+     let kernel=select(1.,.65,du!=0 && dv!=0);
      let noise=.0001+variance+work.rows[other].variance;
-     let w=(.12+.34*confidence)*smoothstep(.96,1.,align)*noise/(noise+dot(delta,delta));
+     let w=baseWeight*rel*kernel*smoothstep(.96,1.,align)*noise/(noise+dot(delta,delta));
      value+=b*w;
      sum+=w;
    }
@@ -274,7 +339,7 @@ fn denoise(key:u32,id:u32)->Packed {
  value*=1./sum;
  // Filter the neighborhood estimate separately so it never contributes
  // extra samples to the temporal accumulator.
- if(work.rows[id].samples>select(1u,4u,params.chart!=0u)){
+ if(samples>select(1u,4u,params.chart!=0u)){
    // Spread the response over the frames between ray batches.
    let gain=select(.26,.08,params.reuse==3u);
    value=unpackSH(work.rows[id].filtered)*(1.-gain)+value*gain;
@@ -461,7 +526,7 @@ fn estimate(@builtin(global_invocation_id) tid:vec3u){
    work.rows[tid.x].winner=winner;
  }
  let last=atomicLoad(&slots[i].last);
- let age=select(0u,work.rows[id].samples,last!=0u);
+ let age=select(0u,rowSamples(work.rows[id].state),last!=0u);
  atomicStore(&slots[i].last,params.frame);
  let extra=params.secondary!=0u || params.fromLamps!=0u;
  if(!extra && age>=history && params.frame>=params.relight+history-1u && last>=params.relight){return;}
@@ -522,9 +587,8 @@ fn estimate(@builtin(global_invocation_id) tid:vec3u){
    value=old*(1.-blend)+value*blend;
  }
  work.rows[id].mean=packSH(value);
- work.rows[id].samples=age+batches;
+ work.rows[id].state=packState(age+batches,o.code);
  work.rows[id].variance=variance;
- work.rows[id].code=o.code;
 }
 `
 
@@ -763,7 +827,7 @@ export class SurfacePatches {
     this.capacity = n === 16 ? 16384 : 32768
     this.params = device.createBuffer({ size: 64, usage: GPUBufferUsage.UNIFORM | GPUBufferUsage.COPY_DST })
     this.slots = this.storage(this.capacity * 16)
-    this.work = this.storage(16 + this.capacity * 72)
+    this.work = this.storage(16 + this.capacity * 68)
     this.lampHits = this.storage(32)
     // The ordinary marker shader shares the volume layout with all
     // scenes. Both material paths consume the reconstructed SH image.

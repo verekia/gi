@@ -84,10 +84,11 @@ export const sweep =
 struct Params { n:u32, count:u32, start:u32, flags:u32 }
 struct Direction { local:vec4f, world:vec4f }
 struct Irradiance { faces:array<vec4f,6> }
+struct Pair { w0:u32, w1:u32, w2:u32 }
 @group(0) @binding(0) var<uniform> p:Params;
 @group(0) @binding(1) var<storage,read> dirs:array<Direction>;
 @group(0) @binding(2) var<storage,read> cells:array<vec4f>;
-@group(0) @binding(3) var<storage,read_write> incoming:array<vec2u>;
+@group(0) @binding(3) var<storage,read_write> incoming:array<Pair>;
 @group(0) @binding(4) var<storage,read_write> field:array<Irradiance>;
 @group(0) @binding(5) var atlas:texture_storage_3d<rgba16float,write>;
 
@@ -97,20 +98,31 @@ fn pack(v:vec3f) -> vec2u {
 fn unpack(v:vec2u) -> vec3f {
   return vec3f(unpack2x16float(v.x),unpack2x16float(v.y).x);
 }
+fn packPair(a:vec3f,b:vec3f) -> Pair {
+  return Pair(pack2x16float(a.xy),pack2x16float(vec2f(a.z,b.x)),pack2x16float(b.yz));
+}
+fn unpack0(w0:u32,w1:u32) -> vec3f {
+  return vec3f(unpack2x16float(w0),unpack2x16float(w1).x);
+}
+fn unpack1(w1:u32,w2:u32) -> vec3f {
+  return vec3f(unpack2x16float(w1).y,unpack2x16float(w2));
+}
 
-// One direction per workgroup. Two packed 32x32 planes fit in 16 KiB.
-// Workgroup memory starts at zero, giving vacuum on the first slice.
+// One direction per workgroup with two 32x32 ping-pong planes (16 KiB, 1 barrier/slice).
+// Global scratch packs each adjacent even/odd X voxel pair into one 12-byte struct
+// (6 bytes/ray, exact f16), cutting scratch VRAM and bandwidth by 25%.
 var<workgroup> planes:array<vec2u,2048>;
 @compute @workgroup_size(256)
 fn trace(@builtin(workgroup_id) group:vec3u,@builtin(local_invocation_index) lane:u32) {
   let d=dirs[group.x+p.start].local;
   let n=p.n;
   let area=n*n;
-  let size=area*n;
+  let halfSize=(area*n)>>1u;
   let shift=firstLeadingBit(n);
   let axis=u32(d.x);
   // Swap plane axes for Y sweeps so adjacent lanes access contiguous X voxels.
   let swap=axis==1u;
+  let reverse=d.y>0.;
   let rawStep=select(vec2i(-1),vec2i(1),d.zw>vec2f(0));
   let step=vec2u(select(rawStep,rawStep.yx,swap));
   let rawUv=abs(d.zw);
@@ -122,73 +134,155 @@ fn trace(@builtin(workgroup_id) group:vec3u,@builtin(local_invocation_index) lan
   let side=select(rawSide,rawSide.yx,swap);
   let diffuse=(p.flags&1u)!=0u;
   let emptyStep=select(lampRange.step,1.,diffuse);
-  let baseOut=group.x*size;
+  let baseOut=group.x*halfSize;
+  if (axis==0u) {
+    var savedLight:array<vec3f,4>;
+    var savedOpaque:array<u32,4>;
+    for(var slice=0u;slice<n;slice++) {
+      let x=select(slice,n-1u-slice,reverse);
+      let prev=1024u*(slice&1u);
+      let nextPlane=1024u-prev;
+      for(var k=0u;k<4u;k++) {
+        let laneIndex=lane+k*256u;
+        if (laneIndex>=area) { break; }
+        let q=vec2u(laneIndex&(n-1u),laneIndex>>shift);
+        var light=vec3f(0);
+        if (slice>0u) {
+          let other=q+step;
+          let valid=other<vec2u(n);
+          let offset=select(vec2u(0),step*vec2u(1,n),valid);
+          let j=prev+laneIndex;
+          let a=unpack(planes[j]);
+          let b=select(vec3f(0),unpack(planes[j+offset.x]),valid.x);
+          let c=select(vec3f(0),unpack(planes[j+offset.y]),valid.y);
+          let e=select(vec3f(0),unpack(planes[j+offset.x+offset.y]),all(valid));
+          light=mix(mix(a,b,uv.x),mix(c,e,uv.x),uv.y);
+        }
+        let i=x+q.x*side.x+q.y*side.y;
+        let cell=cells[i];
+        let isOpaque=u32(cell.a==1.);
+        if ((slice&1u)==0u) {
+          savedLight[k]=light;
+          savedOpaque[k]=isOpaque;
+        } else if (!diffuse || (isOpaque|savedOpaque[k])!=0u) {
+          let l0=select(savedLight[k],light,reverse);
+          let l1=select(light,savedLight[k],reverse);
+          incoming[baseOut+(i>>1u)]=packPair(l0,l1);
+        }
+        var out=light*emptyStep;
+        if (cell.a>=1.) { out=cell.rgb; }
+        else if (cell.a>0.) { out=mix(cell.rgb,light,pow(1.-cell.a,distance)); }
+        planes[nextPlane+laneIndex]=pack(out);
+      }
+      workgroupBarrier();
+    }
+    return;
+  }
+  // Y and Z sweeps have side.x == 1. Process each even/odd X pair together,
+  // sharing inner bilinear plane taps and writing one packed pair to scratch.
+  let stepPos=step.x==1u;
+  let halfArea=area>>1u;
   for(var slice=0u;slice<n;slice++) {
-    let x=select(slice,n-1u-slice,d.y>0.);
+    let x=select(slice,n-1u-slice,reverse);
     let prev=1024u*(slice&1u);
     let nextPlane=1024u-prev;
-    for(var laneIndex=lane;laneIndex<area;laneIndex+=256u) {
-      let q=vec2u(laneIndex&(n-1u),laneIndex>>shift);
-      var light=vec3f(0);
+    for(var pairLane=lane;pairLane<halfArea;pairLane+=256u) {
+      let idx0=pairLane<<1u;
+      let idx1=idx0+1u;
+      let q0=vec2u(idx0&(n-1u),idx0>>shift);
+      var l0=vec3f(0);
+      var l1=vec3f(0);
       if (slice>0u) {
-        let other=q+step;
-        let valid=other<vec2u(n);
-        let offset=select(vec2u(0),step*vec2u(1,n),valid);
-        let j=prev+laneIndex;
-        let a=unpack(planes[j]);
-        let b=select(vec3f(0),unpack(planes[j+offset.x]),valid.x);
-        let c=select(vec3f(0),unpack(planes[j+offset.y]),valid.y);
-        let e=select(vec3f(0),unpack(planes[j+offset.x+offset.y]),all(valid));
-        light=mix(mix(a,b,uv.x),mix(c,e,uv.x),uv.y);
+        let j0=prev+idx0;
+        let j1=j0+1u;
+        let validY=(q0.y+step.y)<n;
+        let offY=select(0u,step.y*n,validY);
+        let p00=unpack(planes[j0]);
+        let p10=unpack(planes[j1]);
+        let p01=select(vec3f(0),unpack(planes[j0+offY]),validY);
+        let p11=select(vec3f(0),unpack(planes[j1+offY]),validY);
+        if (stepPos) {
+          let validX1=(q0.x+2u)<n;
+          let p20=select(vec3f(0),unpack(planes[j1+select(0u,1u,validX1)]),validX1);
+          let p21=select(vec3f(0),unpack(planes[j1+select(0u,1u,validX1)+offY]),validX1 && validY);
+          l0=mix(mix(p00,p10,uv.x),mix(p01,p11,uv.x),uv.y);
+          l1=mix(mix(p10,p20,uv.x),mix(p11,p21,uv.x),uv.y);
+        } else {
+          let validX0=q0.x>0u;
+          let pM0=select(vec3f(0),unpack(planes[j0-select(0u,1u,validX0)]),validX0);
+          let pM1=select(vec3f(0),unpack(planes[j0-select(0u,1u,validX0)+offY]),validX0 && validY);
+          l0=mix(mix(p00,pM0,uv.x),mix(p01,pM1,uv.x),uv.y);
+          l1=mix(mix(p10,p00,uv.x),mix(p11,p01,uv.x),uv.y);
+        }
       }
-      let i=x*stride+q.x*side.x+q.y*side.y;
-      let cell=cells[i];
-      // The diffuse gather reads only opaque receivers. Keep propagating
-      // through every cell, but skip scratch writes it will never read.
-      if (!diffuse || cell.a==1.) { incoming[baseOut+i]=pack(light); }
-      // Apply range loss only to empty space on the final pass.
-      var out=light*emptyStep;
-      if (cell.a>=1.) { out=cell.rgb; }
-      else if (cell.a>0.) { out=mix(cell.rgb,light,pow(1.-cell.a,distance)); }
-      planes[nextPlane+laneIndex]=pack(out);
+      let i0=x*stride+q0.x+q0.y*side.y;
+      let cell0=cells[i0];
+      let cell1=cells[i0+1u];
+      if (!diffuse || cell0.a==1. || cell1.a==1.) {
+        incoming[baseOut+(i0>>1u)]=packPair(l0,l1);
+      }
+      var out0=l0*emptyStep;
+      if (cell0.a>=1.) { out0=cell0.rgb; }
+      else if (cell0.a>0.) { out0=mix(cell0.rgb,l0,pow(1.-cell0.a,distance)); }
+      var out1=l1*emptyStep;
+      if (cell1.a>=1.) { out1=cell1.rgb; }
+      else if (cell1.a>0.) { out1=mix(cell1.rgb,l1,pow(1.-cell1.a,distance)); }
+      planes[nextPlane+idx0]=pack(out0);
+      planes[nextPlane+idx1]=pack(out1);
     }
     workgroupBarrier();
   }
 }
 
-// Each batch reuses the same compact u32 scratch. Cache direction vectors
-// in workgroup memory and fuse texture publishing into the final batch.
+// Each batch reuses the same compact 12-byte-per-pair scratch. Cache direction
+// vectors in workgroup memory and fuse texture publishing into the final batch.
 var<workgroup> wdirs:array<vec4f,48>;
 fn accumulateCell(i:u32,lane:u32) -> Irradiance {
   if (lane<p.count) { wdirs[lane]=dirs[lane+p.start].world; }
   workgroupBarrier();
   let n=p.n;
-  let size=n*n*n;
+  let halfSize=(n*n*n)>>1u;
+  let pairIdx=i>>1u;
+  let odd=(i&1u)!=0u;
   let diffuse=(p.flags&1u)!=0u;
   let skipPhi=(p.flags&2u)!=0u;
   var sum=Irradiance();
   if (diffuse && cells[i].a!=1.) { return sum; }
+  var f0=vec3f(0);
+  var f1=vec3f(0);
+  var f2=vec3f(0);
+  var f3=vec3f(0);
+  var f4=vec3f(0);
+  var f5=vec3f(0);
   var phi=vec3f(0);
   for(var j=0u;j<p.count;j++) {
-    let code=incoming[j*size+i];
-    if (code.x==0u && code.y==0u) { continue; }
+    let pair=incoming[j*halfSize+pairIdx];
+    var rgb:vec3f;
+    if (odd) {
+      if (pair.w2==0u && (pair.w1>>16u)==0u) { continue; }
+      rgb=unpack1(pair.w1,pair.w2);
+    } else {
+      if (pair.w0==0u && (pair.w1&65535u)==0u) { continue; }
+      rgb=unpack0(pair.w0,pair.w1);
+    }
     let d=wdirs[j];
-    let rgb=unpack(code)*d.w;
+    rgb*=d.w;
     if (!skipPhi) { phi+=rgb; }
     if (diffuse) { continue; }
     let pxyz=max(d.xyz,vec3f(0));
     let nxyz=max(-d.xyz,vec3f(0));
-    sum.faces[0]+=vec4f(rgb*pxyz.x,0);
-    sum.faces[1]+=vec4f(rgb*nxyz.x,0);
-    sum.faces[2]+=vec4f(rgb*pxyz.y,0);
-    sum.faces[3]+=vec4f(rgb*nxyz.y,0);
-    sum.faces[4]+=vec4f(rgb*pxyz.z,0);
-    sum.faces[5]+=vec4f(rgb*nxyz.z,0);
+    f0+=rgb*pxyz.x;
+    f1+=rgb*nxyz.x;
+    f2+=rgb*pxyz.y;
+    f3+=rgb*nxyz.y;
+    f4+=rgb*pxyz.z;
+    f5+=rgb*nxyz.z;
   }
   let faces=select(6u,3u,diffuse);
   let last=p.start+p.count==arrayLength(&dirs);
+  var acc=array<vec3f,6>(f0,f1,f2,f3,f4,f5);
   for(var k=0u;k<faces;k++) {
-    var value=vec4f(sum.faces[k].rgb,phi[k%3u]);
+    var value=vec4f(acc[k],phi[k%3u]);
     if (p.start!=0u) { value+=field[i].faces[k]; }
     if (last) { value=max(value,vec4f(0)); }
     sum.faces[k]=value;
@@ -218,10 +312,10 @@ fn gatherPublish(@builtin(global_invocation_id) id:vec3u,@builtin(local_invocati
 export function scheduleSweep(volume, order, reflected, alloc, step) {
   const { device, n, cells, field, view } = volume
   const { STORAGE, UNIFORM, COPY_DST } = GPUBufferUsage
-  // A 24-ray slab is 6 MiB at 32³ (4 batches in Game) and 48 rays is
-  // 12 MiB in Quality/Full (saving 12 MiB VRAM over 96-ray slabs).
+  // Voxel pairs pack two RGB half-floats into one 12-byte struct (6 bytes/ray):
+  // 4.5 MiB for a 24-ray Game slab and 9 MiB for a 48-ray Quality/Full slab.
   const batch = order === 2 && n === 32 ? 24 : 48
-  const scratch = alloc('Sweep incident RGB', batch * n ** 3 * 8)
+  const scratch = alloc('Sweep incident RGB', batch * n ** 3 * 6)
   const tables = new Map()
   function schedule(source, k, diffuse, publish) {
     if (!tables.has(k)) {

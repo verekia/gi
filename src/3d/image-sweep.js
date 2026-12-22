@@ -41,8 +41,6 @@ struct RGB { r:atomic<u32>, g:atomic<u32>, b:atomic<u32> }
 @group(0) @binding(6) var<storage,read> rays:array<Ray>;
 @group(0) @binding(7) var<storage,read> solids:array<u32>;
 @group(0) @binding(8) var<storage,read> lamps:array<u32>;
-@group(0) @binding(9) var albedo:texture_2d<f32>;
-@group(0) @binding(10) var result:texture_storage_2d<rgba16float,write>;
 
 fn coords(id:u32)->vec2u {return vec2u(id%p.width,id/p.width);}
 fn receiver(s:vec4f)->vec3f {
@@ -52,26 +50,33 @@ fn lower(q:vec3f)->vec3u {return min(vec3u(q),vec3u(p.n-2));}
 
 // Pack both texel coordinates in one word. Every direction can then
 // load its receiver without dividing a linear pixel ID by the width.
-// Sort receiver coordinates into slab lists. Each receiver appears once
-// per axis. There are no per-voxel lists, including in empty space.
-fn classify(i:u32,scatter:bool) {
-  if(i>=p.width*p.height){return;}
-  let xy=coords(i);
-  // The low bits select bounce, contact shading and separate lamp lighting. The remaining
-  // bits hold the guard band in light-image pixels. Only the offscreen
-  // ring shares samples. Keep one complete receiver per 2x2 block.
+// Sort receiver coordinates into slab lists using per-workgroup histograms
+// so each workgroup touches global bin atomics once per populated slab.
+var<workgroup> localBins:array<atomic<u32>,96>;
+var<workgroup> binBases:array<u32,96>;
+@compute @workgroup_size(128)
+fn count(@builtin(global_invocation_id) id:vec3u,@builtin(local_invocation_index) lane:u32){
+  let i=id.x;
+  let total=p.width*p.height;
   let border=p.flags>>3;
-  if(any(xy-border>=vec2u(p.width,p.height)-2*border) && ((xy.x|xy.y)&1)!=0){return;}
-  let s=textureLoad(surf,xy,0);
-  if(s.w==0){return;}
-  let base=lower(receiver(s));
-  for(var axis=0u;axis<3;axis++){
-    let j=axis*p.n+base[axis];
-    if(scatter){ pixels[bins[j].start+atomicAdd(&bins[j].next,1)]=xy.x|(xy.y<<16); }
-    else { atomicAdd(&bins[j].count,1); }
+  if(i<total){
+    let xy=coords(i);
+    if(!(any(xy-border>=vec2u(p.width,p.height)-2*border) && ((xy.x|xy.y)&1)!=0)){
+      let s=textureLoad(surf,xy,0);
+      if(s.w!=0){
+        let base=lower(receiver(s));
+        for(var axis=0u;axis<3;axis++){
+          atomicAdd(&localBins[axis*p.n+base[axis]],1u);
+        }
+      }
+    }
+  }
+  workgroupBarrier();
+  if(lane<3u*p.n){
+    let c=atomicLoad(&localBins[lane]);
+    if(c>0u){atomicAdd(&bins[lane].count,c);}
   }
 }
-@compute @workgroup_size(128) fn count(@builtin(global_invocation_id) id:vec3u){ classify(id.x,false); }
 @compute @workgroup_size(1) fn prefix(){
   var start=0u;
   for(var j=0u;j<3*p.n;j++){
@@ -79,28 +84,67 @@ fn classify(i:u32,scatter:bool) {
     start+=atomicLoad(&bins[j].count);
   }
 }
-@compute @workgroup_size(128) fn scatter(@builtin(global_invocation_id) id:vec3u){ classify(id.x,true); }
+@compute @workgroup_size(128)
+fn scatter(@builtin(global_invocation_id) id:vec3u,@builtin(local_invocation_index) lane:u32){
+  let i=id.x;
+  let total=p.width*p.height;
+  let border=p.flags>>3;
+  var valid=false;
+  var packed=0u;
+  var base=vec3u(0);
+  var rank=vec3u(0);
+  if(i<total){
+    let xy=coords(i);
+    if(!(any(xy-border>=vec2u(p.width,p.height)-2*border) && ((xy.x|xy.y)&1)!=0)){
+      let s=textureLoad(surf,xy,0);
+      if(s.w!=0){
+        valid=true;
+        packed=xy.x|(xy.y<<16);
+        base=lower(receiver(s));
+        for(var axis=0u;axis<3;axis++){
+          rank[axis]=atomicAdd(&localBins[axis*p.n+base[axis]],1u);
+        }
+      }
+    }
+  }
+  workgroupBarrier();
+  if(lane<3u*p.n){
+    let c=atomicLoad(&localBins[lane]);
+    if(c>0u){binBases[lane]=bins[lane].start+atomicAdd(&bins[lane].next,c);}
+  }
+  workgroupBarrier();
+  if(valid){
+    for(var axis=0u;axis<3;axis++){
+      let j=axis*p.n+base[axis];
+      pixels[binBases[j]+rank[axis]]=packed;
+    }
+  }
+}
 
 // Material is evaluated at the current step from vertical masks and
 // the light indices overlapping the column. No 3D material texture.
-fn transport(pos:vec3u,incident:vec3f,travel:f32,scale:f32,emptyStep:f32)->vec3f {
-  let j=pos.x+p.n*pos.z;
+fn transportColumn(pos:vec3u,solidMask:u32,partialMask:u32,partialBase:u32,lampStart:u32,lampEnd:u32,incident:vec3f,travel:f32,scale:f32,emptyStep:f32)->vec3f {
   let bit=1u<<pos.y;
-  if((solids[3*j]&bit)!=0){return vec3f(0);}
+  if((solidMask&bit)!=0u){return vec3f(0);}
   var through=incident;
-  let partial=solids[3*j+1];
-  if((partial&bit)!=0){
-    let offset=solids[3*j+2]+countOneBits(partial&(bit-1));
+  if((partialMask&bit)!=0u){
+    let offset=partialBase+countOneBits(partialMask&(bit-1u));
     let word=solids[3*p.n*p.n+(offset>>2)];
     let alpha=f32((word>>((offset&3)*8))&255)/255.;
     through*=pow(1.-alpha,travel);
   }
   var rgb=vec3f(0);
   var opacity=0.0;
-  for(var i=lamps[j];i<lamps[j+1];i++){
+  let py=f32(pos.y)+.5;
+  let center=vec3f(pos)+.5;
+  for(var i=lampStart;i<lampEnd;i++){
     let l=lights.items[lamps[i]];
-    let d=distance(vec3f(pos)+.5,l.sphere.xyz*scale);
-    let a=l.color.w*clamp(max(1.1,l.sphere.w*scale+.65)-d,0.0,1.0);
+    let reach=max(1.1,l.sphere.w*scale+.65);
+    let lp=l.sphere.xyz*scale;
+    if(abs(py-lp.y)>=reach){continue;}
+    let d=distance(center,lp);
+    if(d>=reach){continue;}
+    let a=l.color.w*clamp(reach-d,0.0,1.0);
     rgb+=l.color.rgb*a;
     opacity=max(opacity,a);
   }
@@ -108,6 +152,10 @@ fn transport(pos:vec3u,incident:vec3f,travel:f32,scale:f32,emptyStep:f32)->vec3f
   // provide the screen-space bounce. There is no second world sweep.
   if(opacity==0){return through*emptyStep;}
   return mix(rgb/opacity,through,pow(1-opacity,travel));
+}
+fn transport(pos:vec3u,incident:vec3f,travel:f32,scale:f32,emptyStep:f32)->vec3f {
+  let j=pos.x+p.n*pos.z;
+  return transportColumn(pos,solids[3*j],solids[3*j+1],solids[3*j+2],lamps[j],lamps[j+1],incident,travel,scale,emptyStep);
 }
 
 fn pack(v:vec3f)->vec2u {return vec2u(pack2x16float(v.xy),pack2x16float(vec2f(v.z,0)));}
@@ -126,17 +174,38 @@ const fixed=131072.0;
 fn trace(@builtin(workgroup_id) group:vec3u,@builtin(local_invocation_index) lane:u32){
   let ray=rays[group.x];
   let axis=u32(ray.local.x);
-  let u=(axis+1)%3;
-  let v=(axis+2)%3;
+  // Swap plane axes for Y sweeps so adjacent lanes read contiguous X columns
+  // and each column's solid masks and lamp span are hoisted across all slices.
+  let swap=axis==1u;
+  let u=select((axis+1u)%3u,0u,swap);
+  let v=select((axis+2u)%3u,2u,swap);
   let reverse=ray.local.y>0;
   let n=p.n;
   let shift=firstLeadingBit(n);
-  let step=vec2u(select(vec2i(-1),vec2i(1),ray.local.zw>vec2f(0)));
-  let uv=abs(ray.local.zw);
-  let travel=length(vec3f(1,uv));
+  let rawStep=select(vec2i(-1),vec2i(1),ray.local.zw>vec2f(0));
+  let step=vec2u(select(rawStep,rawStep.yx,swap));
+  let rawUv=abs(ray.local.zw);
+  let uv=select(rawUv,rawUv.yx,swap);
+  let travel=length(vec3f(1,rawUv));
   let scale=f32(n)/lights.info.y;
   let emptyStep=select(1.,exp2(-.5*lights.info.y/(f32(n)*${cityRange}.)),lights.info.y>32.);
   let weightScale=fixed*ray.world.w/3.14159265;
+  var colSolid:array<u32,4>;
+  var colPartial:array<u32,4>;
+  var colBase:array<u32,4>;
+  var colL0:array<u32,4>;
+  var colL1:array<u32,4>;
+  if(swap){
+    for(var k=0u;k<4u;k++){
+      let j=lane+k*256u;
+      if(j>=n*n){break;}
+      colSolid[k]=solids[3*j];
+      colPartial[k]=solids[3*j+1];
+      colBase[k]=solids[3*j+2];
+      colL0[k]=lamps[j];
+      colL1[k]=lamps[j+1];
+    }
+  }
   var incident:array<vec3f,4>;
   for(var slice=0u;slice<n;slice++){
     let x=select(slice,n-1-slice,reverse);
@@ -176,29 +245,54 @@ fn trace(@builtin(workgroup_id) group:vec3u,@builtin(local_invocation_index) lan
           let quant=vec3u(round(light*(weightScale*cosine)));
           if(any(quant!=vec3u(0))){
             let id=xy.x+xy.y*p.width;
-            atomicAdd(&energy[id].r,quant.r);
-            atomicAdd(&energy[id].g,quant.g);
-            atomicAdd(&energy[id].b,quant.b);
+            if(quant.r!=0u){atomicAdd(&energy[id].r,quant.r);}
+            if(quant.g!=0u){atomicAdd(&energy[id].g,quant.g);}
+            if(quant.b!=0u){atomicAdd(&energy[id].b,quant.b);}
           }
         }
       }
       workgroupBarrier();
     }
-    for(var j=lane;j<n*n;j+=256){
-      var pos=vec3u(0);
-      pos[axis]=x;
-      pos[u]=j&(n-1);
-      pos[v]=j>>shift;
-      let incoming=incident[j/256];
+    for(var k=0u;k<4u;k++){
+      let j=lane+k*256u;
+      if(j>=n*n){break;}
+      let incoming=incident[k];
       planes[1024+j]=pack(incoming);
-      planes[j]=pack(transport(pos,incoming,travel,scale,emptyStep));
+      if(swap){
+        let pos=vec3u(j&(n-1),x,j>>shift);
+        planes[j]=pack(transportColumn(pos,colSolid[k],colPartial[k],colBase[k],colL0[k],colL1[k],incoming,travel,scale,emptyStep));
+      }else{
+        var pos=vec3u(0);
+        pos[axis]=x;
+        pos[u]=j&(n-1);
+        pos[v]=j>>shift;
+        planes[j]=pack(transport(pos,incoming,travel,scale,emptyStep));
+      }
     }
     workgroupBarrier();
   }
 }
 
+`
+
+// Separate read-only module for resolve so energy reads stay non-atomic and cacheable.
+const resolveShader =
+  lightTypes +
+  sunColor +
+  surfaces +
+  `
+struct Params { n:u32, width:u32, height:u32, flags:u32 }
+@group(0) @binding(0) var<uniform> p:Params;
+@group(0) @binding(1) var<uniform> lights:Sources;
+@group(0) @binding(2) var surf:texture_2d<f32>;
+@group(0) @binding(5) var<storage,read> energy:array<u32>;
+@group(0) @binding(9) var albedo:texture_2d<f32>;
+@group(0) @binding(10) var result:texture_storage_2d<rgba16float,write>;
+
+const fixed=131072.0;
 fn direct(i:u32)->vec3f {
-  return vec3f(vec3u(atomicLoad(&energy[i].r),atomicLoad(&energy[i].g),atomicLoad(&energy[i].b)))/fixed;
+  let b=i*3u;
+  return vec3f(vec3u(energy[b],energy[b+1u],energy[b+2u]))*(1./fixed);
 }
 
 // Walk outward along eight image-space spokes. Each newly covered
@@ -219,47 +313,65 @@ fn resolve(@builtin(global_invocation_id) id:vec3u) {
   let wide=lights.info.y>32. && (p.flags&1)!=0;
   let reach=select(radius,lights.info.y/4.,wide);
   let taps=select(6,8,wide);
+  let sun=sunlightColor(lights.sun.y);
   var indirect=vec3f(0);
   var covered=0.0;
   // The eight spokes alternate between axial and diagonal. Round
   // diagonal offsets to the same pixels as the unit circle directions.
   const spokes=array(vec2i(1,0),vec2i(1,1),vec2i(0,1),vec2i(-1,1),
                       vec2i(-1,0),vec2i(-1,-1),vec2i(0,-1),vec2i(1,-1));
-  for(var a=0u;a<8 && (p.flags&3)!=0;a++){
+  const narrowAxial=array<i32,8>(1,3,6,10,15,21,28,36);
+  const narrowDiag=array<i32,8>(1,2,4,7,11,15,20,25);
+  const wideAxial=array<i32,8>(1,4,9,16,25,36,49,64);
+  const wideDiag=array<i32,8>(1,3,6,11,18,25,35,45);
+  let doBounce=(p.flags&1u)!=0u;
+  let doContacts=(p.flags&2u)!=0u;
+  let maxR2=4.*reach*reach;
+  let bias=radius*.012;
+  let bounds=vec2i(i32(p.width),i32(p.height));
+  for(var a=0u;a<8u && (doBounce || doContacts);a++){
     let dir=spokes[a];
-    let diagonal=(a&1)!=0;
+    let diagonal=(a&1u)!=0u;
     var horizon=0.0;
-    for(var k=1;k<=taps;k++){
-      let step=select(k*(k+1)/2,k*k,wide);
-      let offset=select(step,i32(.5+.70710678*f32(step)),diagonal);
+    for(var k=0;k<taps;k++){
+      let offset=select(
+        select(narrowAxial[k],narrowDiag[k],diagonal),
+        select(wideAxial[k],wideDiag[k],diagonal),
+        wide,
+      );
       var q=vec2i(origin)+dir*offset;
-      if(any(q<vec2i(0)) || any(q>=vec2i(i32(p.width),i32(p.height)))){break;}
+      if(any(q<vec2i(0)) || any(q>=bounds)){break;}
       // Snap the entire offscreen sample, including material and depth,
       // so the lookup always matches a receiver shaded in classify().
-      if(any(vec2u(q)-border>=size)){q&=vec2i(-2);}
+      if(border!=0u && any(vec2u(q)-border>=size)){q&=vec2i(-2);}
       let other=textureLoad(surf,q,0);
       if(other.w==0){continue;}
       let d=other.xyz-s.xyz;
-      let r=length(d);
-      if(r>=reach*2 || r<.001){continue;}
-      let h=max(0.0,(dot(n,d)-radius*.012)/r);
-      let gain=max(0.0,h-horizon);
-      if(gain<=0.){continue;}
+      let r2=dot(d,d);
+      if(r2>=maxR2 || r2<.000001){continue;}
+      let invR=inverseSqrt(r2);
+      let h=(dot(n,d)-bias)*invR;
+      if(h<=horizon){continue;}
+      let gain=h-horizon;
       // Exact cosine-weighted elevation differential is 0.5*(h^2 - horizon^2).
       // Keep linear facing cosine so grazing silhouettes stay temporally stable.
       let bounceGain=h*h-horizon*horizon;
       horizon=h;
-      covered+=gain*(1-smoothstep(0.0,radius,r));
-      if((p.flags&1)!=0){
-        let facing=max(0.0,dot(decodeNormal(other.w),-d)/r);
-        let material=textureLoad(albedo,q,0);
-        let incoming=direct(u32(q.x)+u32(q.y)*p.width)+sunlightColor(lights.sun.y)*(3.*material.a);
-        let falloff=select(1.-smoothstep(0.0,2.*reach,r),1.-smoothstep(.3*reach,2.*reach,r),wide);
-        indirect+=incoming*material.rgb*(bounceGain*facing*falloff);
+      let r=r2*invR;
+      if(doContacts){covered+=gain*(1-smoothstep(0.0,radius,r));}
+      if(doBounce){
+        let facing=dot(decodeNormal(other.w),-d)*invR;
+        if(facing>0.){
+          let material=textureLoad(albedo,q,0);
+          let incoming=direct(u32(q.x)+u32(q.y)*p.width)+sun*(3.*material.a);
+          let falloff=select(1.-smoothstep(0.0,2.*reach,r),1.-smoothstep(.3*reach,2.*reach,r),wide);
+          indirect+=incoming*material.rgb*(bounceGain*facing*falloff);
+        }
       }
+      if(horizon>=.999){break;}
     }
   }
-  let visibility=select(1.0,max(.42,1-covered*.19),(p.flags&2)!=0);
+  let visibility=select(1.0,max(.42,1-covered*.19),doContacts);
   // Keep lamp energy for the bounce, but publish only the indirect
   // part when the material pass evaluates individual lamps.
   var lit=indirect*select(.30,.42,wide);
@@ -301,8 +413,9 @@ fn imageSample(p:vec3f,n:vec3f,screen:vec2f)->vec4f {
 
 export async function imageKernels(device) {
   const shader = device.createShaderModule({ code: compute })
+  const resolver = device.createShaderModule({ code: resolveShader })
   const module = device.createShaderModule({ code: surfaceShader })
-  for (const m of [shader, module]) {
+  for (const m of [shader, resolver, module]) {
     const info = await m.getCompilationInfo()
     const errors = info.messages.filter(x => x.type === 'error')
     if (errors.length) throw Error(errors.map(x => x.lineNum + ' ' + x.message).join('\n'))
@@ -322,12 +435,16 @@ export async function imageKernels(device) {
     fragment: { module, entryPoint: 'surface', targets: [{ format: 'rgba16float' }, { format: 'rgba8unorm' }] },
     depthStencil: { format: 'depth24plus', depthCompare: 'less', depthWriteEnabled: true },
   })
-  const entries = await Promise.all(
-    ['count', 'prefix', 'scatter', 'trace', 'resolve'].map(async entryPoint => [
+  const entries = await Promise.all([
+    ...['count', 'prefix', 'scatter', 'trace'].map(async entryPoint => [
       entryPoint,
       await device.createComputePipelineAsync({ layout: 'auto', compute: { module: shader, entryPoint } }),
     ]),
-  )
+    [
+      'resolve',
+      await device.createComputePipelineAsync({ layout: 'auto', compute: { module: resolver, entryPoint: 'resolve' } }),
+    ],
+  ])
   return { surface, ...Object.fromEntries(entries) }
 }
 
@@ -461,7 +578,7 @@ export class ImageSweep {
     }
     const blocks = Math.ceil(size / 128)
     this.sortSteps = [
-      step('count', [0, 1, 2, 3, 4], blocks),
+      step('count', [0, 1, 2, 3], blocks),
       step('prefix', [0, 3], 1),
       step('scatter', [0, 1, 2, 3, 4], blocks),
     ]

@@ -59,6 +59,7 @@ struct RayHit { t:f32,id:u32,uv:vec2f }
 fn tri(t:u32)->vec3u{return vec3u(triangles[t*3],triangles[t*3+1],triangles[t*3+2]);}
 fn intersect(origin:vec3f,dir:vec3f,tmin:f32,tmax:f32,shadow:bool)->RayHit{
  let inv=1./select(dir,vec3f(1e-12),abs(dir)<vec3f(1e-12));
+ let negOriginInv=-origin*inv;
  var best=RayHit(tmax,0xffffffffu,vec2f(0));
 `
 
@@ -72,13 +73,14 @@ const leafTest = `
    let e=vertex(ids.y)-v;let f=vertex(ids.z)-v;
    let h=cross(dir,f);let det=dot(e,h);
    if(abs(det)<1e-10){continue;}
+   let invDet=1./det;
    let r=origin-v;
-   let u=dot(r,h)/det;
+   let u=dot(r,h)*invDet;
    if(u<0.||u>1.){continue;}
    let q=cross(r,e);
-   let w=dot(dir,q)/det;
+   let w=dot(dir,q)*invDet;
    if(w<0.||w+u>1.){continue;}
-   let distance=dot(f,q)/det;
+   let distance=dot(f,q)*invDet;
    if(distance<=tmin||distance>best.t||(distance==best.t&&(best.id==0xffffffffu||t>=best.id))){continue;}
    if(!opaque(ids,vec3f(1.-u-w,u,w))){continue;}
    best=RayHit(distance,t,vec2f(u,w));
@@ -91,8 +93,8 @@ export const traversal =
  var i=0u;
  while(i<nodes[0].escape){
   let node=nodes[i];
-  let a=(node.lo-origin)*inv;
-  let b=(node.hi-origin)*inv;
+  let a=node.lo*inv+negOriginInv;
+  let b=node.hi*inv+negOriginInv;
   let lo=min(a,b);let hi=max(a,b);
   if(!(max(max(lo.x,lo.y),max(tmin,lo.z))<=min(min(hi.x,hi.y),min(best.t,hi.z)))){
    i=node.escape;continue;
@@ -127,8 +129,8 @@ export const pairedTraversal = moving =>
        : ''
    }
    let left=a.escape; let right=b.escape;
-   let l1=(a.lo-origin)*inv; let l2=(a.hi-origin)*inv;
-   let r1=(b.lo-origin)*inv; let r2=(b.hi-origin)*inv;
+   let l1=a.lo*inv+negOriginInv; let l2=a.hi*inv+negOriginInv;
+   let r1=b.lo*inv+negOriginInv; let r2=b.hi*inv+negOriginInv;
    let l=min(l1,l2); let lh=max(l1,l2);
    let r=min(r1,r2); let rh=max(r1,r2);
    let ld=max(max(l.x,l.y),max(tmin,l.z));

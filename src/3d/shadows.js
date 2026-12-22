@@ -112,20 +112,6 @@ fn cluster(@builtin(global_invocation_id) id:vec3u) {
 }
 `
 
-// Emit groups of four independent texture reads. Check for full occlusion
-// between groups. A small lamp set can afford closer spacing, especially
-// near the receiver where steps and plinths meet the floor.
-function gridSamples(count, curve) {
-  const taps = []
-  for (let i = 0; i < count; i++) {
-    const t = (i + 0.5) / count
-    const distance = t * (1 - curve + curve * t)
-    if (i && i % 4 === 0) taps.push('if(occlusion>=opaque){return 0.;}')
-    taps.push(`occlusion=max(occlusion,textureSampleLevel(density,filtering,origin+ray*${distance.toFixed(9)},0.).r);`)
-  }
-  return taps.join('\n')
-}
-
 const gridTrace = `
 // Sample every lamp against one static occupancy or distance field.
 // Procedural clearance stores signed distance [-1.5, +24.0] cells.
@@ -190,8 +176,23 @@ fn gridShadow(density:texture_3d<f32>,filtering:sampler,delta:vec3f,n:vec3f,inde
   let origin=start*invExtent;
   let ray=(lamp-start)*invExtent;
   var occlusion=0.;
-  if(unclustered){
-    ${gridSamples(12, 0.5)}
+  if(!clusteredOnly && unclustered){
+    let rayCells=length(ray)*f32(resolution);
+    let steps=min(64u,max(12u,u32(ceil(rayCells*.65))));
+    let invSteps=1./f32(steps);
+    let maxT=(f32(steps)-.5)*invSteps;
+    for(var k=0u;k<steps;k+=4u){
+      let t0=(f32(k)+.5)*invSteps;
+      let t1=min(maxT,(f32(k+1u)+.5)*invSteps);
+      let t2=min(maxT,(f32(k+2u)+.5)*invSteps);
+      let t3=min(maxT,(f32(k+3u)+.5)*invSteps);
+      let s0=textureSampleLevel(density,filtering,origin+ray*t0,0.).r;
+      let s1=textureSampleLevel(density,filtering,origin+ray*t1,0.).r;
+      let s2=textureSampleLevel(density,filtering,origin+ray*t2,0.).r;
+      let s3=textureSampleLevel(density,filtering,origin+ray*t3,0.).r;
+      occlusion=max(occlusion,max(max(s0,s1),max(s2,s3)));
+      if(occlusion>=opaque){return 0.;}
+    }
   }else{
     for(var k=0;k<4;k++){
       occlusion=max(occlusion,textureSampleLevel(density,filtering,origin+ray*((f32(k)+.5)/8.),0.).r);
@@ -217,6 +218,7 @@ export const mappedVisibility =
 @group(0) @binding(7) var<storage,read> blocks:array<Block>;
 
 override useFallback:bool=true;
+override cityAtlas:bool=false;
 @group(0) @binding(15) var fallbackGrid:texture_3d<f32>;
 @group(0) @binding(16) var fallbackSampler:sampler;
 fn visible(delta:vec3f,n:vec3f,index:u32,contact:vec3f,unclustered:bool) -> f32 {
@@ -228,13 +230,13 @@ fn visible(delta:vec3f,n:vec3f,index:u32,contact:vec3f,unclustered:bool) -> f32 
   let dims=vec2f(textureDimensions(shadows));
   // The first two lamps occupy the top row. Each lower row holds
   // four lamps at half resolution, with all six faces contiguous.
-  let smaller=sources.info.y<=32. && index>=${movingLights}u;
-  let cols=select(${columns}u,${outdoorColumns}u,sources.info.w>0.);
-  let width=dims.x/select(select(12.,24.,smaller),f32(cols),sources.info.y>32.);
+  let smaller=!cityAtlas && sources.info.y<=32. && index>=${movingLights}u;
+  let cols=select(select(${columns}u,${outdoorColumns}u,sources.info.w>0.),${columns}u,cityAtlas);
+  let width=dims.x/select(select(select(12.,24.,smaller),f32(cols),sources.info.y>32.),f32(${columns}u),cityAtlas);
   let major=max(max(abs(delta.x),abs(delta.y)),abs(delta.z));
   // Move the receiver toward the lit side by roughly one texel to
   // avoid self-shadowing on steep surfaces. Recompute the cube face.
-  let biasScale=select(select(1.65,1.15,sources.info.y>32. && sources.info.w==0.),.85,unclustered);
+  let biasScale=select(select(select(1.65,1.15,sources.info.y>32. && sources.info.w==0.),.85,unclustered),1.15,cityAtlas);
   let d=delta+n*(biasScale*major/width+.003);
   let a=abs(d);
   let axis=select(select(2u,1u,a.y>=a.z),0u,a.x>=max(a.y,a.z));
@@ -242,8 +244,8 @@ fn visible(delta:vec3f,n:vec3f,index:u32,contact:vec3f,unclustered:bool) -> f32 
   let z=max(abs(q.z),near);
   let face=index*6+axis*2+u32(q.z<0);
   // Only imported scenes put half-size tiles below the two full-size maps.
-  let model=sources.info.y<=32. && dims.y>width;
-  let t=lampTilt(model,index);
+  let model=!cityAtlas && sources.info.y<=32. && dims.y>width;
+  let t=select(lampTilt(model,index),tilt,cityAtlas);
   let uv=(shadowProject(q.xy,t)/z*.5+.5)*width;
   var origin=vec2f(vec2u(face%cols,face/cols))*width;
   if(smaller){
@@ -257,7 +259,7 @@ fn visible(delta:vec3f,n:vec3f,index:u32,contact:vec3f,unclustered:bool) -> f32 
   // depth error in that direction only, bounded by the cache spacing.
   // Small local lamps in the valley use hardware bilinear PCF on
   // distant surfaces. Keep the larger filter close to the emitter.
-  if(sources.info.w<0. && major>1.){
+  if(!cityAtlas && sources.info.w<0. && major>1.){
     return textureSampleCompareLevel(shadows,comparison,(origin+clamp(uv,lo,hi))/dims,1.-near/z);
   }
   let towardLight=smoothstep(0.,.05*major,dot(contact,-delta));
@@ -270,7 +272,7 @@ fn visible(delta:vec3f,n:vec3f,index:u32,contact:vec3f,unclustered:bool) -> f32 
   let projectionScale=sqrt(1.+tilt*tilt)/(1.+tilt);
   let shadowStep=2.*major/(width*projectionScale);
   let citySpacing=clamp(.8*cacheStep/shadowStep,min(1.,dot(contact,contact)),1.6);
-  let spacing=select(select(1.4,citySpacing,sources.info.y>32. && sources.info.w==0.),1.1,unclustered);
+  let spacing=select(select(select(1.4,citySpacing,sources.info.y>32. && sources.info.w==0.),1.1,unclustered),citySpacing,cityAtlas);
   // On a slope, neighboring rays can hit the receiver itself closer
   // to the lamp. Inverse depth is linear on a plane. Transform its
   // gradient by the inverse transpose of the shadow projection and
@@ -299,6 +301,19 @@ fn visible(delta:vec3f,n:vec3f,index:u32,contact:vec3f,unclustered:bool) -> f32 
     return filtered/25.;
   }
   let invDims=1./dims;
+  if(cityAtlas){
+    let step=spacing*.55;
+    let t0=clamp(uv+vec2f(-step,-step),lo,hi);
+    let t1=clamp(uv+vec2f(step,-step),lo,hi);
+    let t2=clamp(uv+vec2f(-step,step),lo,hi);
+    let t3=clamp(uv+vec2f(step,step),lo,hi);
+    return .25*(
+      textureSampleCompareLevel(shadows,comparison,(origin+t0)*invDims,receiverDepth-max(0.,dot(grad,t0-uv)))+
+      textureSampleCompareLevel(shadows,comparison,(origin+t1)*invDims,receiverDepth-max(0.,dot(grad,t1-uv)))+
+      textureSampleCompareLevel(shadows,comparison,(origin+t2)*invDims,receiverDepth-max(0.,dot(grad,t2-uv)))+
+      textureSampleCompareLevel(shadows,comparison,(origin+t3)*invDims,receiverDepth-max(0.,dot(grad,t3-uv)))
+    );
+  }
   var sum=0.;
   for(var y=-1;y<=1;y++){
     for(var x=-1;x<=1;x++){
@@ -406,6 +421,7 @@ const cacheShader = outdoor =>
   chartType +
   `
 @group(0) @binding(0) var<storage,read> charts:array<Chart>;
+@group(0) @binding(1) var<storage,read> buried:array<u32>;
 @group(0) @binding(3) var<uniform> sources:Sources;
 ` +
   directLighting +
@@ -416,12 +432,22 @@ struct Surface {
   @location(0) world:vec3f,
   @location(1) normal:vec3f,
   @location(2) contact:vec4f,
+  @location(3) @interpolate(flat) inset:vec4f,
 }
 @vertex fn surface(@location(0) p:vec3f,@location(1) n:vec3f,@builtin(vertex_index) id:u32)->Surface{
   let chart=charts[id];
-  return Surface(vec4f(chart.clip,0,1),p,n,chart.contact);
+  let face=id/6u;
+  var inset=vec4f(1e9,1e9,-1e9,-1e9);
+  if((buried[2u+(face>>5u)]&(1u<<(face&31u)))!=0u){
+    let base=face*6u;
+    let dims=vec2f(f32(buried[0]),f32(buried[1]));
+    inset=vec4f(charts[base].uv*dims+1.9,charts[base+2u].uv*dims-1.9);
+  }
+  return Surface(vec4f(chart.clip,0,1),p,n,chart.contact,inset);
 }
 @fragment fn irradiance(i:Surface)->@location(0) vec4f {
+  // Skip the buried interior beyond a two-texel rim, matching surfacePoints().
+  if(all(i.clip.xy>=i.inset.xy) && all(i.clip.xy<=i.inset.zw)){discard;}
   // Affect only the strip and its bilinear neighbors. A surface can
   // reappear on the far side of a narrow obstruction.
   let texel=sources.info.y/${cacheResolution}.;
@@ -472,8 +498,9 @@ class SurfaceCache {
       this.bounceUV = upload(device, coordinates(coarse), GPUBufferUsage.STORAGE)
     }
     const inputs = [{ binding: 0, resource: { buffer: this.charts } }]
+    const buried = buriedFaces(scene)
     if (shared) {
-      const points = surfacePoints(atlas, mesh, extent, data, buriedFaces(scene))
+      const points = surfacePoints(atlas, mesh, extent, data, buried)
       this.points = device.createBuffer({
         size: points.byteLength,
         usage: GPUBufferUsage.STORAGE,
@@ -483,6 +510,13 @@ class SurfaceCache {
       this.points.unmap()
       inputs[0].resource.buffer = this.points
       inputs.push({ binding: 1, resource: this.view })
+    } else {
+      const words = new Uint32Array(2 + Math.max(1, Math.ceil(buried.length / 32)))
+      words[0] = atlas.width
+      words[1] = atlas.height
+      for (let i = 0; i < buried.length; i++) if (buried[i]) words[2 + (i >> 5)] |= 1 << (i & 31)
+      this.buried = upload(device, words, GPUBufferUsage.STORAGE)
+      inputs.push({ binding: 1, resource: { buffer: this.buried } })
     }
     if (shared || !sources.scene?.motion) inputs.push({ binding: 14, resource: sunView })
     this.charts.unmap()
@@ -530,6 +564,7 @@ class SurfaceCache {
     this.texture.destroy()
     this.charts.destroy()
     this.points?.destroy()
+    this.buried?.destroy()
     this.receivers?.destroy()
     this.bounceUV?.destroy()
   }
@@ -541,10 +576,16 @@ export function cachePipeline(device, shared, outdoor = false, small = false) {
     const make = constants =>
       device.createComputePipelineAsync({ layout: 'auto', compute: { module, entryPoint: 'shade', constants } })
     return Promise.all([
-      make({ gridKind: 1 }),
+      make({ gridKind: 1, clusteredOnly: true }),
+      make({ gridKind: 1, clusteredOnly: false }),
       make({ gridKind: 2, clusteredOnly: true }),
       make({ gridKind: 2, clusteredOnly: false }),
-    ]).then(([grid, clearanceCity, clearanceSmall]) => ({ grid, clearanceCity, clearanceSmall }))
+    ]).then(([gridCity, gridSmall, clearanceCity, clearanceSmall]) => ({
+      gridCity,
+      gridSmall,
+      clearanceCity,
+      clearanceSmall,
+    }))
   }
   const cacheModule = device.createShaderModule({ code: cacheShader(outdoor) })
   return device.createRenderPipelineAsync({
@@ -565,7 +606,7 @@ export function cachePipeline(device, shared, outdoor = false, small = false) {
     fragment: {
       module: cacheModule,
       entryPoint: 'irradiance',
-      constants: { useFallback: outdoor || small, clusteredOnly: !small },
+      constants: { useFallback: outdoor || small, clusteredOnly: !small, cityAtlas: !outdoor && !small },
       targets: [
         {
           format: 'rgba16float',
@@ -608,7 +649,8 @@ export async function shadowPipelines(device) {
 // Cache conservative face lists for the animated city. Test each mesh
 // quad's bounds against the lamp's range and the six 90-degree frusta.
 // Expand bounds by the motion allowance, never the actual shadow.
-function bounds({ mesh, boxStarts = [], motion }) {
+function bounds(scene) {
+  const { mesh, boxStarts = [], motion } = scene
   const boxes = faceBounds(mesh)
   const starts = new Uint8Array(boxes.length / 6)
   for (const vertex of boxStarts) starts[vertex / 6] = 1
@@ -618,10 +660,10 @@ function bounds({ mesh, boxStarts = [], motion }) {
       boxes[i] -= motion.span + (motion.offset ?? 0)
       boxes[i + 3] += motion.span - (motion.offset ?? 0)
     }
-  return { boxes, starts }
+  return { boxes, starts, buried: buriedFaces(scene) }
 }
 
-function casters(device, { boxes, starts }, lamp, margin) {
+function casters(device, { boxes, starts, buried }, lamp, margin) {
   const center = lamp.position.slice()
   const lists = Array.from({ length: 6 }, () => [])
   const lo = [0, 0, 0],
@@ -653,6 +695,7 @@ function casters(device, { boxes, starts }, lamp, margin) {
       mask >>= 1
       if (!visible) continue
     }
+    if (buried[j / 6]) continue
     for (let k = 0; k < 3; k++) {
       lo[k] = boxes[j + k] - center[k] - margin[k]
       hi[k] = boxes[j + 3 + k] - center[k] + margin[k]
@@ -749,7 +792,9 @@ export class Shadows {
             ? this.city
               ? pipelines.gridCache.clearanceCity
               : pipelines.gridCache.clearanceSmall
-            : pipelines.gridCache.grid
+            : this.city
+              ? pipelines.gridCache.gridCity
+              : pipelines.gridCache.gridSmall
         this.cache = new SurfaceCache(
           device,
           cachePipe,
