@@ -43,9 +43,10 @@ The Citadel starts with **Shared grid** for all GI methods. Alpine river starts 
 - **Clearance shadows** shares a field of distances to nearby surfaces across all lamps. Filtering this field helps thin edges cast shadows. The shader samples up to 16 points per ray in the two-lamp scenes and eight elsewhere. Long rays can still skip blockers.
 - **Mesh maps** tests every lamp against depth rendered from that lamp. The cost grows with moving lamps and caster count. The Citadel caches direct lighting on mesh surfaces. Sponza and Bistro evaluate the material response at each visible pixel.
 - **Shared grid** tests up to 12 points per ray in the two-lamp scenes and eight elsewhere in a common occupancy texture. Procedural scenes use 192³ cells (6.75 MiB). The ferry updates just the strip it crosses. Sponza and Bistro build 96³ coverage grids (0.84 MiB) from triangle area and average material opacity. This saves shadow atlas memory but can blur edges or miss thin blockers. These grids are extra shadow data even with Image sweep.
+- **Analytic shadows** tests pixels against the solids that make up a level instead of a map or grid. Edges stay sharp at any distance and walls that touch leave no gap for light. It needs a static level built from boxes, boxes cut by planes and upright cones. The Citadel, Stone arcade, Light wells and Cornell room qualify. See [how it works](#analytic-shadows).
 - **Unshadowed** skips the lamp blocker test. It keeps lamp falloff, sun shadows, ambient occlusion and the selected GI solver. Expect light through walls.
 
-The [lighting settings](lamp-shadows.js) give the [lighting coordinator](lighting.js) separate direct and GI settings. One lamp upload supplies the direct pass and GI. Sweep RC and voxel cones publish bounced light only, except for ranked fill. Image sweep uses its own incident light for reflections and shows only the bounce in its preview. To start with a fixed method, use `?visibility=mesh`, `?visibility=grid`, `?visibility=clearance`, `?visibility=off` or `?visibility=budget`.
+The [lighting settings](lamp-shadows.js) give the [lighting coordinator](lighting.js) separate direct and GI settings. One lamp upload supplies the direct pass and GI. Sweep RC and voxel cones publish bounced light only, except for ranked fill. Image sweep uses its own incident light for reflections and shows only the bounce in its preview. To start with a fixed method, use `?visibility=mesh`, `?visibility=grid`, `?visibility=clearance`, `?visibility=analytic`, `?visibility=off` or `?visibility=budget`.
 
 **Ranked cost.** The atlas retains space for stable lamp IDs. Outside the Citadel, a limited budget also needs the same occupancy grid as Shared grid. This trades fewer map updates for grid sampling and may cost more when the lamps barely move.
 
@@ -504,7 +505,7 @@ Open **Methods** to change either GI or direct lamp lighting independently. The 
 The performance test uses the Citadel with 128 lamps, 1280 × 720, Game, 32³, one bounce, Smooth bloom, AO off and sunlight off. Image sweep uses a 512 × 288 bounce image. Surface cache refreshes every frame. The camera moves in every test. Lamps move except with Baked APV, where lighting is reused after the first frame.
 
 - **GI time** covers the GPU work to refresh indirect light, including volume injection, Image sweep receivers and any solver-specific relighting or filtering. Baked APV has no update during camera motion. Its first frame includes resolving the file and lighting the surfaces.
-- **Lamp time** covers clustering, shadow maps, lighting the surface cache and any separate fill pass for lamps outside the budget. Shared grid checks blockers while shading the cache. Unshadowed still lights surfaces. Where the draw shader evaluates lamps per pixel, that work stays in the frame time. Ranked maps with Voxel cones can fuse fill into GI. The overlay counts that combined pass once under GI.
+- **Lamp time** covers clustering, shadow maps, lighting the surface cache and any separate fill pass for lamps outside the budget. Shared grid checks blockers while shading the cache. Analytic shadows counts its lists of blockers here and tests them in the draw pass, so compare full frames. Unshadowed still lights surfaces. Where the draw shader evaluates lamps per pixel, that work stays in the frame time. Ranked maps with Voxel cones can fuse fill into GI. The overlay counts that combined pass once under GI.
 - **Sun** measures updates of the directional shadow map. **Draw** spans the main geometry pass through final composition, including any per-pixel lighting, preview, screen-space AO, bloom and god rays.
 - **Frame** spans the earliest GPU start to the latest finish across all recorded passes. It includes drawing, post-processing and any sun map update. It excludes CPU setup, network time and display synchronization. The live overlay samples at most once every 350 ms during animation. **Cached** means that stage did no work on the sampled frame.
 
@@ -520,10 +521,11 @@ The lamp table compares each method with path-traced direct light. The cameras a
 
 | Shadow edges / 100 | Lantern citadel | Stone arcade | Light wells | Cornell room | All 12 views |
 | ------------------ | --------------: | -----------: | ----------: | -----------: | -----------: |
-| Mesh maps          |            78.9 |         89.2 |        95.7 |         95.6 |         89.8 |
-| Ranked maps        |            74.1 |         68.9 |        83.8 |         75.1 |         75.5 |
-| Shared grid        |            78.3 |         61.4 |        73.9 |         58.1 |         67.9 |
-| Clearance shadows  |            84.1 |         65.7 |        76.5 |         69.6 |         74.0 |
+| Mesh maps          |            80.6 |         89.2 |        95.7 |         95.6 |         90.3 |
+| Ranked maps        |            75.7 |         81.5 |        93.3 |         85.5 |         84.0 |
+| Shared grid        |            78.3 |         75.2 |        83.4 |         78.6 |         78.9 |
+| Clearance shadows  |            84.2 |         76.9 |        80.6 |         80.4 |         80.5 |
+| Analytic shadows   |            97.7 |         98.3 |        97.0 |         98.9 |         98.0 |
 | Unshadowed         |            45.2 |         39.2 |        27.9 |         34.4 |         36.7 |
 
 The scenes vary in more than geometry. Citadel uses 128 lamps and 64 × 64 shadow map faces. Its reference uses 2,048 samples per pixel at 192 × 144. The three smaller scenes use 640 × 640 faces and two lamps, both evaluated at every reference sample (64 samples per pixel at 384 × 288). Ranked maps covers half the lamps in each case. Gaps between grid samples can produce visible steps across a floor. These still images measure the combined effect of the camera, geometry, lighting and rendering budgets. They cannot tell us how much each factor contributes or how stable an edge is in motion.
@@ -555,6 +557,24 @@ Full-frame GPU medians in milliseconds, before → after, on Apple M3 in headles
 | Unshadowed        |   1.64 → 1.64 | 1.70 → 1.70 | 1.70 → 1.70 |
 
 The two grid increases were at most one timer tick on average. Shared grid’s lamp pass on the pillar went from one tick to two while its frame median held steady. One Clearance floor run rose from 1.77 to 1.90 ms and the reversed pair was flat at 1.70 ms. Extra texture reads can still cost time, especially on other GPUs. The timing sample is too small to establish a zero-cost change.
+
+#### Analytic shadows
+
+A procedural level is a union of convex shapes, so a shadow test can use the shapes themselves. [Each solid](solids.js) is recorded next to its triangles: a box, a box cut by planes or an upright cone.
+
+**Finding blockers.** [Receivers](receivers.js) split the visible faces by plane and world cell. A [compute pass](analytic.js) lists the solids that can block each lamp from each receiver. Every entry marks which of the receiver's 4 × 4 tiles it can reach. Tiles that are fully lit or fully dark need no further tests. Lamps take turns in eight groups. A group's lists cover all the space its lamps can cross before the next turn, so the lists can be a few frames old while the tests use the exact position of each lamp.
+
+**Testing a pixel.** The draw pass tests the area a pixel covers on the surface, not a single point. The edge of a box and the lamp define a plane. Being on one side of it is a linear condition over the pixel. The shader finds the last face the light enters through and the first it leaves through, then checks that one condition at 16 samples. Cones use the two planes through the lamp that touch their sides. Each solid blocks a set of samples and the sets are combined, so shadows that touch or overlap leave no seam. Samples hidden by another solid do not count.
+
+**Bounce.** Surface links and the surface cache light their points with the same lists. Live probes trace the tree of solids instead. The volume methods keep their own lighting.
+
+The parts are well known: shaft culling, shadow volumes and coverage masks. We haven't found prior work that combines them this way for many moving lamps, so the table calls it potentially novel.
+
+Against the [path-traced shadow edges](#direct-shadow-fidelity) it averages 98.0 over the 12 views, and Mesh maps 90.3. In the Citadel with 128 moving lamps, building the lists takes 0.39 ms and the full frame 3.24 ms. Mesh maps takes 3.11 ms and Shared grid 2.1 ms. Lighting data uses 27.1 MiB of GPU memory, 52.1 MiB with Mesh maps and 33.2 MiB with Shared grid.
+
+The same change stopped using `discard` for lamps that are off. It kept the GPU from rejecting hidden surfaces before shading them. Frames before and after, in milliseconds: Mesh maps 3.24 → 3.11, Ranked maps 2.42 → 2.33, Shared grid 2.2 → 2.1, Clearance shadows 2.2 → 2.13, Unshadowed 1.7 → 1.57. The timer steps by about 0.066 ms. The GI table predates this change.
+
+**Limits.** Moving geometry and imported models have no solids. Setup sorts the faces on the CPU, which adds about 60 ms in the Citadel. Shadows are hard because the lamps are points.
 
 #### Reproducing the comparisons
 

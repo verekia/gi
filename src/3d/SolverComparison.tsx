@@ -118,48 +118,64 @@ export const lampBenchmarks = [
   {
     id: 'mesh',
     name: lampNames.mesh,
+    novelty: 'Established',
     description: 'Each lamp gets a shadow map. Fine detail costs more as you add lamps.',
-    lamps: 2.85,
-    lampRange: [2.82, 3.01],
-    ms: 3.24,
-    range: [3.21, 3.41],
+    lamps: 2.82,
+    lampRange: [2.82, 2.88],
+    ms: 3.11,
+    range: [3.08, 3.15],
   },
   {
     id: 'budget',
     name: lampNames.budget,
+    novelty: 'Adaptation',
     description:
       'Maps cover 64 of 128 lamps in Citadel and one of two elsewhere. The rest use cones in Citadel and grid shadows elsewhere.',
-    lamps: 1.77,
-    lampRange: [1.7, 2.23],
-    ms: 2.42,
-    range: [2.42, 3.15],
+    lamps: 1.7,
+    lampRange: [1.7, 1.77],
+    ms: 2.33,
+    range: [2.29, 2.36],
   },
   {
     id: 'grid',
     name: lampNames.grid,
+    novelty: 'Established',
     description: 'All lamps check the same 192³ grid. Thin walls can leak light.',
     lamps: 0.85,
-    lampRange: [0.79, 0.92],
-    ms: 2.2,
-    range: [2.16, 2.49],
+    lampRange: [0.85, 0.85],
+    ms: 2.1,
+    range: [2.03, 2.1],
   },
   {
     id: 'clearance',
     name: lampNames.clearance,
+    novelty: 'Adaptation',
     description: 'Stores distance to surfaces in a grid. Catches thinner blockers but can shimmer as the camera moves.',
-    lamps: 0.85,
+    lamps: 0.82,
     lampRange: [0.79, 1.11],
-    ms: 2.26,
-    range: [2.16, 2.82],
+    ms: 2.13,
+    range: [2.03, 2.62],
+  },
+  {
+    id: 'analytic',
+    name: lampNames.analytic,
+    novelty: 'Potentially novel',
+    description:
+      'Tests each pixel against the exact boxes and cones of a procedural level. The tests run while drawing, so compare full frames.',
+    lamps: 0.39,
+    lampRange: [0.39, 0.46],
+    ms: 3.24,
+    range: [3.21, 3.54],
   },
   {
     id: 'off',
     name: lampNames.off,
+    novelty: null,
     description: 'Lamps light surfaces through walls. Useful for checking how much shadows cost.',
     lamps: 0.33,
-    lampRange: [0.33, 0.39],
-    ms: 1.74,
-    range: [1.64, 1.9],
+    lampRange: [0.26, 0.33],
+    ms: 1.57,
+    range: [1.57, 1.57],
   },
 ] as const
 
@@ -374,7 +390,7 @@ function LampComparison() {
       <p>
         <strong>Fidelity</strong> compares direct shadows with path tracing. Choose shadow edges to see how well each
         method preserves outlines, or the whole view for the overall match. <strong>Lamp time</strong> always uses
-        Citadel with Sweep RC.
+        Citadel with Sweep RC. <strong>Novelty</strong> is our assessment, as in the GI table.
       </p>
       <div className="shadow-controls">
         <div className="picker small">
@@ -418,11 +434,12 @@ function LampComparison() {
             <th scope="col" className="metric">
               Lamp time
             </th>
+            <th scope="col">Novelty</th>
             <th scope="col">How shadows work</th>
           </tr>
         </thead>
         <tbody>
-          {lampBenchmarks.map(({ id, name, lamps, lampRange, ms, range, description }) => (
+          {lampBenchmarks.map(({ id, name, novelty, lamps, lampRange, ms, range, description }) => (
             <tr key={id}>
               <th scope="row">
                 <button type="button" data-visibility={id}>
@@ -431,6 +448,10 @@ function LampComparison() {
               </th>
               <Fidelity views={selected.map(row => row[id][edges ? 1 : 0])} labels={labels} />
               <Timing id={id} topic="lamps" value={lamps} range={lampRange} frame={ms} frameRange={range} />
+              <td className="novelty" data-novelty={novelty}>
+                <span className="metric-label">Novelty</span>
+                {novelty ?? '—'}
+              </td>
               <td className="explanation">{description}</td>
             </tr>
           ))}

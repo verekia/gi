@@ -84,8 +84,8 @@ export function Pipeline() {
         </dl>
         <p>
           Passes can overlap. The frame spans the first start to the last finish. Draw time includes per-pixel lighting.
-          Lamp shadows measures shadow map updates. Shared grid checks run inline during lighting. A cached pass needed
-          no update in this sample.
+          Lamp shadows measures shadow map updates. Shared grid checks run inline during lighting. For Analytic shadows
+          it measures the lists of blockers. A cached pass needed no update in this sample.
         </p>
       </details>
     </figure>

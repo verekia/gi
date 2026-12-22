@@ -470,13 +470,19 @@ export function lightingMemory(scene, volume, renderer, emit) {
     (emit.solids?.size ?? 0) +
     (voxels?.size ?? 0)
   if (shadows) {
-    const { cache, texture, blocks, casters, lists, shared } = shadows
-    if (shared || shadows.fallbackTexture?.width > 1) ram += scene.blockers?.byteLength ?? 0
-    if (shadows.fallbackTexture) vram += shadows.fallbackTexture.width ** 3
-    if (casters) ram += casters.boxes.byteLength + casters.starts.byteLength
-    // R8 shared visibility or depth24plus estimated at 4 bytes per texel.
-    vram += blocks.size + texture.width * texture.height * texture.depthOrArrayLayers * (shared ? 1 : 4)
-    for (const list of lists) if (list) vram += list.buffer.size
+    const { cache, texture, blocks, casters, lists, shared, analytic } = shadows
+    if (analytic) {
+      // Solids are plain arrays of numbers.
+      ram += 8 * (scene.solids.bounds.length + scene.solids.planes.length)
+      vram += shadows.bytes
+    } else {
+      if (shared || shadows.fallbackTexture?.width > 1) ram += scene.blockers?.byteLength ?? 0
+      if (shadows.fallbackTexture) vram += shadows.fallbackTexture.width ** 3
+      if (casters) ram += casters.boxes.byteLength + casters.starts.byteLength
+      // R8 shared visibility or depth24plus estimated at 4 bytes per texel.
+      vram += blocks.size + texture.width * texture.height * texture.depthOrArrayLayers * (shared ? 1 : 4)
+      for (const list of lists) if (list) vram += list.buffer.size
+    }
     if (cache) {
       vram +=
         cache.texture.width * cache.texture.height * 8 +

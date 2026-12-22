@@ -16,6 +16,11 @@ export function supportsGI(scene, solver) {
   return giIds.includes(solver)
 }
 
+// Analytic shadows need a static level made of convex solids.
+export function supportsLamps(scene, method) {
+  return method !== 'analytic' || (scene !== 'harbor' && !imported(scene))
+}
+
 export function shadowBudget(scene) {
   if (scene === 'citadel') return 64
   if (scene === 'harbor') return 8
@@ -35,7 +40,8 @@ export function lightingDefaults(scene, solver) {
 }
 
 export function directLighting(method, scene, budget = shadowBudget(scene), adaptive = false) {
-  if (!['native', 'budget', 'mesh', 'grid', 'off'].includes(method)) throw RangeError('Unknown direct lighting method')
+  if (!['native', 'budget', 'mesh', 'grid', 'analytic', 'off'].includes(method))
+    throw RangeError('Unknown direct lighting method')
   const budgeted = method === 'budget'
   if (budgeted && (!Number.isInteger(budget) || budget < 1 || budget > 256))
     throw RangeError('Invalid mesh shadow budget')
@@ -46,7 +52,8 @@ export function directLighting(method, scene, budget = shadowBudget(scene), adap
     gridFallback,
     method,
     separate: method !== 'native',
-    shared: method === 'grid' || method === 'off',
+    shared: method === 'grid' || method === 'analytic' || method === 'off',
+    analytic: method === 'analytic',
     budgeted,
     budget: budgeted ? budget : 256,
     adaptive: budgeted && adaptive,
@@ -60,8 +67,8 @@ export function lightingPlan(scene, { solver, visibility = 'auto', budget, adapt
   const compact = preset.gi === 'compact'
   const useSurface = surface && preset.gi === 'cones' && supportsGI(scene, 'surface')
   const gi = compact || useSurface ? 'surface' : preset.gi
-  const choice = visibility === 'auto' ? preset.direct : visibility
-  if (!lampIds.includes(choice)) throw RangeError('Unknown lamp shadow method')
+  if (visibility !== 'auto' && !lampIds.includes(visibility)) throw RangeError('Unknown lamp shadow method')
+  const choice = visibility === 'auto' || !supportsLamps(scene, visibility) ? preset.direct : visibility
   const visibilityId = clearance && choice === 'grid' ? 'clearance' : choice
   const direct = directLighting(visibilityId === 'clearance' ? 'grid' : visibilityId, scene, budget, adaptive)
   if (visibilityId === 'clearance') direct.blockerSize = imported(scene) ? modelClearanceSize : clearanceSize

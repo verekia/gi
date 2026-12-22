@@ -5,7 +5,7 @@ import { sunlight, daylightPresets, rayPresets } from './sun.js'
 import { sceneFromURL, sceneURL, scenes } from './routes.js'
 import { models, loadModel, moveModelLight } from './models.js'
 import { prepareLighting, bindLighting, updateTransport, encodeLighting, transportSettings } from './lighting.js'
-import { lightingDefaults, lightingPlan, shadowBudget, supportsGI } from './lamp-shadows.js'
+import { lightingDefaults, lightingPlan, shadowBudget, supportsGI, supportsLamps } from './lamp-shadows.js'
 import { lampKey, loadAPV } from './apv.js'
 import { defaultCount, lampColor, sceneLamps } from './lamps.js'
 import { orbitRadius } from './citadel.js'
@@ -790,6 +790,10 @@ function restrictControls(imported) {
     option.disabled = option.hidden = !supportsGI(name, option.value)
   }
   for (const choice of choices) choice.disabled = !supportsGI(name, choice.dataset.solver)
+  for (const option of visibility.options) {
+    option.disabled = option.hidden = !supportsLamps(name, option.value)
+  }
+  for (const choice of shadowChoices) choice.disabled = !supportsLamps(name, choice.dataset.visibility)
   const capacity = sceneLamps(name).length
   for (const option of budget.options) {
     option.disabled = option.hidden = +option.value >= capacity && +option.value !== 256
@@ -797,6 +801,7 @@ function restrictControls(imported) {
   const selectedBudget = budgets.get(name) ?? shadowBudget(name)
   budget.value = String(+selectedBudget >= capacity ? 256 : selectedBudget)
   visibility.value = sceneShadows.get(name) ?? lightingDefaults(name).direct
+  if (visibility.selectedOptions[0].disabled) visibility.value = lightingDefaults(name).direct
   if (algorithm.selectedOptions[0].disabled) algorithm.value = lightingDefaults(name, algorithm.value).gi
   selectDay($('#scene').value)
   const ao = $('#ao')

@@ -12,6 +12,7 @@ import { drawModel, prepareLandscape, TerrainBuffer, terrainKey } from './deferr
 import { materialPipelines } from './pbr.js'
 import { modelLinkPipelines } from './model-links.js'
 import { linkPipelines } from './links.js'
+import { AnalyticShadows, analyticPipelines, pixelLighting, tracedLighting } from './analytic.js'
 import { cachePipeline, cachedLighting, directLighting, sharedLighting, shadowPipelines, Shadows } from './shadows.js'
 import { receiverOffset } from './sweep.js'
 import { imageLighting } from './image-sweep.js'
@@ -61,8 +62,15 @@ fn directFill(p:vec3f, n:vec3f) -> vec3f {
           sq.y*fillFace(uv,select(3,2,n.y>0)) +
           sq.z*fillFace(uv,select(5,4,n.z>0)))/3.14159265;
 }`
-const lampTerm = (separate, cached) =>
-  cached ? 'textureSampleLevel(directMap,linearSampler,i.chart,0).rgb' : separate ? 'direct(i.world,n)' : 'vec3f(0)'
+const sampleMask = ',@builtin(sample_mask) covered:u32'
+const lampTerm = (separate, cached, shared) =>
+  cached
+    ? 'textureSampleLevel(directMap,linearSampler,i.chart,0).rgb'
+    : pixelLighting[shared]
+      ? 'pixelLight(i.world,n,covered)'
+      : separate
+        ? 'direct(i.world,n)'
+        : 'vec3f(0)'
 const geometry = (
   image,
   separate = false,
@@ -107,6 +115,9 @@ fn project(pos:vec3f, normal:vec3f, m:vec3f, index:u32) -> Vertex {
     let l = sources.items[index].sphere;
     color = -sources.items[index].color.rgb-1;
     p = l.xyz + l.w*pos;
+    // Collapse a lamp that is off. A discard would hide it too, but keeps
+    // tile-based GPUs from rejecting covered surfaces before shading them.
+    if (all(color==vec3f(-1))) { p=v.eye.xyz; }
   }
   let delta = (p-v.eye.xyz)*(32/sources.info.y);
   let z = dot(delta,v.forward.xyz);
@@ -116,7 +127,7 @@ fn project(pos:vec3f, normal:vec3f, m:vec3f, index:u32) -> Vertex {
 }
 ${image ? imageLighting : patches ? facePatchLighting : volumeLighting}
 ${fill ? fillLighting(fill) : ''}
-${cached ? cachedLighting() : shared ? sharedLighting : separate ? directLighting : ''}
+${cached ? cachedLighting() : (pixelLighting[shared] ?? (shared ? sharedLighting : separate ? directLighting : ''))}
 ${sparse ? '@group(0) @binding(' + (cached ? 7 : 9) + ') var bounceMap:texture_2d<f32>; @group(0) @binding(8) var<storage,read> receiverUV:array<vec2f>;' : ''}
 ${sunMaterial}
 fn hash(p:vec3f) -> f32 {
@@ -133,18 +144,17 @@ fn meshContact(uv:vec2f)->f32 {
   let first=1.-min(strength,1.)*(1.-open);
   return first*(1.-max(strength-1.,0.)*(1.-open));
 }
-@fragment fn mappedMaterial(i:Vertex) -> @location(0) vec4f {
-  return shade(i,meshContact(i.uv));
+@fragment fn mappedMaterial(i:Vertex${pixelLighting[shared] ? sampleMask : ''}) -> @location(0) vec4f {
+  return shade(i,meshContact(i.uv),${pixelLighting[shared] ? 'covered' : '15u'});
 }
-@fragment fn material(i:Vertex) -> @location(0) vec4f {
-  return shade(i,1);
+@fragment fn material(i:Vertex${pixelLighting[shared] ? sampleMask : ''}) -> @location(0) vec4f {
+  return shade(i,1,${pixelLighting[shared] ? 'covered' : '15u'});
 }
-fn shade(i:Vertex, ambient:f32) -> vec4f {
+fn shade(i:Vertex, ambient:f32, covered:u32) -> vec4f {
   let n = normalize(i.normal);
   if (i.material.r < 0) {
     let c = -i.material-1;
     let facing = clamp(dot(n,normalize(v.eye.xyz-i.world)),0.0,1.0);
-    if (all(c==vec3f(0))) { discard; }
     return vec4f(c*(0.6+0.4*facing)+vec3f(2.5*pow(facing,3)),1);
   }
   ${
@@ -162,9 +172,9 @@ fn shade(i:Vertex, ambient:f32) -> vec4f {
   }
   // A sparse cache stores bounce separately. Its optional cone field
   // carries direct lamps outside the map budget.
-  let directLight=${lampTerm(separate, cached)}${sparse ? ' + field' : ''}${fill ? ' + directFill(i.world,n)' : ''}+sunlightColor(sources.sun.y)*daylight(i.world,n);
+  let directLight=${lampTerm(separate, cached, shared)}${sparse ? ' + field' : ''}${fill ? ' + directFill(i.world,n)' : ''}+sunlightColor(sources.sun.y)*daylight(i.world,n);
   let sky = 0.15+0.68*max(0.0,dot(n,normalize(vec3f(-.4,1,.3))))+0.15*n.y;
-  let base = vec3f(.17,.21,.3)*sky*v.skyFill${sparse && !cached ? '*bounce.a' : ''};
+  let base = vec3f(.17,.21,.3)*sky*v.skyFill${sparse && !cached && !pixelLighting[shared] ? '*bounce.a' : ''};
   let grain = 0.94+0.12*hash(floor(i.world*15));
   let surface = i.material*grain;
   let lit=directLight+indirect;
@@ -390,10 +400,9 @@ export class Renderer {
   }
 
   bindFaces(mapped) {
-    const cache = this.shadows?.cache
-    const cached = !!cache && !this.shadows.environment
+    const cached = !!this.shadows?.cache && !this.shadows.environment && !this.shadows.analytic
     const sparse = this.shadows?.cacheLayout === 'receivers'
-    const shared = !!this.shadows?.shared && !cached
+    const shared = this.shadows?.analytic ? 'analytic' : !!this.shadows?.shared && !cached
     const fill = this.fillDraw ? (this.sources.fill.order === 2 ? 0.4 : 0.6) : 0
     const deferred = this.deferred
     const key = [!!this.image, !!this.shadows, cached, sparse, shared, fill, !!mapped, !!this.patches, deferred].join()
@@ -422,7 +431,7 @@ export class Renderer {
     const inputs = [
       ...this.resources,
       mapped ? this.map.texture.createView() : null,
-      ...(cache ? this.cacheResources : this.extras),
+      ...(this.levelDraw ? this.levelResources : this.extras),
     ]
     if (this.patches) {
       inputs[1] = this.patches.output
@@ -580,14 +589,31 @@ export class Renderer {
       renderer.materials = materials
       renderer.shadowPipelines.materialDepth = materials.depth
     }
-    renderer.prepareProbes = async () => {
-      if (renderer.probePipelines) return
-      const [probes, grid] = await Promise.all([
-        probePipelines(device),
-        probePipelines(device, true),
-        renderer.prepareGrid(),
+    renderer.prepareProbes = async (analytic = false) => {
+      const key = analytic ? 'relightAnalytic' : 'relightGrid'
+      if (renderer.probePipelines?.[key]) return
+      const [probes, lamps] = await Promise.all([
+        renderer.probePipelines ?? probePipelines(device),
+        probePipelines(device, analytic ? tracedLighting : sharedLighting),
+        analytic || renderer.prepareGrid(),
       ])
-      renderer.probePipelines = { ...probes, relightGrid: grid.relightFaces }
+      renderer.probePipelines = { ...probes, [key]: lamps.relightFaces }
+    }
+    // The level reads per-face lamp lists. Moving objects, lamp markers and
+    // voxels trace the lamps instead.
+    renderer.prepareAnalytic = async kind => {
+      const draws = (renderer.analyticDraws ??= {})
+      const image = kind === 'image'
+      const lit = (sparse, shared) => device.createShaderModule({ code: geometry(image, true, false, sparse, shared) })
+      const level = lit(kind === 'sparse', 'analytic')
+      const [draw, mapped, other, pipelines] = await Promise.all([
+        pipeline('vertex', 'material', meshBuffers, level),
+        pipeline('mapped', 'mappedMaterial', uvBuffers, level),
+        pipeline('vertex', 'material', meshBuffers, lit(false, 'traced')),
+        renderer.analyticPipelines ?? analyticPipelines(device),
+      ])
+      renderer.analyticPipelines = pipelines
+      draws[kind] = { draw, mapped, other }
     }
     renderer.prepareGrid = async () => {
       await renderer.prepareDirect()
@@ -724,6 +750,7 @@ export class Renderer {
       this.scene !== scene ||
       this.sources !== sources ||
       this.shadows?.shared !== sources.direct.shared ||
+      !!this.shadows?.analytic !== sources.direct.analytic ||
       this.shadows?.blockerSize !== sources.direct.blockerSize ||
       this.shadows?.cacheLayout !== sources.cacheLayout
     ) {
@@ -738,11 +765,13 @@ export class Renderer {
           : null
     }
     sources.sunMap = this.staticSun
-    if (sources.direct.separate) this.shadows ??= new Shadows(this.device, this.shadowPipelines, scene, sources)
+    if (sources.direct.analytic)
+      this.shadows ??= new AnalyticShadows(this.device, this.analyticPipelines, scene, sources)
+    else if (sources.direct.separate) this.shadows ??= new Shadows(this.device, this.shadowPipelines, scene, sources)
   }
 
   setScene(scene, volume, sources, preset) {
-    sources.cacheLayout = requiredCache(scene, volume)
+    sources.cacheLayout = requiredCache(scene, volume, sources.direct)
     this.depthGroup = null
     this.prepareDirectScene(scene, sources)
     bindTransport(this, scene, volume, sources, preset)
@@ -820,17 +849,19 @@ export class Renderer {
     }
     this.faceGroup = null
     const shared = this.shadows?.shared
-    this.activeDraw = shared
-      ? this.image
-        ? this.imageGridDraw
-        : this.gridDraw
-      : this.image
-        ? this.shadows
-          ? this.imageMeshDraw
-          : this.imageDraw
-        : this.shadows
-          ? this.directDraw
-          : this.draw
+    this.activeDraw = this.shadows?.analytic
+      ? this.analyticDraw.other
+      : shared
+        ? this.image
+          ? this.imageGridDraw
+          : this.gridDraw
+        : this.image
+          ? this.shadows
+            ? this.imageMeshDraw
+            : this.imageDraw
+          : this.shadows
+            ? this.directDraw
+            : this.draw
     this.extras = shared ? this.shadows.gridResources : (this.shadows?.resources ?? [])
     this.group = this.bindScene(this.activeDraw, ...this.resources, null, ...this.extras)
     if (this.scene.model) {
@@ -873,8 +904,9 @@ export class Renderer {
       this.solidDraw = this.scene.model.runs && this.materials.opaque.get(this.modelDraw)
       this.solidGroup = this.solidDraw && materialGroup(this.solidDraw)
     } else this.solidDraw = this.solidGroup = this.modelDraw = this.modelGroup = null
-    if (this.shadows?.cache)
-      this.shadows.cache.drawGroup = this.bindScene(this.cacheDraw, ...this.resources, null, ...this.cacheResources)
+    this.levelGroup = this.levelDraw
+      ? this.bindScene(this.levelDraw, ...this.resources, null, ...this.levelResources)
+      : null
     if (this.map) this.map.group = this.mapGroup(this.map.texture)
     if (this.image && this.previewCanvas) {
       const canvas = this.previewCanvas
@@ -895,17 +927,25 @@ export class Renderer {
     }
   }
 
-  get cacheResources() {
-    const resources = this.shadows.cache.resources
-    return this.fillDraw ? [...resources, this.sources.fill.view] : resources
+  get analyticDraw() {
+    return this.analyticDraws[this.image ? 'image' : this.shadows.cacheLayout === 'receivers' ? 'sparse' : 'volume']
   }
-  get cacheDraw() {
+  // Static levels can have their own draw: a lightmap or analytic lists.
+  get levelResources() {
+    const { cache, cacheLayout, analytic, resources } = this.shadows
+    if (analytic && cacheLayout !== 'receivers') return resources
+    return this.fillDraw ? [...cache.resources, this.sources.fill.view] : cache.resources
+  }
+  get levelDraw() {
+    if (this.shadows?.analytic) return this.analyticDraw.draw
+    if (!this.shadows?.cache) return null
     if (this.fillDraw) return this.fillDraw.draw
     if (this.image) return this.imageCacheDraw
     if (this.shadows.environment) return this.shadows.shared ? this.outdoorGridDraw : this.outdoorDraw
     return this.shadows.cacheLayout === 'receivers' ? this.surfaceDraw : this.cityDraw
   }
   get activeMapped() {
+    if (this.shadows?.analytic) return this.analyticDraw.mapped
     if (this.fillDraw) return this.fillDraw.mapped
     if (this.image)
       return this.shadows?.cache ? this.imageCacheMapped : this.shadows ? this.imageMeshMapped : this.imageMapped
@@ -923,7 +963,7 @@ export class Renderer {
       this.activeMapped,
       ...this.resources,
       texture.createView(),
-      ...(this.shadows?.cache ? this.cacheResources : this.extras),
+      ...(this.levelDraw ? this.levelResources : this.extras),
     )
   }
 
@@ -1164,7 +1204,7 @@ export class Renderer {
       ],
       depthStencilAttachment: { view: this.depth, depthClearValue: 1, depthLoadOp: 'clear', depthStoreOp: 'store' },
     })
-    const cache = settings[2] !== 2 && this.shadows?.cache
+    const level = settings[2] !== 2 && this.levelGroup
     const model = settings[2] !== 2 && this.scene.model
     if (this.faces && buffer) {
       main.setPipeline(this.faceDraw)
@@ -1182,14 +1222,14 @@ export class Renderer {
         main.draw(3)
       } else drawModel(main, model, view, this.modelDraw, this.modelGroup, this.solidDraw, this.solidGroup)
     } else {
-      main.setPipeline(mapped ? this.activeMapped : cache ? this.cacheDraw : draw)
-      main.setBindGroup(0, mapped ? this.map.group : cache ? cache.drawGroup : this.group)
+      main.setPipeline(mapped ? this.activeMapped : level ? this.levelDraw : draw)
+      main.setBindGroup(0, mapped ? this.map.group : level || this.group)
       if (mapped) main.setVertexBuffer(1, this.map.uv)
       const vertices = settings[2] === 2 ? this.voxels : this.mesh
       main.setVertexBuffer(0, vertices)
       main.draw(vertices.size / 36)
     }
-    if (buffer || mapped || cache || model) {
+    if (buffer || mapped || level || model) {
       main.setPipeline(draw)
       main.setBindGroup(0, this.group)
     }

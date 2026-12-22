@@ -385,6 +385,9 @@ fn surfaceLight(p:vec3f,n:vec3f,contact:vec3f) -> vec3f {
 fn direct(p:vec3f,n:vec3f) -> vec3f {
   return surfaceLight(p,n,vec3f(0));
 }
+fn directLamp(p:vec3f,n:vec3f,i:u32) -> vec3f {
+  return lampAt(p,n,vec3f(0),i,arrayLength(&blocks)==1u);
+}
 `
 
 export const directLighting = mappedVisibility + surfaceLighting
@@ -416,6 +419,8 @@ fn shade(@builtin(global_invocation_id) id:vec3u){
   textureStore(outMap,xy,vec4f(direct,incidentSun(p,n)));
 }
 `
+// Light the sorted points with any method that defines surfaceLight().
+export const pointShader = lighting => lightTypes + lighting + solarFlux + gatherSurface
 const cacheShader = outdoor =>
   lightTypes +
   chartType +
@@ -466,7 +471,7 @@ export const cachedLighting = (map = 5, vertices = 6) =>
 @group(0) @binding(${vertices}) var<storage,read> charts:array<Chart>;
 `
 
-class SurfaceCache {
+export class SurfaceCache {
   constructor(device, pipeline, scene, boxes, sources, resources, sunView = sources.sunView, fallback = {}) {
     const { mesh, extent } = scene
     this.pipeline = pipeline
@@ -572,7 +577,7 @@ class SurfaceCache {
 
 export function cachePipeline(device, shared, outdoor = false, small = false) {
   if (shared) {
-    const module = device.createShaderModule({ code: lightTypes + sharedLighting + solarFlux + gatherSurface })
+    const module = device.createShaderModule({ code: pointShader(sharedLighting) })
     const make = constants =>
       device.createComputePipelineAsync({ layout: 'auto', compute: { module, entryPoint: 'shade', constants } })
     return Promise.all([

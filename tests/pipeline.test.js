@@ -2,7 +2,7 @@ import { test } from 'node:test'
 import assert from 'node:assert/strict'
 import { displayPlan } from '../src/3d/display.js'
 import { giIds, lampIds } from '../src/3d/methods.js'
-import { lightingPlan, supportsGI, lightingDefaults, shadowBudget } from '../src/3d/lamp-shadows.js'
+import { lightingPlan, supportsGI, supportsLamps, lightingDefaults, shadowBudget } from '../src/3d/lamp-shadows.js'
 import { scenes } from '../src/3d/routes.js'
 import { transportSettings } from '../src/3d/lighting.js'
 import { giMethods, lampBenchmarks } from '../src/3d/SolverComparison'
@@ -26,7 +26,7 @@ test('Every supported combination routes to one bounce solver and one lamp metho
       if (!available.includes(solver)) continue
       for (const visibility of lampIds) {
         const plan = lightingPlan(scene, { solver, visibility })
-        assert.equal(plan.visibility, visibility)
+        assert.equal(plan.visibility, supportsLamps(scene, visibility) ? visibility : lightingDefaults(scene).direct)
         assert.equal(plan.compact ? 'compact' : plan.gi, solver)
         assert.equal(plan.direct.budget, visibility === 'budget' ? shadowBudget(scene) : 256)
         assert.equal(plan.independentFill || plan.output === 'fill', scene === 'citadel' && visibility === 'budget')

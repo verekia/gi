@@ -17,6 +17,7 @@ export const lampNames = {
   budget: 'Ranked maps',
   grid: 'Shared grid',
   clearance: 'Clearance shadows',
+  analytic: 'Analytic shadows',
   off: 'Unshadowed',
 }
 

@@ -6,7 +6,7 @@ const dark = [0.12, 0.13, 0.18],
   roof = [0.047, 0.22, 0.25],
   water = [0.025, 0.095, 0.14]
 
-export function citadel({ box, arch, quad, solid }) {
+export function citadel({ box, arch, quad, solid, solids }) {
   function terrace(x, z, w, d, y) {
     box(x, 2, z, w, y - 2, d, stone)
     box(x - 0.15, y - 0.85, z - 0.15, w + 0.3, 0.38, d + 0.3, dark)
@@ -73,6 +73,9 @@ export function citadel({ box, arch, quad, solid }) {
           m = (t + T) / 2
         quad(p(t, a, h), p(T, a, h), p(T, b, H), p(t, b, H), [Math.cos(m) / len, slope / len, Math.sin(m) / len], c)
       }
+      // A circle with the area of the 24-sided outline.
+      const width = 0.9943 * r
+      solids.cone(x, z, y + h * r, y + H * r, a * width, b * width)
       solid(
         x - r,
         y + h * r,

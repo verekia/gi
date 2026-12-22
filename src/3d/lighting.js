@@ -43,7 +43,10 @@ export function prepareLighting(renderer, plan, n, options = {}) {
     const { order } = sampling(options.mode ?? 'game', n, 'cones')
     if (!renderer.hasFill(image, order)) steps.push(() => renderer.prepareFill(image, order))
   }
-  if (direct.shared && !renderer.shadowPipelines?.gridCache) steps.push(() => renderer.prepareGrid())
+  if (direct.analytic) {
+    const kind = image ? 'image' : surfaceRays ? 'sparse' : 'volume'
+    if (!renderer.analyticDraws?.[kind]) steps.push(() => renderer.prepareAnalytic(kind))
+  } else if (direct.shared && !renderer.shadowPipelines?.gridCache) steps.push(() => renderer.prepareGrid())
   else if (!renderer.directDraw) steps.push(() => renderer.prepareDirect())
 
   if (imported && direct.shared && !image && !renderer.materials.grid)
@@ -64,8 +67,8 @@ export function prepareLighting(renderer, plan, n, options = {}) {
         renderer.imageKernels = kernels
       })
     }
-  } else if (probes && !renderer.probePipelines) {
-    steps.push(() => renderer.prepareProbes())
+  } else if (probes && !renderer.probePipelines?.[direct.analytic ? 'relightAnalytic' : 'relightGrid']) {
+    steps.push(() => renderer.prepareProbes(direct.analytic))
   } else if (links && (!renderer.linkPipelines || (imported && !renderer.linkPipelines.model))) {
     steps.push(() => renderer.prepareLinks(imported))
   }
@@ -74,8 +77,8 @@ export function prepareLighting(renderer, plan, n, options = {}) {
     const variants = (renderer.patchVariants ??= {})
     const pipelines = (variants[layout] ??= {})
     renderer.patchPipelines = pipelines
-    if (!pipelines[direct.shared ? 'grid' : 'mesh'])
-      steps.push(() => patchKernels(renderer.device, direct.shared, pipelines, layout))
+    const lamps = direct.analytic ? 'analytic' : direct.shared ? 'grid' : 'mesh'
+    if (!pipelines[lamps]) steps.push(() => patchKernels(renderer.device, lamps, pipelines, layout))
   }
   if (scene === 'alpine-river') {
     const key = terrainKey(image, direct.shared, patches)
@@ -150,9 +153,9 @@ export function createTransport(device, renderer, kernels, imageKernels, n, conf
 
 // The direct atlas can optionally expose lookups to a bounce solver.
 // Requesting a cache never changes the direct method or the lamp mask.
-export function requiredCache(scene, volume) {
+export function requiredCache(scene, volume, direct) {
   if (volume.surfaceRays) return 'receivers'
-  if (volume.links && !scene.model && scene.extent <= 32) return 'charts'
+  if (volume.links && !scene.model && (scene.extent <= 32 || direct.analytic)) return 'charts'
   return null
 }
 
@@ -174,9 +177,11 @@ export function bindTransport(renderer, scene, volume, sources, preset) {
         volume.compact,
       ))
       bounce.cache = renderer.shadows.cache
-      renderer.shadows.cache.resources = renderer.shadows.environment
-        ? [...renderer.shadows.resources, { buffer: bounce.uv }, bounce.view]
-        : [renderer.shadows.cache.view, { buffer: renderer.shadows.cache.charts }, bounce.view, { buffer: bounce.uv }]
+      const { shadows } = renderer
+      shadows.cache.resources =
+        shadows.environment || shadows.analytic
+          ? [...shadows.resources, { buffer: bounce.uv }, bounce.view]
+          : [shadows.cache.view, { buffer: shadows.cache.charts }, bounce.view, { buffer: bounce.uv }]
     }
   }
 

@@ -4,6 +4,7 @@ import { sunlight } from './sun.js'
 import { harbor, ferry } from './harbor.js'
 import { Columns } from './columns.js'
 import { coverageScale } from './lights.js'
+import { Solids } from './solids.js'
 import { citadel } from './citadel.js'
 
 // World coordinates use an upward Y axis. Build
@@ -63,6 +64,7 @@ export function buildScene(name, n, stream = false, blockerSize = 0, denseFill =
   const model = mesh()
   // Only closed boxes can safely omit their far faces in lamp views.
   const boxStarts = []
+  const solids = new Solids()
   const columns = stream ? new Columns(n) : null
   const cells = stream && !denseFill ? null : new Float32Array(n ** 3 * 4)
   const albedo = stream ? null : new Float32Array(cells.length)
@@ -108,6 +110,7 @@ export function buildScene(name, n, stream = false, blockerSize = 0, denseFill =
   function box(x, y, z, w, h, d, color = stone) {
     boxStarts.push(model.vertices.length / 9)
     model.box(x, y, z, w, h, d, color)
+    solids.box(x, y, z, w, h, d)
     solid(x, y, z, w, h, d, color)
   }
   function plinth() {
@@ -133,6 +136,7 @@ export function buildScene(name, n, stream = false, blockerSize = 0, denseFill =
       const color = mul(marble, 0.88 + 0.07 * Math.cos(j * 19))
       const out = r + 1.2 + (j === 8 ? 0.3 : 0)
       const inset = j === 8 ? 0.23 : 0.08
+      solids.prism([point(a, r, 0), point(b, r, 0), point(b, out, 0), point(a, out, 0)], z - inset, z + d + inset)
       for (const angle of [a, b]) {
         const sign = angle === a ? -1 : 1
         model.quad(
@@ -166,6 +170,13 @@ export function buildScene(name, n, stream = false, blockerSize = 0, denseFill =
         )
       }
     }
+    // The curved edge of the spandrel is hidden inside the rim. Any
+    // polygon between the two radii closes the same solid.
+    const edge = Math.acos(r / (r + 1.05))
+    for (let j = 0; j < 4; j++) {
+      const [p, q] = [j, j + 1].map(i => point(edge + ((Math.PI - 2 * edge) * i) / 4, r + 1.05, 0))
+      solids.prism([p, q, [q[0], cy + r + 1.8], [p[0], cy + r + 1.8]], z, z + d)
+    }
     // Rectangular spandrel behind the rim.
     for (let j = 0; j < 64; j++) {
       const a = (Math.PI * j) / 64,
@@ -182,7 +193,7 @@ export function buildScene(name, n, stream = false, blockerSize = 0, denseFill =
   if (extent === 32) plinth()
   if (outdoor) movingStart = harbor({ box, arch, model })
   else if (name === 'citadel') {
-    citadel({ box, arch, quad: model.quad, solid })
+    citadel({ box, arch, quad: model.quad, solid, solids })
   } else if (name === 'arcade') {
     for (const x of [5, 16, 27]) {
       box(x - 1, 3, 9, 2, 12, 3)
@@ -238,6 +249,7 @@ export function buildScene(name, n, stream = false, blockerSize = 0, denseFill =
       ...(denseFill ? { cells } : {}),
       ...(blockerSize ? { blockers, blockerSize } : {}),
       boxStarts,
+      solids,
     }
   const voxels = mesh()
   for (let z = 0; z < n; z++)
@@ -273,6 +285,7 @@ export function buildScene(name, n, stream = false, blockerSize = 0, denseFill =
   return {
     extent,
     boxStarts,
+    solids,
     blockers,
     blockerSize,
     cells,

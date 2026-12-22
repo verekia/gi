@@ -426,6 +426,11 @@ export default function Lab({ initialScene = defaultScene }: { initialScene?: st
           in the Citadel and the shared grid everywhere else. Choose All lights to give every lamp a map.
         </p>
         <p>
+          <strong>Analytic shadows</strong> tests each pixel against the exact boxes and cones that make up the level.
+          Edges stay sharp at any distance and nothing leaks between walls that touch. It needs a static level built
+          from simple shapes, so it works in Lantern citadel, Stone arcade, Light wells and Cornell room.
+        </p>
+        <p>
           <strong>Unshadowed</strong> lets lamps shine through walls. The sun and ambient occlusion still cast shadows.
         </p>
         <h3>Sweep RC</h3>

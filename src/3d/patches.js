@@ -3,6 +3,7 @@ import { meshBindings, pairedTraversal, plain } from './mesh-trace.js'
 import { upload } from './models.js'
 import { materialCode } from './pbr.js'
 import { lightTypes, maxLights } from './lights.js'
+import { analyticLighting } from './analytic.js'
 import { cachedLighting, directLighting, sharedLighting } from './shadows.js'
 import { solarFlux, sunColor } from './sun.js'
 import { surfaces } from './normals.js'
@@ -368,7 +369,8 @@ fn commit(@builtin(global_invocation_id) tid:vec3u){
 }
 `
 
-const transport = (shared, faces, moving, cached = false) =>
+const lampLighting = { mesh: directLighting, grid: sharedLighting, analytic: analyticLighting }
+const transport = (lamps, faces, moving, cached = false) =>
   surfaces +
   common +
   lightTypes +
@@ -377,7 +379,7 @@ const transport = (shared, faces, moving, cached = false) =>
   pairedTraversal(moving) +
   solarFlux +
   sunColor +
-  (shared ? sharedLighting : directLighting) +
+  lampLighting[lamps] +
   (cached ? cachedLighting(23, 24) : '') +
   `
 @group(0) @binding(4) var<uniform> sources:Sources;
@@ -452,7 +454,7 @@ fn sampleRay(o:Origin,n:vec3f,key:u32,k:u32,child:ptr<function,Origin>)->SH{
  if(params.fromLamps==0u){irradiance+=direct(p,ng);}
  else{
    for(var j=0u;j<u32(sources.info.x);j++){
-     irradiance+=lampAt(p,ng,vec3f(0),j,arrayLength(&blocks)==1u)*(1.-lampWeight(hit.t*hit.t,p,j));
+     irradiance+=directLamp(p,ng,j)*(1.-lampWeight(hit.t*hit.t,p,j));
    }
  }
  if(params.secondary!=0u){
@@ -782,7 +784,7 @@ fn patchSample(p:vec3f,n:vec3f,ng:vec3f,pixel:vec2f)->vec3f{
 export const patchLighting = materialLighting(false)
 export const facePatchLighting = materialLighting(true)
 
-export async function patchKernels(device, shared, result, layout) {
+export async function patchKernels(device, lamps, result, layout) {
   const compile = async (source, names) => {
     const module = device.createShaderModule({ code: source })
     const errors = (await module.getCompilationInfo()).messages.filter(m => m.type === 'error')
@@ -799,9 +801,9 @@ export async function patchKernels(device, shared, result, layout) {
       ? null
       : compile(allocation(faces ? 'faces' : layout), ['allocate', 'seedBounce', 'filterActive', 'commit']),
     result.raw ? null : compile(reconstruction(faces), ['raw', 'tiled']),
-    compile(transport(shared, faces, layout === 'harbor'), ['estimate', 'emitLamp']),
+    compile(transport(lamps, faces, layout === 'harbor'), ['estimate', 'emitLamp']),
     faces && !result.forward ? compile(allocation('forward'), ['allocate']) : null,
-    shared && layout === 'faces' ? compile(transport(true, true, false, true), ['estimate']) : null,
+    lamps === 'grid' && layout === 'faces' ? compile(transport(lamps, true, false, true), ['estimate']) : null,
   ])
   if (cached) result.cached = cached[0]
   if (forward) result.forward = forward[0]
@@ -809,7 +811,7 @@ export async function patchKernels(device, shared, result, layout) {
     ;[result.allocate, result.seed, result.filterActive, result.commit] = base
     ;[result.raw, result.tiled] = filter
   }
-  result[shared ? 'grid' : 'mesh'] = trace[0]
+  result[lamps] = trace[0]
   result.emit = trace[1]
   return result
 }
@@ -998,7 +1000,7 @@ export class SurfacePatches {
     const make = (pipeline, ids, x, y = 1) => {
       const group = this.device.createBindGroup({
         layout: pipeline.getBindGroupLayout(0),
-        entries: ids.map(binding => ({ binding, resource: resources[binding] })),
+        entries: ids.map(binding => ({ binding, resource: resources[binding] })).filter(e => e.resource),
       })
       return pass => {
         pass.setPipeline(pipeline)
@@ -1015,13 +1017,13 @@ export class SurfacePatches {
     this.seed = make(p.seed, [0, 11, 12, 13, 18], groups)
     this.emit = make(p.emit, [0, 1, 2, 3, 4, ...maps, 17])
     this.estimate = make(
-      shadows.shared ? p.grid : p.mesh,
+      p[shadows.analytic ? 'analytic' : shadows.shared ? 'grid' : 'mesh'],
       [0, 1, 2, 3, 4, 5, 6, 7, ...maps, 11, 12, 13, 14, ...(shadows.shared ? [] : [15, 16]), 17, 18],
       groups,
     )
     // Use chart vertices in place of the cluster list to stay within
     // WebGPU's eight storage buffers per stage. Both paths share filtering.
-    if (shadows.shared && p.cached) {
+    if (shadows.shared && !shadows.analytic && p.cached) {
       resources[23] = shadows.cache.view
       resources[24] = { buffer: shadows.cache.charts }
       this.cached = make(p.cached, [0, 1, 2, 3, 4, 5, 6, 11, 12, 13, 14, 17, 18, 23, 24], groups)

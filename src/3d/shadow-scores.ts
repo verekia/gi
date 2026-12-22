@@ -9,6 +9,7 @@ export const shadowScores = [
     budget: [89.6944, 85.4999],
     grid: [88.6657, 81.9779],
     clearance: [90.5364, 87.6134],
+    analytic: [97.26, 97.91],
     off: [72.0972, 47.3186],
   },
   {
@@ -18,6 +19,7 @@ export const shadowScores = [
     budget: [83.4924, 74.4287],
     grid: [87.8608, 78.6429],
     clearance: [89.3664, 85.131],
+    analytic: [96.79, 97.59],
     off: [72.0782, 45.2369],
   },
   {
@@ -27,6 +29,7 @@ export const shadowScores = [
     budget: [82.3831, 67.1119],
     grid: [85.1762, 74.148],
     clearance: [86.0158, 79.8586],
+    analytic: [96.55, 97.57],
     off: [71.1681, 42.9171],
   },
   {
@@ -36,6 +39,7 @@ export const shadowScores = [
     budget: [96.3554, 85.1214],
     grid: [93.784, 77.0588],
     clearance: [94.6879, 76.4415],
+    analytic: [97.91, 97.97],
     off: [75.7639, 36.8821],
   },
   {
@@ -45,6 +49,7 @@ export const shadowScores = [
     budget: [91.7437, 70.6417],
     grid: [89.3985, 66.3514],
     clearance: [90.6114, 69.9845],
+    analytic: [98.58, 98.88],
     off: [52.8511, 39.7907],
   },
   {
@@ -54,6 +59,7 @@ export const shadowScores = [
     budget: [96.8728, 88.6413],
     grid: [95.4428, 82.0556],
     clearance: [96.0179, 84.3077],
+    analytic: [98.11, 98.05],
     off: [82.2532, 40.9391],
   },
   {
@@ -63,6 +69,7 @@ export const shadowScores = [
     budget: [97.662, 91.4029],
     grid: [96.8564, 78.0314],
     clearance: [96.8094, 78.2541],
+    analytic: [98.18, 97.32],
     off: [77.6634, 30.4497],
   },
   {
@@ -72,6 +79,7 @@ export const shadowScores = [
     budget: [97.9681, 95.2106],
     grid: [97.076, 84.3727],
     clearance: [97.0564, 85.223],
+    analytic: [98.24, 97.11],
     off: [78.302, 28.2148],
   },
   {
@@ -81,6 +89,7 @@ export const shadowScores = [
     budget: [97.3721, 93.4081],
     grid: [96.4924, 87.7838],
     clearance: [96.8265, 78.2827],
+    analytic: [97.51, 96.53],
     off: [79.3477, 25.0434],
   },
   {
@@ -90,6 +99,7 @@ export const shadowScores = [
     budget: [96.9925, 89.6505],
     grid: [96.036, 82.5163],
     clearance: [96.621, 83.6369],
+    analytic: [98.48, 98.88],
     off: [63.0477, 32.0146],
   },
   {
@@ -99,6 +109,7 @@ export const shadowScores = [
     budget: [98.5933, 96.1301],
     grid: [97.6489, 85.356],
     clearance: [97.8845, 82.2237],
+    analytic: [98.86, 99.23],
     off: [86.1328, 56.8127],
   },
   {
@@ -108,6 +119,7 @@ export const shadowScores = [
     budget: [96.291, 70.7385],
     grid: [95.5477, 68.0547],
     clearance: [96.3424, 75.342],
+    analytic: [98.47, 98.56],
     off: [43.4635, 14.263],
   },
 ] as const

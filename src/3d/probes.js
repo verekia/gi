@@ -1,7 +1,7 @@
 import { sunColor, solarFlux } from './sun.js'
 import { lightTypes } from './lights.js'
 import { linkDirections } from './links.js'
-import { directLighting, sharedLighting } from './shadows.js'
+import { directLighting } from './shadows.js'
 
 // Each exposed voxel face has its own reflected colour. Opposite sides
 // of a one-cell wall must never share a light sample. Index zero is sky.
@@ -227,13 +227,13 @@ fn clearSH(@builtin(global_invocation_id) id:vec3u){
 }
 `
 
-export async function probePipelines(device, shared = false) {
-  const module = device.createShaderModule({
-    code: lightTypes + solarFlux + sunColor + (shared ? sharedLighting : directLighting) + shader,
-  })
+// Other lamp methods only replace the relighting pass.
+export async function probePipelines(device, lighting = directLighting) {
+  const module = device.createShaderModule({ code: lightTypes + solarFlux + sunColor + lighting + shader })
   const errors = (await module.getCompilationInfo()).messages.filter(m => m.type === 'error')
   if (errors.length) throw Error(errors.map(m => m.lineNum + ' ' + m.message).join('\n'))
-  const names = shared ? ['relightFaces'] : ['traceProbes', 'relightFaces', 'projectSH', 'resolveSH', 'clearSH']
+  const names = ['relightFaces']
+  if (lighting === directLighting) names.push('traceProbes', 'projectSH', 'resolveSH', 'clearSH')
   const pipelines = await Promise.all(
     names.map(entryPoint =>
       device.createComputePipelineAsync({
@@ -289,7 +289,10 @@ export class ProbeVolume {
     const bind = (name, resources, groups) => {
       const pipeline = pipelines[name]
       const entries = Object.entries(resources).map(([k, resource]) => ({ binding: +k, resource }))
-      const group = device.createBindGroup({ layout: pipeline.getBindGroupLayout(0), entries })
+      const group = device.createBindGroup({
+        layout: pipeline.getBindGroupLayout(0),
+        entries: entries.filter(e => e.resource),
+      })
       return pass => {
         pass.setPipeline(pipeline)
         pass.setBindGroup(0, group)
@@ -323,7 +326,7 @@ export class ProbeVolume {
     this.coefficients = sh.buffer
     const [depth, sampler, blocks] = shadows.gridResources ?? shadows.resources
     this.relight = bind(
-      shadows.shared ? 'relightGrid' : 'relightFaces',
+      shadows.analytic ? 'relightAnalytic' : shadows.shared ? 'relightGrid' : 'relightFaces',
       {
         0: cfg,
         1: alloc(faces),

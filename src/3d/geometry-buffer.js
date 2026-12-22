@@ -89,7 +89,8 @@ fn uvAt(a:vec2f,b:vec2f,c:vec2f,w:vec2f)->vec2f {return a+(b-a)*w.x+(c-a)*w.y;}
     ${cached ? 'i.chart=uvAt(charts[id].uv,charts[id+1].uv,charts[id+2].uv,w);' : ''}
     ${sparse ? 'i.bounceUV=uvAt(receiverUV[id],receiverUV[id+1],receiverUV[id+2],w);' : ''}
     ${mapped ? 'i.uv=uvAt(meshUV[id],meshUV[id+1],meshUV[id+2],w);' : ''}
-    color+=shade(i,${mapped ? 'meshContact(i.uv)' : '1.'})*dot(select(vec4f(0),vec4f(.25),mask),vec4f(1));
+    let covered=dot(select(vec4u(0),vec4u(1,2,4,8),mask),vec4u(1));
+    color+=shade(i,${mapped ? 'meshContact(i.uv)' : '1.'},covered)*(.25*f32(countOneBits(covered)));
   }
   return Lit(color,resolveDepth(nearZ));
 }
