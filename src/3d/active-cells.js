@@ -1,7 +1,8 @@
 // A surface reads the lighting grid just in front of itself, blended from
-// the eight nearest cells. Everything else in the grid is open air or the
-// inside of a wall, and its result is never shown. List the cells that a
-// surface can read, so a solver gathers light for those alone.
+// the eight nearest cells. The walking character reads it wherever they stand
+// or jump. The rest is open air or the inside of a wall, and its result is
+// never shown. List the cells that can be read, so a solver gathers light for
+// those alone.
 //
 // Lookups sit between 0.1 and 0.6 cells along the normal. Cover the whole
 // range, so one list suits every solver.
@@ -137,9 +138,8 @@ export function packCells(cells, n, bricks = false) {
 }
 
 function listCells(scene, n) {
-  const mask = new Uint8Array(n ** 3)
-  if (scene.model) markModel(mask, scene.model, n)
-  else markQuads(mask, scene.mesh, scene.extent, n, scene.motion)
+  const mask = scene.model ? modelMask(scene.model, n).slice() : new Uint8Array(n ** 3)
+  if (!scene.model) markQuads(mask, scene.mesh, scene.extent, n, scene)
   // The voxel view draws the solid cells themselves.
   if (scene.voxels) markQuads(mask, scene.voxels, scene.extent, n)
   const cells = new Uint32Array(mask.reduce((sum, x) => sum + x, 0))
@@ -149,7 +149,7 @@ function listCells(scene, n) {
 }
 
 // Quads are flat, so a cell also has to be near their plane.
-function markQuads(mask, mesh, extent, n, motion) {
+function markQuads(mask, mesh, extent, n, { motion, reach = 0 } = {}) {
   const scale = n / extent
   const lo = [0, 0, 0],
     hi = [0, 0, 0],
@@ -157,6 +157,8 @@ function markQuads(mask, mesh, extent, n, motion) {
   for (let i = 0; i < mesh.length; i += 54) {
     // A moving suffix can be anywhere along its path.
     const sweep = motion && i >= motion.start ? motion.span * scale : 0
+    // The character can stand on anything that faces up.
+    const air = mesh[i + 4] > 0.5 ? reach * scale : 0
     let plane = 0,
       thickness = slack
     for (let k = 0; k < 3; k++) {
@@ -166,7 +168,8 @@ function markQuads(mask, mesh, extent, n, motion) {
         c = mesh[i + 18 + k],
         d = mesh[i + 45 + k]
       const low = Math.min(a, b, c, d) * scale - 0.5 + Math.min(normal * near, normal * far) - slack
-      const high = Math.max(a, b, c, d) * scale - 0.5 + Math.max(normal * near, normal * far) + slack
+      const high =
+        Math.max(a, b, c, d) * scale - 0.5 + Math.max(normal * near, normal * far) + slack + (k === 1 ? air : 0)
       lo[k] = Math.floor(Math.min(limit, Math.max(0, low - (k === 0 ? sweep : 0))))
       hi[k] = Math.min(limit, Math.floor(Math.max(0, high + (k === 0 ? sweep : 0))) + 1)
       plane += normal * (a * scale - 0.5)
@@ -180,15 +183,30 @@ function markQuads(mask, mesh, extent, n, motion) {
             const height = mesh[i + 3] * x + mesh[i + 4] * y + mesh[i + 5] * z - plane
             // Clamping at the border can move a lookup off its plane.
             const border = Math.min(x, y, z) === 0 || Math.max(x, y, z) === limit
-            if (!border && (height < near - thickness || height > far + thickness)) continue
+            if (!border && (height < near - thickness || height > far + thickness + air)) continue
           }
           mask[x + n * (y + n * z)] = 1
         }
   }
 }
 
+// Every method switch builds a new scene around the same model. Scanning half
+// a million triangles would make each switch stutter, so keep the result.
+const modelMasks = new WeakMap()
+function modelMask(model, n) {
+  let masks = modelMasks.get(model.vertices)
+  if (!masks) modelMasks.set(model.vertices, (masks = new Map()))
+  if (!masks.has(n)) {
+    const mask = new Uint8Array(n ** 3)
+    markModel(mask, model, n)
+    masks.set(n, mask)
+  }
+  return masks.get(n)
+}
+
 // Imported meshes blend normals across a triangle and light both sides.
-// Allow the offset in every direction.
+// Allow the offset in every direction. The cells are large next to the
+// character there, so this also covers a jump.
 function markModel(mask, { vertices, indices }, n) {
   const points = new Uint16Array(vertices.buffer, vertices.byteOffset, vertices.byteLength / 2)
   const scale = n / 65535,
@@ -197,6 +215,7 @@ function markModel(mask, { vertices, indices }, n) {
   const cell = value => Math.floor(Math.min(limit, Math.max(0, value)))
   const lo = [0, 0, 0],
     hi = [0, 0, 0]
+  let previous = -1
   for (let t = 0; t < indices.length; t += 3) {
     const a = 12 * indices[t],
       b = 12 * indices[t + 1],
@@ -208,6 +227,11 @@ function markModel(mask, { vertices, indices }, n) {
       lo[k] = cell(Math.min(p, q, r) * scale - 0.5 - margin)
       hi[k] = Math.min(limit, cell(Math.max(p, q, r) * scale - 0.5 + margin) + 1)
     }
+    // Neighboring triangles usually cover the same cells.
+    const box = (((lo[0] * n + lo[1]) * n + lo[2]) * 8 + hi[0] - lo[0]) * 64 + (hi[1] - lo[1]) * 8 + hi[2] - lo[2]
+    const small = Math.max(hi[0] - lo[0], hi[1] - lo[1], hi[2] - lo[2]) < 8
+    if (small && box === previous) continue
+    previous = small ? box : -1
     for (let z = lo[2]; z <= hi[2]; z++)
       for (let y = lo[1]; y <= hi[1]; y++) mask.fill(1, lo[0] + n * (y + n * z), hi[0] + 1 + n * (y + n * z))
   }

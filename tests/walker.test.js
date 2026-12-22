@@ -4,14 +4,18 @@ import { readFileSync } from 'node:fs'
 import { gunzipSync } from 'node:zlib'
 import { Walker } from '../src/3d/walker.js'
 import { Hiker } from '../src/3d/hiker.js'
-import { models, unpack } from '../src/3d/models.js'
+import { activeCells } from '../src/3d/active-cells.js'
+import { models, unpack, voxelize } from '../src/3d/models.js'
 import { scenes, assetStem } from '../src/3d/routes.js'
 import { buildScene } from '../src/3d/scene.js'
 
 function spawn(name) {
   if (!models[name]) return new Walker({ ...buildScene(name, 16), name })
+  return new Walker({ name, model: loadedModel(name) })
+}
+function loadedModel(name) {
   const bytes = gunzipSync(readFileSync('public/scenes/' + assetStem(name) + '.rcz'))
-  return new Walker({ name, model: unpack(Uint8Array.from(bytes).buffer) })
+  return unpack(Uint8Array.from(bytes).buffer)
 }
 function advance(player, frames) {
   for (let i = 0; i < frames; i++) player.advance(1 / 60)
@@ -153,4 +157,39 @@ test('Trail relief is smoothed before posing the hiker and camera', () => {
   w.clear()
   advance(w, 60)
   assert.ok(Math.abs(w.y - w.renderY) < 0.0001)
+})
+
+test('Every cell that lights a standing or jumping character is solved', () => {
+  const n = 32
+  // Harbor has no solver that works on grid cells.
+  for (const name of Object.keys(scenes).filter(name => name !== 'harbor')) {
+    const model = models[name] && loadedModel(name)
+    const scene = model ? { ...voxelize(model, n), model } : buildScene(name, n)
+    const w = new Walker({ ...scene, name })
+    const solved = new Uint8Array(n ** 3)
+    for (const i of activeCells(scene, n)) solved[i] = 1
+    const hiker = new Hiker()
+    for (let turn = 0; turn < 8; turn++) {
+      w.yaw = w.facing = turn * 2.4
+      w.press('KeyW')
+      if (turn % 2) w.press('Space')
+      // A jump peaks after about 22 frames.
+      for (let i = 0; i < 22; i++) w.advance(1 / 60)
+      w.clear()
+      const data = hiker.pose(w)
+      let missed = 0
+      for (let i = 0; i < data.length; i += 9) {
+        // Read the grid like the character shader does.
+        const at = [0, 1, 2].map(k =>
+          Math.min(n - 1, Math.max(0, (data[i + k] * n) / scene.extent + 0.6 * data[i + 3 + k] - 0.5)),
+        )
+        for (let corner = 0; corner < 8; corner++) {
+          const cell = at.map((x, k) => ((corner >> k) & 1 ? Math.min(n - 1, Math.ceil(x)) : Math.floor(x)))
+          if (!solved[cell[0] + n * (cell[1] + n * cell[2])]) missed++
+        }
+      }
+      assert.equal(missed, 0, name + ' turn ' + turn)
+      for (let i = 0; i < 40; i++) w.advance(1 / 60)
+    }
+  }
 })

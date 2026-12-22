@@ -11,6 +11,7 @@ import { createKernels, Volume, sampling } from '../src/3d/volume.js'
 import { buildScene } from '../src/3d/scene.js'
 import { ImageSweep, imageKernels } from '../src/3d/image-sweep.js'
 import { camera, Renderer } from '../src/3d/render.js'
+import { sunlight } from '../src/3d/sun.js'
 
 const groups = {
   async sweep(device, kernels, check) {
@@ -160,6 +161,21 @@ async function checkImage(device, kernels, check) {
         check('Offscreen red wall reflects color at the left edge', red > 100 && red > 1.5 * green)
         check('Image sweep honors an odd light image width', image.width === limit)
       }
+      // The app keeps a solver while scenes come and go. Each scene owns its
+      // sun map, and the walls have to follow it.
+      const daylight = solver => {
+        const scene = buildScene('room', n, true)
+        scene.sun = sunlight(15, 1, 'room')
+        emit.setScene(scene, solver)
+        renderer.setScene(scene, solver, emit)
+        return render(solver, [], { bounce: true })
+      }
+      const first = daylight(image)
+      const second = daylight(image)
+      const fresh = new ImageSweep(device, compiled, n, 2)
+      check('A new sun map reaches the walls at ' + n, diff(daylight(fresh), first) === 0 && diff(first, second) === 0)
+      check('Sunlight reflects off the walls at ' + n, diff(first, dark) > 1)
+      fresh.dispose()
       image.dispose()
     }
   } finally {

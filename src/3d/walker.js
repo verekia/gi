@@ -99,6 +99,10 @@ const entrances = {
   bistro: [9, 3, 22, -1.32, 0.73],
 }
 
+// How far a jump lifts the top of the head above the ground: 1.81 m of body
+// and 0.95 m of flight.
+export const walkerReach = name => 2.76 * entrances[name][4]
+
 const clamp = (x, a, b) => Math.min(b, Math.max(a, x))
 const stickRadius = 50
 const deadZone = 7

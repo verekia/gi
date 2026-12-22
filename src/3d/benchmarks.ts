@@ -2,7 +2,7 @@
 // replace a whole set at once. See the performance notes for the commands.
 
 // The Citadel file under public/apv, in bytes.
-export const apvDownload = 110322
+export const apvDownload = 114756
 
 // Citadel, Game, Shared grid, 128 lamps. Ranges cover the run medians.
 // Fidelity is RGB SSIM × 100 against the path tracer for stairs, terraces

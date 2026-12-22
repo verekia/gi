@@ -359,18 +359,24 @@ fn irradiance(id:vec2u)->vec3f {
 // Blend the lit pixels around this one that share its surface.
 fn nearbyLight(id:vec2u,s:vec4f)->vec3f {
   let n=decodeNormal(s.w);
+  let near=vec2i(id>>vec2u(1u));
+  let odd=vec2i(id&vec2u(1u));
   var sum=vec3f(0);
   var total=0.;
-  for(var k=0u;k<4u;k++){
-    let corner=vec2u(k&1u,k>>1u);
-    let lit=(id>>vec2u(1u))+corner;
-    if(any(corner>(id&vec2u(1u))) || any(2u*lit>=vec2u(p.width,p.height))){continue;}
-    let other=textureLoad(surf,2u*lit,0);
-    if(other.w==0){continue;}
-    let h=dot(other.xyz-s.xyz,n)/lights.info.y;
-    let w=(.001+max(0.,dot(n,decodeNormal(other.w))))/(1.+500000.*h*h);
-    sum+=w*irradiance(lit);
-    total+=w;
+  // A thin post can miss all of the lit pixels beside it. Look one step
+  // further, then settle for any surface rather than turn black.
+  for(var ring=0;ring<2;ring++){
+    for(var y=-ring;y<=odd.y+ring;y++){for(var x=-ring;x<=odd.x+ring;x++){
+      let lit=near+vec2i(x,y);
+      if(any(lit<vec2i(0)) || any(2*lit>=vec2i(i32(p.width),i32(p.height)))){continue;}
+      let other=textureLoad(surf,2*lit,0);
+      if(other.w==0){continue;}
+      let h=dot(other.xyz-s.xyz,n)/lights.info.y;
+      let w=.00001+(.001+max(0.,dot(n,decodeNormal(other.w))))/(1.+500000.*h*h);
+      sum+=w*irradiance(vec2u(lit));
+      total+=w;
+    }}
+    if(total>.05){break;}
   }
   return sum/max(total,.000001);
 }
@@ -542,6 +548,9 @@ export class ImageSweep {
     this.extent = scene.extent
     this.sources = sources
     if (this.indirectOnly !== !!sources.direct.separate) this.width = 0
+    // Each scene gets its own sun map, and the walls read it.
+    if (this.sunView !== sources.sunView) this.width = 0
+    this.sunView = sources.sunView
     this.indirectOnly = !!sources.direct.separate
     this.device.queue.writeBuffer(this.solids, 0, scene.columns)
     this.wallCount = (scene.walls.length - this.n ** 2) / 2
@@ -619,7 +628,7 @@ export class ImageSweep {
       this.view,
       this.walls,
     ]
-    resources[14] = this.sources.sunView
+    resources[14] = this.sunView
     const step = (name, slots, x, y = 1) => {
       const pipeline = this.kernels[name]
       const entries = slots.map(binding => {

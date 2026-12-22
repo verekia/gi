@@ -106,7 +106,15 @@ for (const n of [16, 32]) {
       const world = buildScene(name, n)
       const image = buildScene(name, n, true)
       assert.deepEqual(image.mesh, world.mesh)
-      assert.deepEqual(Object.keys(image).toSorted(), ['boxStarts', 'columns', 'extent', 'mesh', 'solids', 'walls'])
+      assert.deepEqual(Object.keys(image).toSorted(), [
+        'boxStarts',
+        'columns',
+        'extent',
+        'mesh',
+        'reach',
+        'solids',
+        'walls',
+      ])
       assert.equal(image.columns.byteLength, 12 * n * n)
       const solid = new Uint8Array(n ** 3)
       for (let z = 0; z < n; z++)

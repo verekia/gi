@@ -1,4 +1,5 @@
 import { stampClearance } from './clearance.js'
+import { walkerReach } from './walker.js'
 import { clearanceSize } from './lamp-shadows.js'
 import { sunlight } from './sun.js'
 import { harbor, ferry } from './harbor.js'
@@ -241,9 +242,11 @@ export function buildScene(name, n, stream = false, blockerSize = 0, denseFill =
     box(9, 3, 12, 6, 10, 6, marble)
     box(18, 3, 18, 6, 5, 6, marble)
   }
+  const reach = walkerReach(name)
   if (columns)
     return {
       extent,
+      reach,
       mesh: new Float32Array(model.vertices),
       columns: columns.pack(),
       walls: columns.walls(),
@@ -285,6 +288,7 @@ export function buildScene(name, n, stream = false, blockerSize = 0, denseFill =
   const vertices = new Float32Array(model.vertices)
   return {
     extent,
+    reach,
     boxStarts,
     solids,
     blockers,
