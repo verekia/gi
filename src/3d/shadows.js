@@ -183,7 +183,7 @@ fn gridShadow(density:texture_3d<f32>,filtering:sampler,delta:vec3f,n:vec3f,inde
   let shell=resolution==${modelClearanceSize}u;
   let offset=select(.4,1.25,resolution==${modelShadowSize}u||shell);
   let start=lamp+delta+n*(offset*size);
-  let opaque=select(.4,.55,shell);
+  let opaque=select(.34,.55,shell);
   let origin=start*invExtent;
   let ray=(lamp-start)*invExtent;
   var occlusion=0.;
